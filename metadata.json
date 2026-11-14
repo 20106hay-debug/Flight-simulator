@@ -1,0 +1,6 @@
+{
+  "name": "3D Earth Fighter Flight Simulator",
+  "description": "Mobile-optimized 3D fighter jet flight simulator orbiting realistic 3D Earth with aerodynamic physics, atmosphere glow, aviation HUD, touch controls, and audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
