@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AircraftConfig } from '../types/flight';
 import { AIRCRAFT_REGISTRY } from '../models/fighterJets';
+import { getAircraftProfile } from '../data/aircraftConfigs';
 import {
   Play,
   Wrench,
@@ -17,6 +18,12 @@ import {
   Lock,
 } from 'lucide-react';
 
+import {
+  EffectiveMapSourceConfig,
+  MapSourcePreferences,
+} from '../data/openSourceMapCatalog';
+import { OpenMapSourceControl } from './OpenMapSourceControl';
+
 export type GameMode = 'free_flight' | 'dogfight' | 'rings_challenge';
 export type FlightDifficulty = 'arcade' | 'realistic';
 
@@ -31,6 +38,11 @@ interface GameLauncherModalProps {
   onToggleMute: () => void;
   credits: number;
   score: number;
+  effectiveMapConfig?: EffectiveMapSourceConfig;
+  mapPrefs?: MapSourcePreferences;
+  mapFallbackNotice?: string | null;
+  onChangeMapPrefs?: (next: MapSourcePreferences) => void;
+  onResetMapPrefsToAuto?: () => void;
 }
 
 export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
@@ -44,6 +56,11 @@ export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
   onToggleMute,
   credits,
   score,
+  effectiveMapConfig,
+  mapPrefs,
+  mapFallbackNotice,
+  onChangeMapPrefs,
+  onResetMapPrefsToAuto,
 }) => {
   const [activeTab, setActiveTab] = useState<'launch' | 'missions' | 'controls' | 'settings'>('launch');
   const [selectedMode, setSelectedMode] = useState<GameMode>('free_flight');
@@ -184,9 +201,13 @@ export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
                       </div>
                     </div>
                     <div className="p-2 bg-black/40 border border-zinc-800 rounded">
-                      <span className="text-[10px] text-zinc-400">飛彈掛載</span>
+                      <span className="text-[10px] text-zinc-400">
+                        {getAircraftProfile(currentJet.id).isCivilian ? '航電與反推' : '飛彈掛載'}
+                      </span>
                       <div className="text-sm font-bold text-red-300">
-                        {currentJet.baseStats.missileCount} 枚
+                        {getAircraftProfile(currentJet.id).isCivilian
+                          ? 'EFIS / REV'
+                          : `${currentJet.baseStats.missileCount} 枚`}
                       </div>
                     </div>
                   </div>
@@ -493,22 +514,38 @@ export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
                 <div className="p-4 bg-zinc-900/60 border border-amber-500/30 rounded-xl flex flex-col justify-between gap-3">
                   <div>
                     <span className="font-bold text-amber-300 text-sm">
-                      📦 單檔 HTML 獨立離線版本
+                      🌐 輸出 GitHub Pages 網站單檔 (index.html)
                     </span>
                     <p className="text-xs text-zinc-400 mt-1.5 leading-relaxed">
-                      您可以隨時下載完全自包含的 <code className="text-amber-300">earth_flight.html</code>，無需任何伺服器或構建工具，直接用手機瀏覽器點開即可離線暢玩！
+                      下載與預覽畫面 1:1 相同的單一 <code className="text-amber-300">index.html</code>（含真實全球衛星 3D 地球、氣象雲影、黑盒子、Open3DHK 與戰機全功能）。直接上傳到 GitHub Repository 並啟用 Pages 即可上線！
                     </p>
                   </div>
 
                   <button
+                    data-testid="launcher-export-github-btn"
                     onClick={onExportStandalone}
                     className="flex items-center justify-center gap-2 py-2.5 px-4 bg-amber-500 hover:bg-amber-400 text-black font-bold rounded-lg transition-all shadow-[0_0_12px_#f59e0b] active:scale-95"
                   >
                     <Download className="w-4 h-4" />
-                    <span>下載 earth_flight.html (獨立單檔)</span>
+                    <span>輸出 GitHub 網站單檔 (index.html)</span>
                   </button>
                 </div>
               </div>
+
+              {effectiveMapConfig && mapPrefs && onChangeMapPrefs && onResetMapPrefsToAuto && (
+                <div className="p-4 bg-zinc-900/60 border border-emerald-500/35 rounded-xl flex flex-col gap-2">
+                  <span className="font-bold text-emerald-300 text-sm">
+                    🗺️ 全球分區開源地圖與 3D 建築引擎設定 (GLOBAL MAP & 3D BUILDINGS)
+                  </span>
+                  <OpenMapSourceControl
+                    effectiveConfig={effectiveMapConfig}
+                    prefs={mapPrefs}
+                    fallbackNotice={mapFallbackNotice}
+                    onChangePrefs={onChangeMapPrefs}
+                    onResetToAuto={onResetMapPrefsToAuto}
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>

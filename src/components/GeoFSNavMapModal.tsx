@@ -11,11 +11,28 @@ import {
   Globe,
   Navigation,
 } from 'lucide-react';
+import {
+  DEFAULT_MAP_SOURCE_PREFS,
+  EffectiveMapSourceConfig,
+  MapSourcePreferences,
+  OPEN_MAP_SOURCES,
+  OpenMapSourceId,
+  getMapSourceUrl,
+  resolveEffectiveMapConfig,
+} from '../data/openSourceMapCatalog';
+import { latLonToSlippyFloat } from '../utils/satelliteProjection';
+import { OpenMapSourceControl } from './OpenMapSourceControl';
 
 interface GeoFSNavMapModalProps {
   currentLat: number;
   currentLon: number;
   hasMapsKey?: boolean;
+  initialSelectedIcao?: string;
+  effectiveMapConfig?: EffectiveMapSourceConfig;
+  mapPrefs?: MapSourcePreferences;
+  mapFallbackNotice?: string | null;
+  onChangeMapPrefs?: (next: MapSourcePreferences) => void;
+  onResetMapPrefsToAuto?: () => void;
   onSpawnAtRunway: (airport: AirportInfo) => void;
   onSpawnAtApproach: (airport: AirportInfo) => void;
   onSetNavWaypoint: (airport: AirportInfo) => void;
@@ -26,13 +43,35 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
   currentLat,
   currentLon,
   hasMapsKey = false,
+  initialSelectedIcao,
+  effectiveMapConfig,
+  mapPrefs,
+  mapFallbackNotice,
+  onChangeMapPrefs,
+  onResetMapPrefsToAuto,
   onSpawnAtRunway,
   onSpawnAtApproach,
   onSetNavWaypoint,
   onClose,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedIcao, setSelectedIcao] = useState<string>('RCTP');
+  const [selectedIcao, setSelectedIcao] = useState<string>(initialSelectedIcao || 'RCTP');
+  const [localPrefs, setLocalPrefs] = useState<MapSourcePreferences>(DEFAULT_MAP_SOURCE_PREFS);
+  const [failedTileFallbackIdx, setFailedTileFallbackIdx] = useState<Record<string, number>>({});
+
+  const activePrefs = mapPrefs ?? localPrefs;
+  const activeConfig =
+    effectiveMapConfig ?? resolveEffectiveMapConfig(currentLat, currentLon, activePrefs);
+  const handlePrefsChange = (next: MapSourcePreferences) => {
+    setFailedTileFallbackIdx({});
+    if (onChangeMapPrefs) onChangeMapPrefs(next);
+    else setLocalPrefs(next);
+  };
+  const handleResetAuto = () => {
+    setFailedTileFallbackIdx({});
+    if (onResetMapPrefsToAuto) onResetMapPrefsToAuto();
+    else setLocalPrefs({ ...DEFAULT_MAP_SOURCE_PREFS });
+  };
 
   // Calculate approximate distance (km) using Haversine formula
   const getDistanceKm = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
@@ -106,10 +145,11 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
               const dist = getDistanceKm(currentLat, currentLon, apt.lat, apt.lon);
 
               return (
-                <div
+                <button
+                  type="button"
                   key={apt.icao}
                   onClick={() => setSelectedIcao(apt.icao)}
-                  className={`p-2.5 rounded-lg border cursor-pointer transition-all ${
+                  className={`w-full text-left p-2.5 rounded-lg border cursor-pointer transition-all ${
                     isSelected
                       ? 'border-emerald-400 bg-emerald-950/40 shadow-[0_0_10px_rgba(16,185,129,0.2)]'
                       : 'border-zinc-800 bg-zinc-900/50 hover:border-zinc-700'
@@ -131,7 +171,7 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
                     <span>航向 {apt.runwayHeadingDeg}°</span>
                     <span>長度 {apt.runwayLengthMeters}m</span>
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -190,7 +230,16 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
                 </div>
               </div>
 
-              {hasMapsKey && (
+              {/* Global Region & Open-Source Map / 3D Building Source Switcher */}
+              <OpenMapSourceControl
+                effectiveConfig={activeConfig}
+                prefs={activePrefs}
+                fallbackNotice={mapFallbackNotice}
+                onChangePrefs={handlePrefsChange}
+                onResetToAuto={handleResetAuto}
+              />
+
+              {hasMapsKey && activePrefs.mode === 'auto' ? (
                 <div className="w-full h-44 sm:h-52 rounded-xl overflow-hidden border border-emerald-500/40 bg-zinc-900">
                   <GoogleMap
                     internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
@@ -222,6 +271,127 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
                     ))}
                   </GoogleMap>
                 </div>
+              ) : (
+                (() => {
+                  const zoom = 10;
+                  const tilePx = 192;
+                  const centerFloat = latLonToSlippyFloat(selectedAirport.lat, selectedAirport.lon, zoom);
+                  const baseTileX = Math.floor(centerFloat.x);
+                  const baseTileY = Math.floor(centerFloat.y);
+                  const fracX = centerFloat.x - baseTileX;
+                  const fracY = centerFloat.y - baseTileY;
+                  // 5x3 tile grid (cols -2..2, rows -1..1) guarantees full edge-to-edge coverage at any fractional offset
+                  const gridShiftX = -((2 + fracX) * tilePx);
+                  const gridShiftY = -((1 + fracY) * tilePx);
+                  const acFloat = latLonToSlippyFloat(currentLat, currentLon, zoom);
+                  const acDxPx = (acFloat.x - centerFloat.x) * tilePx;
+                  const acDyPx = (acFloat.y - centerFloat.y) * tilePx;
+                  const acInView = Math.abs(acDxPx) <= 230 && Math.abs(acDyPx) <= 95;
+                  const isProceduralOffline = activeConfig.activeMapSource === 'procedural_terrain';
+
+                  return (
+                    <div className="relative w-full h-44 sm:h-52 rounded-xl overflow-hidden border border-emerald-500/40 bg-slate-950 select-none">
+                      {isProceduralOffline ? (
+                        <div
+                          className="absolute inset-0 opacity-90"
+                          style={{
+                            backgroundImage:
+                              'radial-gradient(circle at 50% 45%, rgba(16,185,129,0.22), rgba(6,24,38,0.96)), repeating-linear-gradient(0deg, rgba(52,211,153,0.08) 0 1px, transparent 1px 24px), repeating-linear-gradient(90deg, rgba(52,211,153,0.08) 0 1px, transparent 1px 24px)',
+                          }}
+                        />
+                      ) : (
+                        <div
+                          className="absolute left-1/2 top-1/2 grid grid-cols-5"
+                          style={{
+                            width: `${tilePx * 5}px`,
+                            height: `${tilePx * 3}px`,
+                            transform: `translate(${gridShiftX}px, ${gridShiftY}px)`,
+                          }}
+                        >
+                          {[-1, 0, 1].map((dy) =>
+                            [-2, -1, 0, 1, 2].map((dx) => {
+                              const cellKey = `${activeConfig.activeMapSource}-${baseTileX + dx}-${baseTileY + dy}`;
+                              const chainIdx = failedTileFallbackIdx[cellKey] ?? 0;
+                              const sourceForCell: OpenMapSourceId =
+                                activeConfig.mapFallbackChain[chainIdx] ?? 'procedural_terrain';
+                              const tileUrl = getMapSourceUrl(
+                                sourceForCell,
+                                zoom,
+                                baseTileX + dx,
+                                baseTileY + dy
+                              );
+                              if (!tileUrl) {
+                                return (
+                                  <div
+                                    key={cellKey}
+                                    style={{ width: `${tilePx}px`, height: `${tilePx}px` }}
+                                    className="bg-slate-900/90 border border-emerald-500/10"
+                                  />
+                                );
+                              }
+                              return (
+                                <img
+                                  key={cellKey}
+                                  src={tileUrl}
+                                  alt=""
+                                  crossOrigin="anonymous"
+                                  draggable={false}
+                                  onError={() => {
+                                    setFailedTileFallbackIdx((prev) => ({
+                                      ...prev,
+                                      [cellKey]: (prev[cellKey] ?? 0) + 1,
+                                    }));
+                                  }}
+                                  style={{ width: `${tilePx}px`, height: `${tilePx}px` }}
+                                  className="object-cover block"
+                                />
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+
+                      {/* Subtle vignette & center runway vector */}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-black/25 pointer-events-none" />
+
+                      {/* Selected Airport Center Pin */}
+                      <div
+                        className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center"
+                        title={`${selectedAirport.icao} ${selectedAirport.name}`}
+                      >
+                        <div
+                          className="w-7 h-0.5 bg-emerald-300/90 shadow-[0_0_8px_#10b981]"
+                          style={{ transform: `rotate(${selectedAirport.runwayHeadingDeg - 90}deg)` }}
+                        />
+                        <span className="mt-1 px-1.5 py-0.5 rounded bg-emerald-500/90 text-black text-[10px] font-black shadow">
+                          {selectedAirport.icao}
+                        </span>
+                      </div>
+
+                      {/* Aircraft Live Pin if within viewport */}
+                      {acInView && (
+                        <div
+                          className="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center"
+                          style={{
+                            left: `calc(50% + ${acDxPx}px)`,
+                            top: `calc(50% + ${acDyPx}px)`,
+                          }}
+                        >
+                          <span className="w-2.5 h-2.5 rounded-full bg-sky-400 border-2 border-white shadow-[0_0_10px_#38bdf8]" />
+                          <span className="mt-0.5 px-1 rounded bg-black/75 text-sky-300 text-[9px] font-bold">
+                            YOU
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="absolute bottom-2 left-2.5 px-2 py-0.5 rounded bg-black/75 border border-emerald-500/40 text-[10px] text-emerald-300 font-semibold pointer-events-none">
+                        🛰️ {OPEN_MAP_SOURCES[activeConfig.activeMapSource].shortLabel} •{' '}
+                        {activeConfig.region.shortName} • {selectedAirport.runwayDesignator} (
+                        {selectedAirport.runwayHeadingDeg}°)
+                      </div>
+                    </div>
+                  );
+                })()
               )}
 
               {/* Set Navigation Waypoint */}

@@ -1,4 +1,4 @@
-import { AirportInfo } from '../types/geofs';
+import type { AirportInfo } from '../types/geofs.ts';
 
 export const GLOBAL_AIRPORTS: AirportInfo[] = [
   {

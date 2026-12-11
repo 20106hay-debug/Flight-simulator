@@ -9,6 +9,69 @@
     <meta property="og:description" content="Mobile-optimized 3D fighter jet flight simulator orbiting realistic 3D Earth with aerodynamic physics, atmosphere glow, aviation HUD, touch controls, and audio." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        function isViteHmrNoise(text) {
+          if (!text) return false;
+          var s = String(text).toLowerCase();
+          return (
+            s.indexOf('failed to connect to websocket') !== -1 ||
+            s.indexOf('websocket closed without opened') !== -1 ||
+            (s.indexOf('[vite]') !== -1 && s.indexOf('websocket') !== -1) ||
+            (s.indexOf('@vite/client') !== -1 && s.indexOf('websocket') !== -1)
+          );
+        }
+        function reasonText(reason) {
+          if (!reason) return '';
+          if (typeof reason === 'string') return reason;
+          return [reason.message || '', reason.stack || '', String(reason)].join(' ');
+        }
+        var origError = console.error;
+        console.error = function () {
+          var joined = '';
+          for (var i = 0; i < arguments.length; i++) {
+            joined += (i > 0 ? ' ' : '') + String(arguments[i]);
+          }
+          if (isViteHmrNoise(joined)) return;
+          return origError.apply(console, arguments);
+        };
+        var origWarn = console.warn;
+        console.warn = function () {
+          var joined = '';
+          for (var i = 0; i < arguments.length; i++) {
+            joined += (i > 0 ? ' ' : '') + String(arguments[i]);
+          }
+          if (isViteHmrNoise(joined)) return;
+          return origWarn.apply(console, arguments);
+        };
+        window.addEventListener(
+          'unhandledrejection',
+          function (event) {
+            if (isViteHmrNoise(reasonText(event && event.reason))) {
+              event.preventDefault();
+              if (typeof event.stopImmediatePropagation === 'function') {
+                event.stopImmediatePropagation();
+              }
+            }
+          },
+          true
+        );
+        window.addEventListener(
+          'error',
+          function (event) {
+            var msg = event && (event.message || (event.error && event.error.message) || '');
+            var src = event && event.filename ? event.filename : '';
+            if (isViteHmrNoise(msg) || (src.indexOf('@vite/client') !== -1 && String(msg).toLowerCase().indexOf('websocket') !== -1)) {
+              event.preventDefault();
+              if (typeof event.stopImmediatePropagation === 'function') {
+                event.stopImmediatePropagation();
+              }
+            }
+          },
+          true
+        );
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -6,6 +6,7 @@ export interface AircraftConfig {
   role: string;
   price: number;
   unlocked: boolean;
+  externalModelUrl?: string;
   baseStats: {
     maxSpeed: number; // km/h (e.g. 2400)
     acceleration: number; // m/s^2
@@ -65,8 +66,61 @@ export interface FlightState {
   flapsLevel: number;
   wheelBrakes: boolean;
   isOnGround: boolean;
+  noseWheelSteerRad?: number;
+  gearCompression?: number;
+  mainGearCompression?: number;
+  noseGearCompression?: number;
+  windSpeedKnots?: number;
+  windDirectionDeg?: number;
+  fpaDeg?: number;
+  driftDeg?: number;
+  groundEffectPct?: number;
+  tasKnots?: number;
+  tasMs?: number;
   justSonicBoom?: boolean;
   touchdownEvent?: { vsiFpm: number; grade: 'BUTTER' | 'GOOD' | 'HARD'; id: number } | null;
+  supercruiseActive?: boolean;
+  tvcActive?: boolean;
+  cobraMode?: boolean;
+  scramjetActive?: boolean;
+  plasmaHeatIntensity?: number;
+  turbulenceIntensity?: number;
+  reverseThrustActive?: boolean;
+  spoilersDeployed?: boolean;
+  isCivilian?: boolean;
+  groundScrape?: {
+    kind: 'engine' | 'tail' | 'belly' | 'intake' | 'nose' | 'wingtip';
+    intensity: number;
+    localX: number;
+    localY: number;
+    localZ: number;
+  } | null;
+  betaDeg?: number;
+  dynamicPressureKpa?: number;
+  liftCoeff?: number;
+  dragCoeff?: number;
+  stallBuffet?: number;
+  airDensityRatio?: number;
+  isOnWater?: boolean;
+  waterDepthRatio?: number;
+  hasRocketEngine?: boolean;
+  hasRcsThrusters?: boolean;
+  rcsActive?: boolean;
+  rcsBlend?: number;
+  rcsCommand?: { pitch: number; roll: number; yaw: number };
+  thermalGlowIntensity?: number;
+  oatCelsius?: number;
+  stagnationTempCelsius?: number;
+  skinTempCelsius?: number;
+  thermalLoadRatio?: number;
+  thermalWarn?: boolean;
+  brakeTempRatio?: number;
+  windGustKnots?: number;
+  windShearIntensity?: number;
+  icingLevel?: number;
+  inIcingConditions?: boolean;
+  antiIceEnabled?: boolean;
+  visibilityMeters?: number;
 }
 
 export interface FlightInputs {
@@ -77,8 +131,11 @@ export interface FlightInputs {
   firingCannon: boolean;
   launchMissile: boolean;
   airbrake: boolean;
+  reverseThrust?: boolean;
+  antiIce?: boolean;
   pitchTrim?: number; // -0.35 to 0.35
   sasEnabled?: boolean;
+  cobraMode?: boolean;
   sensitivity?: StickSensitivity;
   difficulty?: 'realistic' | 'arcade';
 }

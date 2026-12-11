@@ -5,12 +5,14 @@ interface MiniMapRadarProps {
   flight: FlightState;
   droneTargets: DroneTarget[];
   waypointRings: WaypointRing[];
+  embedded?: boolean;
 }
 
 export const MiniMapRadar: React.FC<MiniMapRadarProps> = ({
   flight,
   droneTargets,
   waypointRings,
+  embedded = false,
 }) => {
   const getRegionName = (lat: number, lon: number): string => {
     if (lat > 66) return '北極空域 (Arctic)';
@@ -66,11 +68,18 @@ export const MiniMapRadar: React.FC<MiniMapRadarProps> = ({
   };
 
   return (
-    <div className="absolute top-14 [@media(max-height:520px)]:top-12 left-3 [@media(max-height:520px)]:left-2 pointer-events-none select-none flex flex-col items-start gap-0.5 z-10">
+    <div
+      data-testid="minimap-radar"
+      className={`${
+        embedded
+          ? 'relative shrink-0'
+          : 'absolute top-[128px] sm:top-14 [@media(max-height:640px)]:top-[54px] left-2 sm:left-3 [@media(max-height:640px)]:left-[90px]'
+      } pointer-events-none select-none flex flex-col items-start gap-0.5 z-10`}
+    >
       {/* Tactical Radar Display (No backdrop-blur for 60fps WebGL) */}
-      <div className="relative w-18 h-18 [@media(max-height:520px)]:w-14 [@media(max-height:520px)]:h-14 rounded-full border border-emerald-500/50 bg-black/75 overflow-hidden flex items-center justify-center shadow-[0_0_10px_rgba(16,185,129,0.2)]">
-        <div className="absolute w-12 h-12 rounded-full border border-emerald-500/25" />
-        <div className="absolute w-6 h-6 rounded-full border border-emerald-500/25" />
+      <div className="relative w-12 h-12 sm:w-18 sm:h-18 [@media(max-height:640px)]:w-10 [@media(max-height:640px)]:h-10 rounded-full border border-emerald-500/50 bg-black/75 overflow-hidden flex items-center justify-center shadow-[0_0_10px_rgba(16,185,129,0.2)]">
+        <div className="absolute w-8 h-8 sm:w-12 sm:h-12 [@media(max-height:640px)]:w-6 [@media(max-height:640px)]:h-6 rounded-full border border-emerald-500/25" />
+        <div className="absolute w-4 h-4 sm:w-6 sm:h-6 [@media(max-height:640px)]:w-3 [@media(max-height:640px)]:h-3 rounded-full border border-emerald-500/25" />
         <div className="absolute w-full h-px bg-emerald-500/30" />
         <div className="absolute h-full w-px bg-emerald-500/30" />
 
@@ -112,7 +121,7 @@ export const MiniMapRadar: React.FC<MiniMapRadarProps> = ({
           })}
       </div>
 
-      <div className="px-1.5 py-0.5 bg-black/75 border border-emerald-500/30 rounded text-[9px] text-emerald-300 font-mono font-semibold max-w-[128px] truncate">
+      <div className="[@media(max-height:640px)]:hidden px-1.5 py-0.5 bg-black/75 border border-emerald-500/30 rounded text-[8px] sm:text-[9px] text-emerald-300 font-mono font-semibold max-w-[90px] sm:max-w-[128px] truncate">
         {region} · 15km
       </div>
     </div>

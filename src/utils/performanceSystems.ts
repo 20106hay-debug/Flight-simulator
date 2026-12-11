@@ -25,6 +25,20 @@ export interface PooledSmokePuff {
   age: number;
   maxAge: number;
   baseScale: number;
+  maxOpacity: number;
+}
+
+export interface PooledTireSmoke {
+  active: boolean;
+  sprite: THREE.Sprite;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  baseScale: number;
+  maxScale: number;
+  peakOpacity: number;
+  rotSpeed: number;
 }
 
 export interface PooledShockwave {
@@ -44,6 +58,205 @@ export interface PooledFlare {
   maxLife: number;
 }
 
+export interface PooledSkidMark {
+  active: boolean;
+  mesh: THREE.Mesh;
+  position: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  baseOpacity: number;
+}
+
+export interface TireSkidParams {
+  isOnGround: boolean;
+  gearDown: boolean;
+  speedMs: number;
+  gearCompression: number;
+  wheelBrakes: boolean;
+  noseWheelSteerRad: number;
+  touchdownBurstRemaining: number;
+  isOffRunway?: boolean;
+}
+
+export interface TireSkidDecision {
+  active: boolean;
+  intensity: number;
+  includeNoseWheel: boolean;
+}
+
+/**
+ * Evaluates whether landing-gear tire skid marks & smoke/dust particles should emit
+ * while rolling on the ground, braking, cornering, rolling off-runway, or touching down.
+ */
+export function computeTireSkidTrigger(params: TireSkidParams): TireSkidDecision {
+  if (!params.isOnGround || !params.gearDown) {
+    return { active: false, intensity: 0, includeNoseWheel: false };
+  }
+
+  const speed = Math.max(0, params.speedMs);
+  const absSteer = Math.abs(params.noseWheelSteerRad);
+
+  let intensity = 0;
+  let includeNoseWheel = false;
+
+  // High-speed ground rollout / fast taxiing (>= 14 m/s ~ 27 kt)
+  if (speed >= 14) {
+    intensity = Math.max(intensity, Math.min(0.95, 0.34 + (speed - 14) / 72));
+  }
+
+  // Off-runway dirt/grass taxiing raises dust plumes from 7 m/s (~14 kt)
+  if (params.isOffRunway && speed >= 7) {
+    intensity = Math.max(intensity, Math.min(0.95, 0.35 + (speed - 7) / 48));
+    if (speed >= 12) includeNoseWheel = true;
+  }
+
+  // Touchdown impact burst & heavy oleo compression scrub
+  if (params.touchdownBurstRemaining > 0 && speed >= 12) {
+    intensity = Math.max(intensity, Math.min(1.0, 0.78 + params.touchdownBurstRemaining * 0.28));
+  }
+  if (params.gearCompression > 0.52 && speed >= 14) {
+    intensity = Math.max(intensity, Math.min(1.0, 0.62 + (params.gearCompression - 0.52) * 0.8));
+  }
+
+  // Anti-skid wheel braking while rolling at speed (>= 7 m/s)
+  if (params.wheelBrakes && speed >= 7) {
+    intensity = Math.max(intensity, Math.min(1.0, 0.54 + speed / 60));
+    if (speed >= 12) includeNoseWheel = true;
+  }
+
+  // Sharp nosewheel / main-tire cornering scrub (>= 8 m/s)
+  if (absSteer >= 0.12 && speed >= 8) {
+    intensity = Math.max(intensity, Math.min(0.95, 0.44 + absSteer * 0.85));
+    includeNoseWheel = true;
+  }
+
+  if (intensity <= 0.01) {
+    return { active: false, intensity: 0, includeNoseWheel: false };
+  }
+
+  return {
+    active: true,
+    intensity: Math.min(1.0, intensity),
+    includeNoseWheel,
+  };
+}
+
+export interface AeroVaporParams {
+  isOnGround: boolean;
+  altitudeMeters: number;
+  gForce: number;
+  aoaDeg: number;
+  mach: number;
+  iasKnots: number;
+  weatherHumidity?: number;
+}
+
+export interface AeroVaporState {
+  emitWingtipVortex: boolean;
+  vortexIntensity: number;
+  emitContrail: boolean;
+  contrailIntensity: number;
+}
+
+/**
+ * Evaluates physically grounded aerodynamic condensation states:
+ * - Wingtip vortices occur in moist lower-to-mid troposphere (< 9.5 km) under high G or high AoA (> 9.5°).
+ * - Jet contrails form in freezing upper troposphere / lower stratosphere (7.6 km .. 21 km) at cruise Mach >= 0.52.
+ */
+export function computeAeroVaporState(params: AeroVaporParams): AeroVaporState {
+  if (params.isOnGround) {
+    return {
+      emitWingtipVortex: false,
+      vortexIntensity: 0,
+      emitContrail: false,
+      contrailIntensity: 0,
+    };
+  }
+
+  const alt = Math.max(0, params.altitudeMeters);
+  const gLoadRatio = Math.max(0, (params.gForce - 2.6) / 3.2);
+  const aoaRatio = Math.max(0, (Math.abs(params.aoaDeg) - 9.5) / 10.0);
+  const humidity = Math.max(0, Math.min(1, params.weatherHumidity ?? 0.35));
+  const humidityBoost = 0.72 + humidity * 0.75;
+  const humidityEnvelope =
+    alt < 9500 ? Math.max(0, 1 - Math.max(0, alt - 4500) / 5000) * humidityBoost : 0;
+  const speedOk = params.iasKnots > 110;
+  const rawVortex = speedOk ? Math.max(gLoadRatio, aoaRatio) * humidityEnvelope : 0;
+  const emitWingtipVortex = rawVortex > 0.08;
+
+  const inContrailBand = alt >= 7600 && alt <= 21000 && params.mach >= 0.52;
+  const bandCore = inContrailBand
+    ? Math.min(1, (alt - 7600) / 1600) * Math.min(1, (21000 - alt) / 2500)
+    : 0;
+  const contrailIntensity = Math.min(1, bandCore * (0.55 + Math.min(0.45, params.mach * 0.35)));
+  const emitContrail = contrailIntensity > 0.08;
+
+  return {
+    emitWingtipVortex,
+    vortexIntensity: Math.min(1, rawVortex),
+    emitContrail,
+    contrailIntensity,
+  };
+}
+
+export interface MachVaporConeParams {
+  isOnGround: boolean;
+  mach: number;
+  altitudeMeters: number;
+  airDensityRatio?: number;
+  weatherHumidity?: number;
+}
+
+export interface MachVaporConeState {
+  active: boolean;
+  intensity: number;
+  coneLengthScale: number;
+  coneRadiusScale: number;
+}
+
+/**
+ * Evaluates Prandtl-Glauert transonic condensation cone visibility in the Mach 0.96 - 1.06 envelope
+ * within moist lower-to-mid atmosphere (< 12 km). Fades cleanly outside the transonic band or thin air.
+ */
+export function computeMachVaporConeState(params: MachVaporConeParams): MachVaporConeState {
+  if (params.isOnGround) {
+    return { active: false, intensity: 0, coneLengthScale: 0.7, coneRadiusScale: 0.7 };
+  }
+  const mach = Number.isFinite(params.mach) ? params.mach : 0;
+  if (mach < 0.96 || mach > 1.06) {
+    return { active: false, intensity: 0, coneLengthScale: 0.7, coneRadiusScale: 0.7 };
+  }
+
+  const alt = Math.max(0, params.altitudeMeters);
+  const density = Math.max(0, params.airDensityRatio ?? Math.exp(-alt / 8500));
+  if (alt >= 12000 || density <= 0.24) {
+    return { active: false, intensity: 0, coneLengthScale: 0.7, coneRadiusScale: 0.7 };
+  }
+
+  // Smooth bell curve peaking cleanly at Mach 1.00 - 1.01
+  const halfWidth = mach <= 1.005 ? 0.045 : 0.055;
+  const distNorm = Math.min(1, Math.abs(mach - 1.005) / halfWidth);
+  const machBell = Math.pow(1 - distNorm * distNorm, 1.45);
+
+  const altFade = Math.min(1, Math.max(0, (12000 - alt) / 4200));
+  const densityFactor = Math.min(1, Math.max(0, (density - 0.24) / 0.56));
+  const humidity = Math.max(0.15, Math.min(1, params.weatherHumidity ?? 0.45));
+  const moistureFactor = 0.62 + humidity * 0.55;
+
+  const intensity = Math.min(1, machBell * altFade * densityFactor * moistureFactor);
+  if (intensity <= 0.03) {
+    return { active: false, intensity: 0, coneLengthScale: 0.7, coneRadiusScale: 0.7 };
+  }
+
+  const machDelta = (mach - 0.96) / 0.1;
+  return {
+    active: true,
+    intensity,
+    coneLengthScale: 0.85 + machDelta * 0.35,
+    coneRadiusScale: 0.88 + (1 - machDelta * 0.25) * 0.26,
+  };
+}
+
 export interface ActiveMissileItem {
   group: THREE.Group;
   position: THREE.Vector3;
@@ -52,6 +265,76 @@ export interface ActiveMissileItem {
   speedMs: number;
   turnFactor: number;
   life: number;
+}
+
+function createTireSmokeTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, 128, 128);
+  // Multi-lobed organic billowing cloud alpha so smoke never looks like geometric spheres
+  const lobes = [
+    { x: 64, y: 64, r: 52, a: 0.42 },
+    { x: 46, y: 54, r: 34, a: 0.34 },
+    { x: 82, y: 56, r: 32, a: 0.34 },
+    { x: 54, y: 78, r: 30, a: 0.28 },
+    { x: 76, y: 74, r: 32, a: 0.28 },
+    { x: 64, y: 44, r: 28, a: 0.26 },
+  ];
+  for (const l of lobes) {
+    const grad = ctx.createRadialGradient(l.x, l.y, 2, l.x, l.y, l.r);
+    grad.addColorStop(0, `rgba(255, 255, 255, ${l.a})`);
+    grad.addColorStop(0.45, `rgba(241, 245, 249, ${l.a * 0.65})`);
+    grad.addColorStop(1, 'rgba(226, 232, 240, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(l.x, l.y, l.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createTireSkidMarkTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, 64, 128);
+  // Feathered dual-rib rubber tire contact patch
+  for (const cx of [20, 44]) {
+    const grad = ctx.createLinearGradient(cx - 12, 0, cx + 12, 0);
+    grad.addColorStop(0, 'rgba(15, 23, 42, 0)');
+    grad.addColorStop(0.28, 'rgba(15, 23, 42, 0.88)');
+    grad.addColorStop(0.5, 'rgba(9, 13, 22, 0.96)');
+    grad.addColorStop(0.72, 'rgba(15, 23, 42, 0.88)');
+    grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx - 12, 0, 24, 128);
+  }
+  // Soft longitudinal taper at leading/trailing ends
+  ctx.globalCompositeOperation = 'destination-in';
+  const vGrad = ctx.createLinearGradient(0, 0, 0, 128);
+  vGrad.addColorStop(0, 'rgba(255,255,255,0)');
+  vGrad.addColorStop(0.18, 'rgba(255,255,255,1)');
+  vGrad.addColorStop(0.82, 'rgba(255,255,255,1)');
+  vGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = vGrad;
+  ctx.fillRect(0, 0, 64, 128);
+  ctx.globalCompositeOperation = 'source-over';
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 // Pre-allocated zero-GC VFX Object Pool eliminating runtime geometry/material allocations inside rAF
@@ -68,17 +351,27 @@ export class VfxObjectPool {
   private readonly missileBodyMat: THREE.MeshStandardMaterial;
   private readonly missileFinAim9Mat: THREE.MeshStandardMaterial;
   private readonly missileFinBvrMat: THREE.MeshStandardMaterial;
+  private readonly skidMarkGeo: THREE.PlaneGeometry;
+  private readonly tireSmokeTex: THREE.CanvasTexture | null;
+  private readonly skidMarkTex: THREE.CanvasTexture | null;
 
   public readonly bullets: PooledBullet[] = [];
   public readonly explosions: PooledExplosion[] = [];
   public readonly smokePuffs: PooledSmokePuff[] = [];
   public readonly shockwaves: PooledShockwave[] = [];
   public readonly flares: PooledFlare[] = [];
+  public readonly skidMarks: PooledSkidMark[] = [];
+  public readonly tireSmokePuffs: PooledTireSmoke[] = [];
   public readonly missiles: ActiveMissileItem[] = [];
 
+  private skidMarkCursor = 0;
+  private tireSmokeCursor = 0;
   private readonly _tmpVec1 = new THREE.Vector3();
   private readonly _tmpVec2 = new THREE.Vector3();
   private readonly _tmpFwd = new THREE.Vector3(0, 0, -1);
+  private readonly _tmpSkidRight = new THREE.Vector3();
+  private readonly _tmpSkidNegFwd = new THREE.Vector3();
+  private readonly _tmpSkidMat = new THREE.Matrix4();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -90,9 +383,13 @@ export class VfxObjectPool {
     this.bulletMat = new THREE.LineBasicMaterial({ color: 0xffe066 });
 
     this.explosionGeo = new THREE.SphereGeometry(1, 14, 10);
-    this.smokeGeo = new THREE.SphereGeometry(1, 6, 6);
+    this.smokeGeo = new THREE.SphereGeometry(1, 14, 10);
     this.shockwaveGeo = new THREE.RingGeometry(0.85, 1.15, 36);
     this.flareGeo = new THREE.SphereGeometry(0.55, 8, 8);
+    this.skidMarkGeo = new THREE.PlaneGeometry(0.54, 1.0);
+    this.skidMarkGeo.rotateX(-Math.PI / 2);
+    this.tireSmokeTex = createTireSmokeTexture();
+    this.skidMarkTex = createTireSkidMarkTexture();
 
     this.missileBodyGeo = new THREE.CylinderGeometry(0.14, 0.14, 3.2, 8);
     this.missileBodyGeo.rotateX(Math.PI / 2);
@@ -101,7 +398,7 @@ export class VfxObjectPool {
     this.missileFinAim9Mat = new THREE.MeshStandardMaterial({ color: '#ef4444' });
     this.missileFinBvrMat = new THREE.MeshStandardMaterial({ color: '#38bdf8' });
 
-    for (let i = 0; i < 48; i++) {
+    for (let i = 0; i < 96; i++) {
       const mesh = new THREE.Line(this.bulletGeo, this.bulletMat);
       mesh.visible = false;
       mesh.frustumCulled = false;
@@ -115,7 +412,7 @@ export class VfxObjectPool {
       });
     }
 
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 28; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: '#ff9500',
         transparent: true,
@@ -137,11 +434,34 @@ export class VfxObjectPool {
     }
 
     for (let i = 0; i < 140; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: '#e2e8f0',
+      const mat = new THREE.ShaderMaterial({
         transparent: true,
-        opacity: 0.42,
         depthWrite: false,
+        uniforms: {
+          uColor: { value: new THREE.Color('#e2e8f0') },
+          uOpacity: { value: 0.36 },
+        },
+        vertexShader: /* glsl */ `
+          varying vec3 vViewNormal;
+          varying vec3 vViewDir;
+          void main() {
+            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+            vViewNormal = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mvPos.xyz);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          varying vec3 vViewNormal;
+          varying vec3 vViewDir;
+          void main() {
+            float ndv = clamp(abs(dot(normalize(vViewNormal), normalize(vViewDir))), 0.0, 1.0);
+            float softEdge = pow(ndv, 2.25);
+            gl_FragColor = vec4(uColor, uOpacity * softEdge);
+          }
+        `,
       });
       const mesh = new THREE.Mesh(this.smokeGeo, mat);
       mesh.visible = false;
@@ -155,6 +475,7 @@ export class VfxObjectPool {
         age: 0,
         maxAge: 1.1,
         baseScale: 0.5,
+        maxOpacity: 0.36,
       });
     }
 
@@ -199,18 +520,91 @@ export class VfxObjectPool {
         maxLife: 3.0,
       });
     }
+
+    // Tire skid rubber marks laid flush on runways & sloped terrain (ring-buffered)
+    for (let i = 0; i < 160; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: this.skidMarkTex,
+        color: this.skidMarkTex ? 0xffffff : '#0f172a',
+        transparent: true,
+        opacity: 0.6,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const mesh = new THREE.Mesh(this.skidMarkGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.skidMarks.push({
+        active: false,
+        mesh,
+        position: new THREE.Vector3(),
+        age: 0,
+        maxAge: 7.0,
+        baseOpacity: 0.6,
+      });
+    }
+
+    // Dedicated billowing textured tire-smoke & rubber-vapor clouds emitted on touchdown, braking & fast taxiing
+    for (let i = 0; i < 96; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: this.tireSmokeTex,
+        color: '#f8fafc',
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.frustumCulled = false;
+      this.scene.add(sprite);
+      this.tireSmokePuffs.push({
+        active: false,
+        sprite,
+        position: new THREE.Vector3(),
+        velocity: new THREE.Vector3(),
+        age: 0,
+        maxAge: 1.25,
+        baseScale: 0.9,
+        maxScale: 4.5,
+        peakOpacity: 0.55,
+        rotSpeed: 0.5,
+      });
+    }
   }
 
-  public spawnBullet(origin: THREE.Vector3, forward: THREE.Vector3, aircraftVel: THREE.Vector3, rot: THREE.Quaternion) {
+  public spawnBullet(
+    origin: THREE.Vector3,
+    forward: THREE.Vector3,
+    aircraftVel: THREE.Vector3,
+    rot: THREE.Quaternion,
+    muzzleWorldPos?: THREE.Vector3,
+    dispersionRad: number = 0
+  ) {
     for (let i = 0; i < this.bullets.length; i++) {
       const b = this.bullets[i];
       if (!b.active) {
         b.active = true;
         b.life = 1.8;
-        b.position.copy(origin).addScaledVector(forward, 8.2);
-        b.velocity.copy(aircraftVel).addScaledVector(forward, 950);
+        if (muzzleWorldPos) {
+          b.position.copy(muzzleWorldPos);
+        } else {
+          b.position.copy(origin).addScaledVector(forward, 8.2);
+        }
+        this._tmpVec1.copy(forward);
+        if (dispersionRad > 0) {
+          const angle = (i * 2.399963 + Math.abs(b.position.x + b.position.z)) % (Math.PI * 2);
+          const spread = dispersionRad * (0.35 + ((i * 7) % 11) / 16);
+          this._tmpVec2.set(Math.cos(angle) * spread, Math.sin(angle) * spread, 0).applyQuaternion(rot);
+          this._tmpVec1.add(this._tmpVec2).normalize();
+          b.mesh.quaternion.setFromUnitVectors(this._tmpFwd, this._tmpVec1);
+        } else {
+          b.mesh.quaternion.copy(rot);
+        }
+        b.velocity.copy(aircraftVel).addScaledVector(this._tmpVec1, 950);
         b.mesh.position.copy(b.position).sub(origin);
-        b.mesh.quaternion.copy(rot);
         b.mesh.visible = true;
         return;
       }
@@ -239,7 +633,8 @@ export class VfxObjectPool {
     vel: THREE.Vector3,
     baseScale: number,
     maxAge: number,
-    colorHex: string = '#e2e8f0'
+    colorHex: string = '#e2e8f0',
+    maxOpacity: number = 0.36
   ) {
     for (let i = 0; i < this.smokePuffs.length; i++) {
       const s = this.smokePuffs[i];
@@ -248,15 +643,128 @@ export class VfxObjectPool {
         s.age = 0;
         s.maxAge = maxAge;
         s.baseScale = baseScale;
+        s.maxOpacity = maxOpacity;
         s.position.copy(worldPos);
         s.velocity.copy(vel);
         s.mesh.position.copy(worldPos).sub(origin);
         s.mesh.scale.setScalar(baseScale);
-        const mat = s.mesh.material as THREE.MeshBasicMaterial;
-        mat.color.set(colorHex);
-        mat.opacity = 0.42;
+        const mat = s.mesh.material as THREE.ShaderMaterial;
+        (mat.uniforms.uColor.value as THREE.Color).set(colorHex);
+        mat.uniforms.uOpacity.value = maxOpacity;
         s.mesh.visible = true;
         return;
+      }
+    }
+  }
+
+  /**
+   * Emits grooved rubber tire skid marks flush against groundNormal and realistic
+   * billowing tire-smoke clouds with ground-wash outward vortex dispersion (Zero-GC ring-buffered).
+   */
+  public spawnTireSkid(
+    wheelWorldPos: THREE.Vector3,
+    origin: THREE.Vector3,
+    travelDir: THREE.Vector3,
+    groundNormal: THREE.Vector3,
+    intensity: number,
+    streakLengthM: number,
+    emitSmoke: boolean,
+    outwardSide: number = 0,
+    isTouchdownBurst: boolean = false,
+    surfaceType: 'paved' | 'terrain' = 'paved'
+  ) {
+    const clampedIntensity = Math.max(0.1, Math.min(1.0, intensity));
+    const isTerrain = surfaceType === 'terrain';
+
+    // 1. Lay grooved rubber skid mark or earthy soil furrow strip flush to local slope plane
+    const mark = this.skidMarks[this.skidMarkCursor];
+    this.skidMarkCursor = (this.skidMarkCursor + 1) % this.skidMarks.length;
+
+    mark.active = true;
+    mark.age = 0;
+    mark.maxAge = (isTerrain ? 4.2 : 5.2) + clampedIntensity * 3.5;
+    mark.baseOpacity = (isTerrain ? 0.22 : 0.28) + clampedIntensity * (isTerrain ? 0.34 : 0.52);
+    mark.position.copy(wheelWorldPos);
+
+    // Project travel direction tangent to groundNormal for flush surface alignment
+    this._tmpSkidNegFwd
+      .copy(travelDir)
+      .addScaledVector(groundNormal, -travelDir.dot(groundNormal));
+    if (this._tmpSkidNegFwd.lengthSq() < 1e-6) {
+      this._tmpSkidNegFwd.set(0, 0, -1).addScaledVector(groundNormal, -groundNormal.z);
+    }
+    this._tmpSkidNegFwd.normalize();
+    this._tmpSkidRight.crossVectors(this._tmpSkidNegFwd, groundNormal).normalize();
+    this._tmpSkidNegFwd.negate();
+    this._tmpSkidMat.makeBasis(this._tmpSkidRight, groundNormal, this._tmpSkidNegFwd);
+
+    mark.mesh.quaternion.setFromRotationMatrix(this._tmpSkidMat);
+    mark.mesh.position.copy(wheelWorldPos).sub(origin);
+    mark.mesh.scale.set(
+      (isTerrain ? 1.05 : 0.85) + clampedIntensity * 0.5,
+      1,
+      Math.max(1.5, Math.min(6.5, streakLengthM))
+    );
+    const markMat = mark.mesh.material as THREE.MeshBasicMaterial;
+    markMat.color.set(isTerrain ? '#5c4d3c' : this.skidMarkTex ? 0xffffff : '#0f172a');
+    markMat.opacity = mark.baseOpacity;
+    mark.mesh.visible = true;
+
+    // 2. Emit layered billowing tire smoke (paved) or earthy dust plumes (rough terrain)
+    if (emitSmoke) {
+      const puffCount = isTouchdownBurst ? 2 : 1;
+      for (let pIdx = 0; pIdx < puffCount; pIdx++) {
+        const puff = this.tireSmokePuffs[this.tireSmokeCursor];
+        this.tireSmokeCursor = (this.tireSmokeCursor + 1) % this.tireSmokePuffs.length;
+
+        const seed = (this.tireSmokeCursor % 7) - 3;
+        const sideDir = outwardSide !== 0 ? outwardSide : seed >= 0 ? 1 : -1;
+        const isSecondaryWake = pIdx === 1;
+
+        puff.active = true;
+        puff.age = 0;
+        puff.maxAge =
+          (isTouchdownBurst ? 1.15 : 0.85) +
+          clampedIntensity * 0.55 +
+          (isSecondaryWake ? 0.35 : 0) +
+          (isTerrain ? 0.35 : 0);
+        const terrainScaleMult = isTerrain ? 1.22 : 1.0;
+        puff.baseScale =
+          (isTouchdownBurst ? 1.05 + clampedIntensity * 0.55 : 0.72 + clampedIntensity * 0.45) *
+          terrainScaleMult;
+        puff.maxScale = puff.baseScale * (isTerrain ? 4.8 : isSecondaryWake ? 4.4 : 3.5);
+        puff.peakOpacity = isSecondaryWake
+          ? 0.24 + clampedIntensity * 0.24
+          : (isTerrain ? 0.38 : 0.32) + clampedIntensity * 0.36;
+        puff.rotSpeed = (this.tireSmokeCursor % 2 === 0 ? 1 : -1) * (0.45 + Math.abs(seed) * 0.18);
+
+        puff.position
+          .copy(wheelWorldPos)
+          .addScaledVector(groundNormal, isSecondaryWake ? 0.28 : 0.16)
+          .addScaledVector(this._tmpSkidRight, sideDir * (isSecondaryWake ? 0.35 : 0.12));
+
+        // Realistic ground-effect vortex dispersion: lifts modestly off surface & curls outward away from fuselage
+        const upwardSpeed = (isSecondaryWake ? 1.45 : 0.95) + clampedIntensity * 1.15;
+        const outwardSpeed = sideDir * (1.25 + clampedIntensity * 1.85 + Math.abs(seed) * 0.22);
+        const wakeSpeed = (isSecondaryWake ? 3.2 : 1.8) + clampedIntensity * 2.4;
+
+        puff.velocity
+          .copy(groundNormal)
+          .multiplyScalar(upwardSpeed)
+          .addScaledVector(this._tmpSkidRight, outwardSpeed)
+          .addScaledVector(this._tmpSkidNegFwd, wakeSpeed);
+
+        puff.sprite.position.copy(puff.position).sub(origin);
+        puff.sprite.scale.set(puff.baseScale, puff.baseScale, 1);
+        const sMat = puff.sprite.material;
+        sMat.rotation = (this.tireSmokeCursor * 1.37) % (Math.PI * 2);
+        if (isTerrain) {
+          sMat.color.set(isSecondaryWake ? '#b5a284' : '#968265');
+        } else {
+          sMat.color.set(isSecondaryWake ? '#e2e8f0' : '#f8fafc');
+        }
+        sMat.opacity = puff.peakOpacity * 0.35;
+        puff.sprite.visible = true;
       }
     }
   }
@@ -338,7 +846,8 @@ export class VfxObjectPool {
     earthUp: THREE.Vector3,
     drones: DroneTarget[],
     emitSmokeTick: boolean,
-    onDroneHit: (drone: DroneTarget, damage: number, rewardCredits: number, rewardScore: number) => void
+    onDroneHit: (drone: DroneTarget, damage: number, rewardCredits: number, rewardScore: number) => void,
+    groundElevationMeters: number = 0
   ) {
     // 1. Bullets
     for (let i = 0; i < this.bullets.length; i++) {
@@ -357,6 +866,13 @@ export class VfxObjectPool {
           onDroneHit(drone, 25, 350, 500);
           break;
         }
+      }
+
+      if (b.life > 0 && b.position.length() <= 6371000 + groundElevationMeters + 3.0) {
+        b.life = 0;
+        this.spawnExplosion(b.position, origin);
+        this._tmpVec1.copy(earthUp).multiplyScalar(14);
+        this.spawnSmokePuff(b.position, origin, this._tmpVec1, 1.8, 1.4, '#a89f91');
       }
 
       if (b.life <= 0) {
@@ -437,7 +953,8 @@ export class VfxObjectPool {
       s.position.addScaledVector(s.velocity, dt);
       s.mesh.position.copy(s.position).sub(origin);
       s.mesh.scale.setScalar(s.baseScale * (1 + p * 3.2));
-      (s.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.38;
+      const mat = s.mesh.material as THREE.ShaderMaterial;
+      mat.uniforms.uOpacity.value = (1 - p) * s.maxOpacity;
       if (p >= 1) {
         s.active = false;
         s.mesh.visible = false;
@@ -458,6 +975,44 @@ export class VfxObjectPool {
         sw.mesh.visible = false;
       }
     }
+
+    // 7. Tire Skid Marks (floating-origin anchored & gradual fade)
+    for (let i = 0; i < this.skidMarks.length; i++) {
+      const m = this.skidMarks[i];
+      if (!m.active) continue;
+      m.age += dt;
+      const p = Math.min(1, m.age / m.maxAge);
+      m.mesh.position.copy(m.position).sub(origin);
+      (m.mesh.material as THREE.MeshBasicMaterial).opacity = m.baseOpacity * (1 - p);
+      if (p >= 1) {
+        m.active = false;
+        m.mesh.visible = false;
+      }
+    }
+
+    // 8. Billowing Tire-Smoke Plumes (smooth ease-in, drag deceleration & swirl expansion)
+    const dragFactor = Math.exp(-dt * 2.2);
+    for (let i = 0; i < this.tireSmokePuffs.length; i++) {
+      const t = this.tireSmokePuffs[i];
+      if (!t.active) continue;
+      t.age += dt;
+      const p = Math.min(1, t.age / t.maxAge);
+      t.position.addScaledVector(t.velocity, dt);
+      t.velocity.multiplyScalar(dragFactor);
+      t.sprite.position.copy(t.position).sub(origin);
+
+      const sizeFactor = t.baseScale + (t.maxScale - t.baseScale) * Math.sqrt(p);
+      t.sprite.scale.set(sizeFactor, sizeFactor * 0.88, 1);
+
+      const fadeIn = Math.min(1, p * 6.5);
+      const fadeOut = Math.pow(1 - p, 1.35);
+      t.sprite.material.opacity = t.peakOpacity * fadeIn * fadeOut;
+      t.sprite.material.rotation += t.rotSpeed * dt;
+      if (p >= 1) {
+        t.active = false;
+        t.sprite.visible = false;
+      }
+    }
   }
 
   public dispose() {
@@ -467,6 +1022,9 @@ export class VfxObjectPool {
     this.smokeGeo.dispose();
     this.shockwaveGeo.dispose();
     this.flareGeo.dispose();
+    this.skidMarkGeo.dispose();
+    this.tireSmokeTex?.dispose();
+    this.skidMarkTex?.dispose();
     this.missileBodyGeo.dispose();
     this.missileFinGeo.dispose();
     this.missileBodyMat.dispose();
@@ -476,6 +1034,8 @@ export class VfxObjectPool {
     for (const s of this.smokePuffs) (s.mesh.material as THREE.Material).dispose();
     for (const sw of this.shockwaves) (sw.mesh.material as THREE.Material).dispose();
     for (const f of this.flares) (f.mesh.material as THREE.Material).dispose();
+    for (const m of this.skidMarks) (m.mesh.material as THREE.Material).dispose();
+    for (const t of this.tireSmokePuffs) t.sprite.material.dispose();
   }
 }
 
@@ -522,3 +1082,673 @@ export class DynamicResolutionScaler {
     }
   }
 }
+
+export interface LowAltWakeTrigger {
+  active: boolean;
+  intensity: number;
+  surface: 'ocean' | 'land';
+}
+
+export interface LowAltWakeOptions {
+  groundEffectPct?: number;
+  wetness?: number;
+  isOnWater?: boolean;
+}
+
+/**
+ * Evaluates low-altitude high-speed / transonic aerodynamic wake spray, ocean planing wake, or ground-effect flare kickup.
+ * - Water planing wake: active when skimming/resting on water (isOnWater) above 10 m/s (~20 kt).
+ * - High-speed wake: active below 35m AGL when true speed >= 190 m/s (~370 kt) while airborne.
+ * - Landing flare ground-effect wake: active below 16m AGL at approach speeds (>= 52 m/s) when groundEffectPct >= 20 or surface is wet.
+ */
+export function computeLowAltWakeTrigger(
+  altitudeMeters: number,
+  speedMs: number,
+  isOnGround: boolean,
+  isOcean: boolean,
+  options?: LowAltWakeOptions
+): LowAltWakeTrigger {
+  if (!Number.isFinite(altitudeMeters) || !Number.isFinite(speedMs)) {
+    return { active: false, intensity: 0, surface: isOcean ? 'ocean' : 'land' };
+  }
+
+  if (options?.isOnWater) {
+    if (!isOcean || speedMs < 10) {
+      return { active: false, intensity: 0, surface: isOcean ? 'ocean' : 'land' };
+    }
+    const planingIntensity = Math.max(0.18, Math.min(1.0, 0.18 + ((speedMs - 10) / 95) * 0.82));
+    return {
+      active: true,
+      intensity: Number(planingIntensity.toFixed(4)),
+      surface: 'ocean',
+    };
+  }
+
+  if (isOnGround || altitudeMeters < 0.2) {
+    return { active: false, intensity: 0, surface: isOcean ? 'ocean' : 'land' };
+  }
+
+  let intensity = 0;
+  if (altitudeMeters <= 35 && speedMs >= 190) {
+    const altFactor = 1.0 - altitudeMeters / 35.0;
+    const speedFactor = Math.min(1.0, (speedMs - 190) / 155);
+    intensity = Math.max(intensity, (0.32 + speedFactor * 0.68) * Math.pow(altFactor, 0.72));
+  }
+
+  const gePct = Math.max(0, Math.min(100, options?.groundEffectPct ?? 0));
+  const wetness = Math.max(0, Math.min(1, options?.wetness ?? 0));
+  if (altitudeMeters <= 16 && speedMs >= 52 && (gePct >= 20 || wetness >= 0.15)) {
+    const flareAltFactor = 1.0 - altitudeMeters / 16.0;
+    const flareSpeedFactor = Math.min(1.0, (speedMs - 52) / 65);
+    const flareStrength = 0.28 + wetness * 0.45 + (gePct / 100) * 0.35;
+    intensity = Math.max(intensity, Math.min(0.85, flareAltFactor * flareSpeedFactor * flareStrength));
+  }
+
+  intensity = Math.max(0, Math.min(1.0, intensity));
+  return {
+    active: intensity > 0.05,
+    intensity: Number(intensity.toFixed(4)),
+    surface: isOcean ? 'ocean' : 'land',
+  };
+}
+
+interface LowAltWakeSlot {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  baseScale: number;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+}
+
+/**
+ * Single-Draw-Call InstancedMesh particle ring buffer for low-altitude supersonic water spray & desert dust plumes.
+ */
+export class LowAltWakeInstancedSystem {
+  public readonly mesh: THREE.InstancedMesh;
+  private readonly slots: LowAltWakeSlot[] = [];
+  private cursor = 0;
+  private readonly capacity = 96;
+  private readonly dummy = new THREE.Object3D();
+  private readonly tmpColor = new THREE.Color();
+  private readonly hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+
+  constructor(scene: THREE.Scene) {
+    const geo = new THREE.IcosahedronGeometry(1.0, 1);
+    const mat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    this.mesh = new THREE.InstancedMesh(geo, mat, this.capacity);
+    this.mesh.name = 'low_alt_supersonic_wake';
+    this.mesh.frustumCulled = false;
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+    for (let i = 0; i < this.capacity; i++) {
+      this.slots.push({
+        active: false,
+        age: 0,
+        maxAge: 0.9,
+        baseScale: 1.0,
+        position: new THREE.Vector3(),
+        velocity: new THREE.Vector3(),
+      });
+      this.mesh.setMatrixAt(i, this.hiddenMatrix);
+      this.mesh.setColorAt(i, this.tmpColor.set('#e0f2fe'));
+    }
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+    scene.add(this.mesh);
+  }
+
+  public emit(
+    groundWorldPos: THREE.Vector3,
+    earthUp: THREE.Vector3,
+    rightVec: THREE.Vector3,
+    fwdVec: THREE.Vector3,
+    intensity: number,
+    isOcean: boolean
+  ) {
+    const wakeAmp = Math.max(0.1, Math.min(1.0, intensity));
+    for (const side of [-1, 1]) {
+      const slot = this.slots[this.cursor];
+      this.cursor = (this.cursor + 1) % this.capacity;
+      const spread = 1.9 + (this.cursor % 6) * 0.72;
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.68 + wakeAmp * 0.62;
+      slot.baseScale = 1.25 + wakeAmp * (isOcean ? 1.95 : 1.75);
+      slot.position
+        .copy(groundWorldPos)
+        .addScaledVector(earthUp, 0.45)
+        .addScaledVector(rightVec, side * spread)
+        .addScaledVector(fwdVec, -3.5);
+      slot.velocity
+        .copy(earthUp)
+        .multiplyScalar(4.8 + wakeAmp * (isOcean ? 8.2 : 6.4))
+        .addScaledVector(rightVec, side * (7.2 + wakeAmp * 9.8))
+        .addScaledVector(fwdVec, -(13.5 + wakeAmp * 8.0));
+      this.tmpColor.set(isOcean ? '#e0f2fe' : '#c7b299');
+      this.mesh.setColorAt(this.cursor === 0 ? this.capacity - 1 : this.cursor - 1, this.tmpColor);
+    }
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+  }
+
+  public update(dt: number, origin: THREE.Vector3) {
+    let anyDirty = false;
+    const drag = Math.exp(-dt * 2.4);
+    for (let i = 0; i < this.capacity; i++) {
+      const s = this.slots[i];
+      if (!s.active) continue;
+      anyDirty = true;
+      s.age += dt;
+      const p = Math.min(1, s.age / s.maxAge);
+      if (p >= 1) {
+        s.active = false;
+        this.mesh.setMatrixAt(i, this.hiddenMatrix);
+        continue;
+      }
+      s.position.addScaledVector(s.velocity, dt);
+      s.velocity.multiplyScalar(drag);
+      const scale = s.baseScale * (0.65 + p * 2.1) * (1 - p * 0.35);
+      this.dummy.position.copy(s.position).sub(origin);
+      this.dummy.scale.set(scale, scale * 0.65, scale);
+      this.dummy.rotation.y = p * 2.4;
+      this.dummy.updateMatrix();
+      this.mesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    if (anyDirty) {
+      this.mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  public dispose() {
+    this.mesh.geometry.dispose();
+    (this.mesh.material as THREE.Material).dispose();
+  }
+}
+
+function createVortexRibbonTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, 16, 64);
+  const grad = ctx.createLinearGradient(0, 0, 0, 64);
+  grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+  grad.addColorStop(0.24, 'rgba(241, 245, 249, 0.52)');
+  grad.addColorStop(0.5, 'rgba(255, 255, 255, 1.0)');
+  grad.addColorStop(0.76, 'rgba(241, 245, 249, 0.52)');
+  grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 16, 64);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+interface VortexRibbonNode {
+  active: boolean;
+  breakBefore: boolean;
+  age: number;
+  maxAge: number;
+  halfWidth: number;
+  intensity: number;
+  worldPos: THREE.Vector3;
+  spreadAxis: THREE.Vector3;
+}
+
+interface VortexRibbonSide {
+  mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  nodes: VortexRibbonNode[];
+  head: number;
+  count: number;
+  needsBreak: boolean;
+  posAttr: THREE.BufferAttribute;
+  colorAttr: THREE.BufferAttribute;
+  lastWorldPos: THREE.Vector3;
+  hasLastPos: boolean;
+}
+
+/**
+ * Zero-GC continuous dual wingtip condensation vortex ribbon renderer.
+ * Maintains fixed circular node buffers per wingtip with smooth width diffusion and additive fadeout.
+ */
+export class WingtipVortexRibbonSystem {
+  private readonly scene: THREE.Scene;
+  private readonly ribbonTex: THREE.CanvasTexture | null;
+  private readonly sharedMat: THREE.MeshBasicMaterial;
+  private readonly capacity = 44;
+  private readonly leftRibbon: VortexRibbonSide;
+  private readonly rightRibbon: VortexRibbonSide;
+  private readonly _tmpRel = new THREE.Vector3();
+
+  constructor(scene: THREE.Scene) {
+    this.scene = scene;
+    this.ribbonTex = createVortexRibbonTexture();
+    this.sharedMat = new THREE.MeshBasicMaterial({
+      map: this.ribbonTex,
+      color: '#f8fafc',
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.46,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.leftRibbon = this.createSideRibbon('wingtip_vortex_left');
+    this.rightRibbon = this.createSideRibbon('wingtip_vortex_right');
+    this.scene.add(this.leftRibbon.mesh, this.rightRibbon.mesh);
+  }
+
+  private createSideRibbon(name: string): VortexRibbonSide {
+    const cap = this.capacity;
+    const vertCount = cap * 2;
+    const positions = new Float32Array(vertCount * 3);
+    const colors = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const indices = new Uint16Array((cap - 1) * 6);
+
+    for (let i = 0; i < cap; i++) {
+      const u = i / (cap - 1);
+      uvs[i * 4 + 0] = u;
+      uvs[i * 4 + 1] = 0;
+      uvs[i * 4 + 2] = u;
+      uvs[i * 4 + 3] = 1;
+      if (i < cap - 1) {
+        const v0 = i * 2;
+        const v1 = v0 + 1;
+        const v2 = v0 + 2;
+        const v3 = v0 + 3;
+        const idxOff = i * 6;
+        indices[idxOff + 0] = v0;
+        indices[idxOff + 1] = v1;
+        indices[idxOff + 2] = v2;
+        indices[idxOff + 3] = v2;
+        indices[idxOff + 4] = v1;
+        indices[idxOff + 5] = v3;
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(positions, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    const colorAttr = new THREE.BufferAttribute(colors, 3);
+    colorAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', posAttr);
+    geo.setAttribute('color', colorAttr);
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+    geo.setDrawRange(0, 0);
+
+    const mesh = new THREE.Mesh(geo, this.sharedMat);
+    mesh.name = name;
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+
+    const nodes: VortexRibbonNode[] = [];
+    for (let i = 0; i < cap; i++) {
+      nodes.push({
+        active: false,
+        breakBefore: false,
+        age: 0,
+        maxAge: 1.0,
+        halfWidth: 0.25,
+        intensity: 0,
+        worldPos: new THREE.Vector3(),
+        spreadAxis: new THREE.Vector3(1, 0, 0),
+      });
+    }
+
+    return {
+      mesh,
+      nodes,
+      head: 0,
+      count: 0,
+      needsBreak: true,
+      posAttr,
+      colorAttr,
+      lastWorldPos: new THREE.Vector3(),
+      hasLastPos: false,
+    };
+  }
+
+  private pushSample(
+    side: VortexRibbonSide,
+    worldPos: THREE.Vector3,
+    spreadAxis: THREE.Vector3,
+    intensity: number,
+    maxAge: number,
+    halfWidth: number
+  ) {
+    const cap = this.capacity;
+    if (!side.needsBreak && side.hasLastPos && side.count > 0) {
+      const distSq = side.lastWorldPos.distanceToSquared(worldPos);
+      if (distSq < 4.0) {
+        // Keep newest ribbon tip attached seamlessly between frame samples
+        const newestIdx = (side.head + side.count - 1) % cap;
+        const newest = side.nodes[newestIdx];
+        newest.worldPos.copy(worldPos);
+        newest.spreadAxis.copy(spreadAxis).normalize();
+        newest.intensity = intensity;
+        newest.halfWidth = halfWidth;
+        newest.age = 0;
+        newest.maxAge = maxAge;
+        side.lastWorldPos.copy(worldPos);
+        return;
+      }
+    }
+
+    let targetIdx: number;
+    if (side.count < cap) {
+      targetIdx = (side.head + side.count) % cap;
+      side.count++;
+    } else {
+      targetIdx = side.head;
+      side.head = (side.head + 1) % cap;
+    }
+
+    const node = side.nodes[targetIdx];
+    node.active = true;
+    node.breakBefore = side.needsBreak;
+    node.age = 0;
+    node.maxAge = maxAge;
+    node.halfWidth = halfWidth;
+    node.intensity = intensity;
+    node.worldPos.copy(worldPos);
+    node.spreadAxis.copy(spreadAxis).normalize();
+
+    side.needsBreak = false;
+    side.lastWorldPos.copy(worldPos);
+    side.hasLastPos = true;
+  }
+
+  public emit(
+    leftTipWorldPos: THREE.Vector3,
+    rightTipWorldPos: THREE.Vector3,
+    spreadAxis: THREE.Vector3,
+    intensity: number,
+    maxAge: number = 1.05,
+    halfWidth: number = 0.28
+  ) {
+    const clampedInt = Math.max(0.05, Math.min(1.0, intensity));
+    this.pushSample(this.leftRibbon, leftTipWorldPos, spreadAxis, clampedInt, maxAge, halfWidth);
+    this.pushSample(this.rightRibbon, rightTipWorldPos, spreadAxis, clampedInt, maxAge, halfWidth);
+  }
+
+  public endTrail() {
+    this.leftRibbon.needsBreak = true;
+    this.rightRibbon.needsBreak = true;
+  }
+
+  public clear() {
+    for (const side of [this.leftRibbon, this.rightRibbon]) {
+      side.head = 0;
+      side.count = 0;
+      side.needsBreak = true;
+      side.hasLastPos = false;
+      for (let i = 0; i < this.capacity; i++) {
+        side.nodes[i].active = false;
+      }
+      side.mesh.geometry.setDrawRange(0, 0);
+      side.mesh.visible = false;
+    }
+  }
+
+  private updateSide(side: VortexRibbonSide, dt: number, origin: THREE.Vector3) {
+    const cap = this.capacity;
+    while (side.count > 0) {
+      const oldest = side.nodes[side.head];
+      if (oldest.active && oldest.age + dt < oldest.maxAge) break;
+      oldest.active = false;
+      side.head = (side.head + 1) % cap;
+      side.count--;
+      if (side.count > 0) {
+        side.nodes[side.head].breakBefore = true;
+      }
+    }
+
+    if (side.count < 2) {
+      side.mesh.geometry.setDrawRange(0, 0);
+      side.mesh.visible = false;
+      return;
+    }
+
+    const posArr = side.posAttr.array as Float32Array;
+    const colArr = side.colorAttr.array as Float32Array;
+
+    for (let i = 0; i < side.count; i++) {
+      const node = side.nodes[(side.head + i) % cap];
+      node.age += dt;
+      const p = Math.min(1, node.age / node.maxAge);
+      const nextBroken = i < side.count - 1 && side.nodes[(side.head + i + 1) % cap].breakBefore;
+      const isZeroPinch = i === 0 || i === side.count - 1 || node.breakBefore || nextBroken || !node.active || p >= 1;
+
+      const fade = isZeroPinch ? 0 : Math.pow(1 - p, 1.35) * node.intensity;
+      const hw = isZeroPinch ? 0 : node.halfWidth * (0.62 + p * 1.48) * (1 - p * 0.22);
+
+      this._tmpRel.copy(node.worldPos).sub(origin);
+      const ax = node.spreadAxis.x * hw;
+      const ay = node.spreadAxis.y * hw;
+      const az = node.spreadAxis.z * hw;
+
+      const vOff = i * 6;
+      posArr[vOff + 0] = this._tmpRel.x - ax;
+      posArr[vOff + 1] = this._tmpRel.y - ay;
+      posArr[vOff + 2] = this._tmpRel.z - az;
+      posArr[vOff + 3] = this._tmpRel.x + ax;
+      posArr[vOff + 4] = this._tmpRel.y + ay;
+      posArr[vOff + 5] = this._tmpRel.z + az;
+
+      const r = 0.90 * fade;
+      const g = 0.96 * fade;
+      const b = 1.0 * fade;
+      colArr[vOff + 0] = r;
+      colArr[vOff + 1] = g;
+      colArr[vOff + 2] = b;
+      colArr[vOff + 3] = r;
+      colArr[vOff + 4] = g;
+      colArr[vOff + 5] = b;
+    }
+
+    side.posAttr.needsUpdate = true;
+    side.colorAttr.needsUpdate = true;
+    side.mesh.geometry.setDrawRange(0, (side.count - 1) * 6);
+    side.mesh.visible = true;
+  }
+
+  public update(dt: number, origin: THREE.Vector3) {
+    this.updateSide(this.leftRibbon, dt, origin);
+    this.updateSide(this.rightRibbon, dt, origin);
+  }
+
+  public getActiveNodeCounts(): { left: number; right: number } {
+    return { left: this.leftRibbon.count, right: this.rightRibbon.count };
+  }
+
+  public dispose() {
+    this.scene.remove(this.leftRibbon.mesh, this.rightRibbon.mesh);
+    this.leftRibbon.mesh.geometry.dispose();
+    this.rightRibbon.mesh.geometry.dispose();
+    this.sharedMat.dispose();
+    this.ribbonTex?.dispose();
+  }
+}
+
+/**
+ * Procedural Prandtl-Glauert transonic condensation vapor cone rendered around the aircraft
+ * inside Mach 0.96 - 1.06 in moist lower-to-mid atmosphere. Zero per-frame allocations.
+ */
+export class MachVaporConeSystem {
+  private readonly scene: THREE.Scene;
+  private readonly group: THREE.Group;
+  private readonly coneMesh: THREE.Mesh;
+  private readonly secondarySkirtMesh: THREE.Mesh;
+  private readonly coneMat: THREE.ShaderMaterial;
+  private readonly skirtMat: THREE.ShaderMaterial;
+  private smoothedIntensity = 0;
+
+  constructor(scene: THREE.Scene) {
+    this.scene = scene;
+    this.group = new THREE.Group();
+    this.group.name = 'mach_vapor_cone_group';
+    this.group.visible = false;
+
+    const createVaporShader = (opacityBias: number) =>
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uIntensity: { value: 0 },
+          uOpacityBias: { value: opacityBias },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec3 vNormalView;
+          varying vec3 vViewPos;
+          void main() {
+            vUv = uv;
+            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+            vViewPos = -mvPosition.xyz;
+            vNormalView = normalize(normalMatrix * normal);
+            gl_Position = projectionMatrix * mvPosition;
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform float uIntensity;
+          uniform float uOpacityBias;
+          varying vec2 vUv;
+          varying vec3 vNormalView;
+          varying vec3 vViewPos;
+
+          float hash21(vec2 p) {
+            p = fract(p * vec2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return fract(p.x * p.y);
+          }
+
+          float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float a = hash21(i);
+            float b = hash21(i + vec2(1.0, 0.0));
+            float c = hash21(i + vec2(0.0, 1.0));
+            float d = hash21(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+          }
+
+          void main() {
+            // vUv.y: 0 at wide aft skirt, 1 at tapered leading apex
+            float axialFront = smoothstep(1.0, 0.72, vUv.y);
+            float axialRear = smoothstep(0.0, 0.34, vUv.y);
+            float axialMask = axialFront * axialRear;
+
+            // Multi-octave slipstream condensation streaks flowing aft along cone
+            vec2 flowUv = vec2(vUv.x * 16.0, vUv.y * 5.0 + uTime * 7.5);
+            float turb = 0.62 * vnoise(flowUv) + 0.38 * vnoise(flowUv * 2.3 + vec2(2.1, uTime * 3.2));
+            float radialStreak = 0.74 + 0.26 * sin(vUv.x * 37.699 + turb * 3.1);
+
+            // Fresnel grazing glow softens edges while leaving silhouette sharp & cloud-like
+            vec3 viewDir = normalize(vViewPos);
+            float ndv = abs(dot(normalize(vNormalView), viewDir));
+            float fresnelEdge = smoothstep(0.04, 0.52, ndv) * (0.68 + 0.52 * (1.0 - ndv));
+
+            float alpha = axialMask * fresnelEdge * (0.48 + 0.72 * turb) * radialStreak * uIntensity * uOpacityBias;
+            alpha = clamp(alpha, 0.0, 0.78);
+            if (alpha < 0.012) discard;
+
+            vec3 mistColor = mix(vec3(0.84, 0.92, 0.99), vec3(0.99, 1.0, 1.0), axialFront * 0.7 + turb * 0.3);
+            gl_FragColor = vec4(mistColor, alpha);
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+
+    // Forward (-Z) tapered open cone: apex points toward nose (-Z), skirt flares aft (+Z)
+    const primaryConeGeo = new THREE.CylinderGeometry(0.18, 1.0, 1.0, 40, 12, true);
+    primaryConeGeo.rotateX(Math.PI / 2);
+
+    const secondaryConeGeo = new THREE.CylinderGeometry(0.14, 0.78, 0.76, 36, 8, true);
+    secondaryConeGeo.rotateX(Math.PI / 2);
+
+    this.coneMat = createVaporShader(0.56);
+    this.skirtMat = createVaporShader(0.36);
+
+    this.coneMesh = new THREE.Mesh(primaryConeGeo, this.coneMat);
+    this.coneMesh.name = 'mach_vapor_cone_primary';
+    this.coneMesh.renderOrder = 8;
+
+    this.secondarySkirtMesh = new THREE.Mesh(secondaryConeGeo, this.skirtMat);
+    this.secondarySkirtMesh.name = 'mach_vapor_cone_secondary';
+    this.secondarySkirtMesh.position.z = 0.28;
+    this.secondarySkirtMesh.renderOrder = 8;
+
+    this.group.add(this.coneMesh, this.secondarySkirtMesh);
+    this.scene.add(this.group);
+  }
+
+  public update(
+    params: MachVaporConeParams,
+    aircraftQuat: THREE.Quaternion,
+    aircraftLengthM: number,
+    aircraftSpanM: number,
+    inCockpit: boolean,
+    timeSec: number,
+    dt: number
+  ) {
+    const state = computeMachVaporConeState(params);
+    const safeDt = Math.max(0.001, Math.min(0.05, dt));
+    const targetIntensity = state.active ? state.intensity : 0;
+    const dampLambda = targetIntensity > this.smoothedIntensity ? 11.0 : 8.5;
+    this.smoothedIntensity +=
+      (targetIntensity - this.smoothedIntensity) * (1 - Math.exp(-dampLambda * safeDt));
+
+    if (this.smoothedIntensity < 0.015) {
+      this.group.visible = false;
+      return;
+    }
+
+    this.group.visible = true;
+    // Origin is fixed around aircraft center (renderer keeps aircraft at world origin [0,0,0])
+    this.group.position.set(0, 0, 0);
+    this.group.quaternion.copy(aircraftQuat);
+
+    // Avoid blinding 1st-person pilot canopy view while preserving subtle peripheral shock mist
+    const viewScale = inCockpit ? 0.14 : 1.0;
+    const effectiveIntensity = this.smoothedIntensity * viewScale;
+
+    const baseRadius = Math.max(2.6, Math.min(aircraftSpanM * 0.44, aircraftLengthM * 0.36)) * state.coneRadiusScale;
+    const baseLen = Math.max(3.6, aircraftLengthM * 0.34) * state.coneLengthScale;
+    this.coneMesh.position.set(0, 0.1, aircraftLengthM * 0.06);
+    this.coneMesh.scale.set(baseRadius, baseRadius, baseLen);
+    this.secondarySkirtMesh.position.set(0, 0.08, aircraftLengthM * 0.20);
+    this.secondarySkirtMesh.scale.set(baseRadius * 0.92, baseRadius * 0.92, baseLen * 0.85);
+
+    this.coneMat.uniforms.uTime.value = timeSec;
+    this.coneMat.uniforms.uIntensity.value = effectiveIntensity;
+    this.skirtMat.uniforms.uTime.value = timeSec * 1.15;
+    this.skirtMat.uniforms.uIntensity.value = effectiveIntensity;
+  }
+
+  public dispose() {
+    this.scene.remove(this.group);
+    this.coneMesh.geometry.dispose();
+    this.secondarySkirtMesh.geometry.dispose();
+    this.coneMat.dispose();
+    this.skirtMat.dispose();
+  }
+}
+
+
+

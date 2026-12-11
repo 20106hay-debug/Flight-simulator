@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AircraftConfig, AircraftUpgradeLevel } from '../types/flight';
 import { AIRCRAFT_REGISTRY } from '../models/fighterJets';
+import { getAircraftProfile } from '../data/aircraftConfigs';
 import {
   X,
   Gauge,
@@ -13,6 +14,7 @@ import {
   Coins,
   Palette,
   Upload,
+  ExternalLink,
 } from 'lucide-react';
 
 interface HangarModalProps {
@@ -22,7 +24,7 @@ interface HangarModalProps {
   selectedPaintMap: Record<string, number>;
   credits: number;
   customGlbName?: string | null;
-  onUploadCustomGlb?: (url: string, fileName: string) => void;
+  onUploadCustomGlb?: (url: string, fileName: string, targetJetId?: string) => void;
   onClearCustomGlb?: () => void;
   onSelectAircraft: (id: string) => void;
   onUnlockAircraft: (id: string, price: number) => void;
@@ -53,6 +55,7 @@ export const HangarModal: React.FC<HangarModalProps> = ({
   onClose,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(currentAircraftId);
+  const [glbUrlInput, setGlbUrlInput] = useState('');
 
   const selectedAircraft: AircraftConfig =
     AIRCRAFT_REGISTRY.find((a) => a.id === selectedId) || AIRCRAFT_REGISTRY[0];
@@ -223,6 +226,9 @@ export const HangarModal: React.FC<HangarModalProps> = ({
                     <span>速: {jet.baseStats.maxSpeed}km/h</span>
                     <span>轉: {jet.baseStats.turnRate}°/s</span>
                     <span>裝甲: {jet.baseStats.durability}HP</span>
+                    {getAircraftProfile(jet.id).hasRocketEngine && (
+                      <span className="ml-auto text-amber-400 font-bold">ROCKET HYPERSONIC</span>
+                    )}
                   </div>
                 </div>
               );
@@ -252,7 +258,7 @@ export const HangarModal: React.FC<HangarModalProps> = ({
                       出擊裝備 (DEPLOY)
                     </button>
                   ) : (
-                    <span className="px-3 py-1.5 bg-emerald-950 border border-emerald-500 text-emerald-300 font-bold text-xs rounded">
+                    <span className="px-3 py-1.5 bg-emerald-950 border border-emerald-500 text-emerald-300 font-bold text-xs rounded whitespace-nowrap shrink-0">
                       目前飛行中
                     </span>
                   )
@@ -282,12 +288,14 @@ export const HangarModal: React.FC<HangarModalProps> = ({
                     <span className="flex items-center gap-1">
                       <Gauge className="w-3.5 h-3.5 text-sky-400" /> 極速 (Airspeed)
                     </span>
-                    <span className="text-sky-300 font-bold">{effectiveMaxSpeed} km/h</span>
+                    <span className="text-sky-300 font-bold">
+                      {effectiveMaxSpeed} km/h{getAircraftProfile(selectedId).hasRocketEngine ? ' (M6.7)' : ''}
+                    </span>
                   </div>
                   <div className="w-full h-1.5 bg-zinc-800 rounded overflow-hidden">
                     <div
                       className="h-full bg-sky-400"
-                      style={{ width: `${Math.min(100, (effectiveMaxSpeed / 4200) * 100)}%` }}
+                      style={{ width: `${Math.min(100, (effectiveMaxSpeed / 7450) * 100)}%` }}
                     />
                   </div>
                 </div>
@@ -325,14 +333,28 @@ export const HangarModal: React.FC<HangarModalProps> = ({
                 <div>
                   <div className="flex justify-between text-zinc-400 mb-1">
                     <span className="flex items-center gap-1">
-                      <Crosshair className="w-3.5 h-3.5 text-red-400" /> 空對空飛彈 (Missiles)
+                      <Crosshair className="w-3.5 h-3.5 text-red-400" />{' '}
+                      {getAircraftProfile(selectedId).isCivilian || getAircraftProfile(selectedId).hasRocketEngine
+                        ? '推進系統 (Propulsion)'
+                        : '空對空飛彈 (Missiles)'}
                     </span>
-                    <span className="text-red-300 font-bold">{effectiveMissiles} 枚</span>
+                    <span className="text-red-300 font-bold">
+                      {getAircraftProfile(selectedId).isCivilian
+                        ? 'Trent XWB + 反推'
+                        : getAircraftProfile(selectedId).hasRocketEngine
+                        ? 'XLR99 液態火箭 + RCS'
+                        : `${effectiveMissiles} 枚`}
+                    </span>
                   </div>
                   <div className="w-full h-1.5 bg-zinc-800 rounded overflow-hidden">
                     <div
                       className="h-full bg-red-400"
-                      style={{ width: `${Math.min(100, (effectiveMissiles / 14) * 100)}%` }}
+                      style={{
+                        width:
+                          getAircraftProfile(selectedId).isCivilian || getAircraftProfile(selectedId).hasRocketEngine
+                            ? '92%'
+                            : `${Math.min(100, (effectiveMissiles / 14) * 100)}%`,
+                      }}
                     />
                   </div>
                 </div>
@@ -370,42 +392,87 @@ export const HangarModal: React.FC<HangarModalProps> = ({
 
             {/* Custom Meshy .GLB Model Import */}
             {onUploadCustomGlb && (
-              <div className="p-3 bg-sky-950/25 border border-sky-500/35 rounded-lg flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-col">
-                  <span className="text-xs font-bold text-sky-300">
-                    自訂 3D 機體匯入 (Meshy .GLB / GLTF Loader)
-                  </span>
-                  <span className="text-[10px] text-zinc-400">
-                    {customGlbName
-                      ? `目前掛載自訂模型：${customGlbName}`
-                      : '已內建 F-16C 雷鳥塗裝模型；可上傳本機匯出的 .glb 檔即時替換。'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <label className="cursor-pointer flex items-center gap-1.5 px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-black font-bold text-xs rounded transition-colors">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>選擇 .GLB 檔</span>
-                    <input
-                      type="file"
-                      accept=".glb,.gltf"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const blobUrl = URL.createObjectURL(file);
-                        onUploadCustomGlb(blobUrl, file.name);
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
-                  {customGlbName && onClearCustomGlb && (
-                    <button
-                      onClick={onClearCustomGlb}
-                      className="px-2.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-bold rounded"
+              <div className="p-3 bg-sky-950/25 border border-sky-500/35 rounded-lg flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-col min-w-0">
+                    <span className="text-xs font-bold text-sky-300">
+                      自訂 3D 機體匯入 (Meshy .GLB / GLTF Loader)
+                    </span>
+                    <span className="text-[10px] text-zinc-400">
+                      {customGlbName
+                        ? `目前掛載自訂模型：${customGlbName}`
+                        : selectedId === 'darkstar'
+                        ? '已升級內建 SR-72 暗星高超音速波乘機體；可開啟下方 Meshy 模型 (RqfSko / 3CmLrA) 匯出 .glb 後直接掛載！'
+                        : '已內建真實比例機體；可開啟 Meshy 連結匯出 .glb 或貼上模型檔直連即時替換。'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <a
+                      href={selectedAircraft.externalModelUrl || 'https://www.meshy.ai/s/RqfSko'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1 px-2.5 py-1.5 bg-amber-950/90 hover:bg-amber-900 border border-amber-400/60 text-amber-300 font-bold text-[11px] rounded transition-colors"
                     >
-                      還原內建
-                    </button>
-                  )}
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Meshy RqfSko</span>
+                    </a>
+                    <a
+                      href="https://www.meshy.ai/s/3CmLrA"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1 px-2.5 py-1.5 bg-amber-950/90 hover:bg-amber-900 border border-amber-400/60 text-amber-300 font-bold text-[11px] rounded transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Meshy 3CmLrA</span>
+                    </a>
+                    <label className="cursor-pointer flex items-center gap-1.5 px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-black font-bold text-xs rounded transition-colors">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>選擇 .GLB 檔</span>
+                      <input
+                        type="file"
+                        accept=".glb,.gltf"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const blobUrl = URL.createObjectURL(file);
+                          onUploadCustomGlb(blobUrl, file.name, selectedId);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {customGlbName && onClearCustomGlb && (
+                      <button
+                        onClick={onClearCustomGlb}
+                        className="px-2.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-bold rounded"
+                      >
+                        還原內建
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Optional Direct .GLB/.GLTF Asset URL Loader */}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="url"
+                    value={glbUrlInput}
+                    onChange={(e) => setGlbUrlInput(e.target.value)}
+                    placeholder="貼上 .glb / .gltf 直接下載網址即可線上掛載..."
+                    className="flex-1 min-w-0 bg-zinc-900/90 border border-zinc-700 focus:border-sky-400 rounded px-2.5 py-1 text-[11px] text-zinc-200 placeholder:text-zinc-500 outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={!glbUrlInput.trim()}
+                    onClick={() => {
+                      const trimmed = glbUrlInput.trim();
+                      if (!trimmed) return;
+                      onUploadCustomGlb(trimmed, trimmed.split('/').pop() || 'custom.glb', selectedId);
+                    }}
+                    className="px-2.5 py-1 rounded bg-sky-700 hover:bg-sky-600 disabled:bg-zinc-800 disabled:text-zinc-500 text-white text-[11px] font-bold shrink-0"
+                  >
+                    載入網址
+                  </button>
                 </div>
               </div>
             )}
@@ -417,36 +484,52 @@ export const HangarModal: React.FC<HangarModalProps> = ({
               </span>
 
               {renderUpgradeRow(
-                '噴射發動機與後燃器',
+                getAircraftProfile(selectedId).isCivilian
+                  ? '高涵道比渦扇發動機'
+                  : getAircraftProfile(selectedId).hasRocketEngine
+                  ? 'XLR99 液態火箭推進室'
+                  : '噴射發動機與後燃器',
                 'engine',
                 currentUpgrades.engine,
                 <Gauge className="w-4 h-4" />,
-                '增加發動機推重比、最高飛行速度與後燃器爆發力'
+                getAircraftProfile(selectedId).isCivilian
+                  ? '提升渦輪扇引擎推力、爬升率與巡航效能'
+                  : getAircraftProfile(selectedId).hasRocketEngine
+                  ? '提升液態氧 / 氨火箭比衝、亞軌道爬升率與極速效能'
+                  : '增加發動機推重比、最高飛行速度與後燃器爆發力'
               )}
 
               {renderUpgradeRow(
-                '氣動前翼與向量操縱面',
+                getAircraftProfile(selectedId).isCivilian
+                  ? '高展弦比超臨界機翼與襟翼'
+                  : getAircraftProfile(selectedId).hasRocketEngine
+                  ? '差動水平尾翼與彈道 RCS 姿控'
+                  : '氣動前翼與向量操縱面',
                 'aerodynamics',
                 currentUpgrades.aerodynamics,
                 <Zap className="w-4 h-4" />,
-                '提高俯仰滾轉率，大幅降低失速速度並增強高G轉向'
+                getAircraftProfile(selectedId).hasRocketEngine
+                  ? '增強高空冷氣 RCS 姿態響應並降低高速降落失速門檻'
+                  : '提高俯仰滾轉率，大幅降低失速速度並增強進場操控'
               )}
 
               {renderUpgradeRow(
-                '碳纖複材結構與裝甲',
+                getAircraftProfile(selectedId).hasRocketEngine ? 'Inconel-X 耐熱合金隔熱結構' : '碳纖複材結構與裝甲',
                 'durability',
                 currentUpgrades.durability,
                 <Shield className="w-4 h-4" />,
                 '減輕機身自重，提高結構耐受度與最大生命值'
               )}
 
-              {renderUpgradeRow(
-                '火控雷達與精準掛載',
-                'weapons',
-                currentUpgrades.weapons,
-                <Crosshair className="w-4 h-4" />,
-                '提升機砲射速、擴大飛彈鎖定範圍並增加攜彈量 (+2枚/級)'
-              )}
+              {!getAircraftProfile(selectedId).isCivilian &&
+                !getAircraftProfile(selectedId).hasRocketEngine &&
+                renderUpgradeRow(
+                  '火控雷達與精準掛載',
+                  'weapons',
+                  currentUpgrades.weapons,
+                  <Crosshair className="w-4 h-4" />,
+                  '提升機砲射速、擴大飛彈鎖定範圍並增加攜彈量 (+2枚/級)'
+                )}
             </div>
           </div>
         </div>

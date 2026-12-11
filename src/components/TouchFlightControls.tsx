@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { CameraViewMode, FlightInputs, StickSensitivity, WeaponMode } from '../types/flight';
+import { getAircraftProfile } from '../data/aircraftConfigs';
 import {
   Crosshair,
   Rocket,
@@ -13,6 +14,9 @@ import {
   RotateCcw,
   Target,
   ShieldCheck,
+  CloudRain,
+  Film,
+  Map as MapIcon,
 } from 'lucide-react';
 
 interface TouchFlightControlsProps {
@@ -26,6 +30,7 @@ interface TouchFlightControlsProps {
   flaresLeft: number;
   missilesLeft: number;
   throttleValue: number;
+  engineN1?: number;
   cameraMode: CameraViewMode;
   onSelectCameraMode: (mode: CameraViewMode) => void;
   onToggleCamera: () => void;
@@ -54,6 +59,23 @@ interface TouchFlightControlsProps {
   onAdjustTrim: (delta: number | 'reset') => void;
   bgLabel: string;
   onCycleBackground: () => void;
+  weatherLabel: string;
+  onOpenWeather: () => void;
+  fdrBufferSec: number;
+  isReplayActive: boolean;
+  onOpenReplay: () => void;
+  aircraftId?: string;
+  cobraMode?: boolean;
+  onToggleCobra?: () => void;
+  reverseThrustActive?: boolean;
+  onToggleReverseThrust?: () => void;
+  isMinimapOpen?: boolean;
+  onToggleMinimap?: () => void;
+  audioVolume?: number;
+  onChangeVolume?: (volume: number) => void;
+  antiIceEnabled?: boolean;
+  onToggleAntiIce?: () => void;
+  icingLevel?: number;
 }
 
 export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
@@ -67,6 +89,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   flaresLeft,
   missilesLeft,
   throttleValue,
+  engineN1,
   cameraMode,
   onSelectCameraMode,
   onToggleCamera,
@@ -95,7 +118,30 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   onAdjustTrim,
   bgLabel,
   onCycleBackground,
+  weatherLabel,
+  onOpenWeather,
+  fdrBufferSec,
+  isReplayActive,
+  onOpenReplay,
+  aircraftId = 'f16',
+  cobraMode = false,
+  onToggleCobra,
+  reverseThrustActive = false,
+  onToggleReverseThrust,
+  isMinimapOpen = false,
+  onToggleMinimap,
+  audioVolume = 0.8,
+  onChangeVolume,
+  antiIceEnabled = false,
+  onToggleAntiIce,
+  icingLevel = 0,
 }) => {
+  const aircraftProfile = getAircraftProfile(aircraftId);
+  const isCivilian = Boolean(aircraftProfile.isCivilian);
+  const hasWeapons =
+    !isCivilian && (aircraftProfile.baseStats.cannonRate > 0 || aircraftProfile.baseStats.missileCount > 0);
+  const hasAfterburner = aircraftProfile.hasAfterburner !== false;
+  const hasThrustReverser = Boolean(aircraftProfile.hasThrustReverser);
   const joystickBaseRef = useRef<HTMLDivElement>(null);
   const [joystickPos, setJoystickPos] = useState({ x: 0, y: 0 });
   const [joystickActive, setJoystickActive] = useState(false);
@@ -103,6 +149,8 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
 
   const throttleTrackRef = useRef<HTMLDivElement>(null);
   const [throttleVal, setThrottleVal] = useState(throttleValue);
+  const [isDraggingThrottle, setIsDraggingThrottle] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const throttlePointerId = useRef<number | null>(null);
 
   const cannonPointerId = useRef<number | null>(null);
@@ -112,7 +160,9 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   const [cannonPressed, setCannonPressed] = useState(false);
 
   useEffect(() => {
-    setThrottleVal(throttleValue);
+    if (throttlePointerId.current === null) {
+      setThrottleVal(throttleValue);
+    }
   }, [throttleValue]);
 
   const setThrottlePreset = useCallback(
@@ -133,7 +183,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
       const centerY = rect.top + rect.height / 2;
 
       // Dynamic radius based on element width so mobile & desktop feel identically smooth
-      const maxRadius = Math.max(36, rect.width * 0.42);
+      const maxRadius = Math.max(36, rect.width * 0.43);
       let dx = clientX - centerX;
       let dy = clientY - centerY;
       const distance = Math.hypot(dx, dy);
@@ -214,6 +264,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
     e.stopPropagation();
     if (throttlePointerId.current !== null) return;
     throttlePointerId.current = e.pointerId;
+    setIsDraggingThrottle(true);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -234,6 +285,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
     e.preventDefault();
     e.stopPropagation();
     throttlePointerId.current = null;
+    setIsDraggingThrottle(false);
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -340,6 +392,8 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
         onResetCamera();
       } else if (e.code === 'KeyV') {
         onToggleAirbrake();
+      } else if (e.code === 'KeyM' && onToggleMinimap) {
+        onToggleMinimap();
       } else if (e.code === 'Digit1') {
         setThrottlePreset(0.0);
       } else if (e.code === 'Digit2') {
@@ -379,6 +433,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
       pressedKeysRef.current.clear();
       joystickPointerId.current = null;
       throttlePointerId.current = null;
+      setIsDraggingThrottle(false);
       cannonPointerId.current = null;
       leftRudderPointerId.current = null;
       rightRudderPointerId.current = null;
@@ -406,18 +461,373 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
     onToggleCamera,
     onResetCamera,
     onToggleAirbrake,
+    onToggleMinimap,
     setThrottlePreset,
   ]);
 
   const sensLabel =
     stickSensitivity === 'soft' ? '柔和' : stickSensitivity === 'sport' ? '靈敏' : '標準';
 
+  if (isReplayActive) {
+    return null;
+  }
+
   return (
     <div className="absolute inset-0 pointer-events-none select-none touch-none">
-      {/* Bottom Center Multi-Function Control Deck (多功控制列 - No backdrop-blur over WebGL; keeps Google Maps attribution bar clear) */}
-      <div className="absolute bottom-7 [@media(max-height:520px)]:bottom-5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 [@media(max-height:520px)]:gap-1 pointer-events-auto z-20 max-w-[64vw] [@media(max-height:520px)]:max-w-[46vw]">
+      {/* Mobile / Landscape / Tablet / Preview Compact 1-Row Flight Bar + Anchored "更多" Popover */}
+      <div
+        data-testid="mobile-flight-bar-wrapper"
+        className="flex min-[1200px]:[@media(min-height:641px)]:hidden flex-col items-center absolute bottom-[188px] min-[440px]:bottom-[198px] md:bottom-3 [@media(max-height:640px)]:bottom-3 left-1/2 [@media(max-width:767px)_and_(max-height:640px)]:left-[48%] -translate-x-1/2 max-w-[96vw] pointer-events-auto z-30"
+      >
+        {moreMenuOpen && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="mb-2 w-[336px] max-w-[94vw] max-h-[calc(100vh-110px)] overflow-y-auto bg-black/92 border border-emerald-500/50 rounded-xl p-2.5 shadow-2xl flex flex-col gap-2"
+          >
+            <div className="flex items-center justify-between gap-1.5 flex-wrap">
+              {(['chase', 'cockpit', 'orbit', 'flyby'] as CameraViewMode[]).map((mode) => (
+                <button
+                  key={mode}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onSelectCameraMode(mode);
+                  }}
+                  className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase ${
+                    cameraMode === mode
+                      ? 'bg-emerald-400 text-black'
+                      : 'bg-zinc-900 text-emerald-300 border border-emerald-500/30'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+              <button
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onResetCamera();
+                }}
+                className="min-h-[30px] flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-sky-950/90 text-sky-300 border border-sky-400/50"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>重設</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5">
+              <button
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onOpenLauncher();
+                }}
+                className="min-h-[32px] px-2 py-1 bg-emerald-950/90 border border-emerald-400 text-emerald-300 rounded-lg text-[10px] font-bold"
+              >
+                開啟器
+              </button>
+              <button
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onOpenNavMap();
+                }}
+                className="min-h-[32px] px-2 py-1 bg-teal-950/90 border border-teal-400 text-teal-300 rounded-lg text-[10px] font-bold"
+              >
+                導航地圖
+              </button>
+              <button
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onOpenAutopilot();
+                }}
+                className="min-h-[32px] px-2 py-1 bg-zinc-900 border border-emerald-500/40 text-emerald-300 rounded-lg text-[10px] font-bold"
+              >
+                自駕 AP
+              </button>
+              <button
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onOpenHangar();
+                }}
+                className="min-h-[32px] px-2 py-1 bg-sky-950/90 border border-sky-400 text-sky-300 rounded-lg text-[10px] font-bold"
+              >
+                機庫
+              </button>
+              <button
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onCycleBackground();
+                }}
+                className="min-h-[32px] px-2 py-1 bg-sky-950/90 border border-sky-400/50 text-sky-300 rounded-lg text-[10px] font-bold truncate"
+              >
+                {bgLabel}
+              </button>
+              <button
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onCycleSensitivity();
+                }}
+                className="min-h-[32px] px-2 py-1 bg-zinc-900 border border-cyan-500/40 text-cyan-300 rounded-lg text-[10px] font-bold"
+              >
+                手感:{sensLabel}
+              </button>
+              <button
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onToggleSas();
+                }}
+                className={`min-h-[32px] px-2 py-1 rounded-lg text-[10px] font-bold border ${
+                  sasEnabled
+                    ? 'bg-emerald-600/80 text-white border-emerald-400'
+                    : 'bg-zinc-900 text-zinc-400 border-zinc-700'
+                }`}
+              >
+                FBW
+              </button>
+              <button
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onToggleMute();
+                }}
+                className="min-h-[32px] px-2 py-1 bg-zinc-900 border border-emerald-500/40 text-emerald-300 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1"
+              >
+                {isMuted ? <VolumeX className="w-3 h-3 text-red-400" /> : <Volume2 className="w-3 h-3" />}
+                <span>{isMuted ? '靜音' : '音效'}</span>
+              </button>
+            </div>
+
+            {(onToggleAntiIce || onChangeVolume) && (
+              <div className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg bg-zinc-900/85 border border-zinc-800">
+                {onToggleAntiIce && (
+                  <button
+                    data-testid="btn-anti-ice-mobile"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      onToggleAntiIce();
+                    }}
+                    className={`min-h-[28px] px-2 py-1 rounded-lg text-[10px] font-bold border shrink-0 ${
+                      antiIceEnabled
+                        ? 'bg-cyan-400 text-black border-cyan-200'
+                        : icingLevel >= 0.15
+                        ? 'bg-amber-950/90 text-amber-200 border-amber-400 animate-pulse'
+                        : 'bg-zinc-950 text-cyan-300 border-cyan-500/40'
+                    }`}
+                  >
+                    {antiIceEnabled
+                      ? '防冰 ON'
+                      : icingLevel >= 0.08
+                      ? `除冰 ${Math.round(icingLevel * 100)}%`
+                      : '防冰 (I)'}
+                  </button>
+                )}
+                {onChangeVolume && (
+                  <label className="flex items-center gap-1.5 flex-1 min-w-0 text-[10px] text-emerald-300 font-bold">
+                    <span className="shrink-0">音量</span>
+                    <input
+                      data-testid="audio-volume-slider-mobile"
+                      aria-label="主音量"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={isMuted ? 0 : Math.round(audioVolume * 100)}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onChange={(e) => onChangeVolume(Number(e.target.value) / 100)}
+                      className="w-full accent-emerald-400 cursor-pointer"
+                    />
+                    <span className="w-7 text-right tabular-nums shrink-0">
+                      {isMuted ? 0 : Math.round(audioVolume * 100)}%
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {hasWeapons &&
+                  (['cannon', 'aim9', 'bvr'] as WeaponMode[]).map((w) => (
+                    <button
+                      key={w}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onSelectWeaponMode(w);
+                      }}
+                      className={`min-h-[28px] px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase whitespace-nowrap ${
+                        weaponMode === w
+                          ? 'bg-amber-400 text-black'
+                          : 'bg-zinc-900 text-amber-300 border border-amber-500/30'
+                      }`}
+                    >
+                      {w === 'cannon' ? '機砲' : w === 'aim9' ? 'AIM-9' : 'BVR'}
+                    </button>
+                  ))}
+                {aircraftId === 'su57' && onToggleCobra && (
+                  <button
+                    data-testid="btn-cobra-mobile"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      onToggleCobra();
+                    }}
+                    className={`min-h-[28px] px-2 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap ${
+                      cobraMode
+                        ? 'bg-fuchsia-500 text-white border-fuchsia-300'
+                        : 'bg-zinc-900 text-fuchsia-300 border-fuchsia-500/40'
+                    }`}
+                  >
+                    眼鏡蛇
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  data-testid="weather-toggle-btn-mobile"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenWeather();
+                  }}
+                  className="min-h-[28px] px-2 py-1 bg-sky-950/90 border border-sky-400/60 text-sky-300 rounded-lg text-[10px] font-bold flex items-center gap-1 whitespace-nowrap"
+                >
+                  <CloudRain className="w-3 h-3 shrink-0" />
+                  <span>{weatherLabel}</span>
+                </button>
+                <button
+                  data-testid="fdr-toggle-btn-mobile"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenReplay();
+                  }}
+                  className="min-h-[28px] px-2 py-1 bg-amber-950/90 border border-amber-400/65 text-amber-300 rounded-lg text-[10px] font-bold flex items-center gap-1 tabular-nums whitespace-nowrap"
+                >
+                  <Film className="w-3 h-3 shrink-0" />
+                  <span>黑盒子 {Math.min(60, Math.round(fdrBufferSec))}s</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onExportStandalone();
+                  }}
+                  className="min-h-[28px] px-2 py-1 bg-amber-950/90 border border-amber-500/60 text-amber-300 rounded-lg text-[10px] font-semibold whitespace-nowrap"
+                >
+                  輸出網站檔
+                </button>
+                {onToggleMinimap && (
+                  <button
+                    data-testid="minimap-toggle-btn-mobile-more"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onToggleMinimap();
+                    }}
+                    className={`min-h-[28px] px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 whitespace-nowrap ${
+                      isMinimapOpen
+                        ? 'bg-emerald-400 text-black border-emerald-200'
+                        : 'bg-teal-950/90 border-teal-400/65 text-teal-200'
+                    }`}
+                  >
+                    <MapIcon className="w-3 h-3 shrink-0" />
+                    <span>小地圖</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div
+          data-testid="mobile-flight-bar"
+          className="flex items-center gap-1 md:gap-1.5 bg-black/82 px-1.5 py-1 border border-emerald-500/45 rounded-xl shadow-lg whitespace-nowrap"
+        >
+          <button
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onToggleGear();
+            }}
+            className={`min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 ${
+              gearDown
+                ? 'bg-emerald-600 text-black border-emerald-400'
+                : 'bg-zinc-900 text-zinc-300 border-zinc-700'
+            }`}
+          >
+            輪{gearDown ? 'DN' : 'UP'}
+          </button>
+          <button
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onStepFlaps();
+            }}
+            className="min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold bg-zinc-900 text-emerald-300 border border-emerald-500/40 active:scale-95"
+          >
+            襟{flapsLevel * 15}°
+          </button>
+          <button
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onToggleWheelBrakes();
+            }}
+            className={`min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 ${
+              wheelBrakes
+                ? 'bg-red-600 text-white border-red-400'
+                : 'bg-zinc-900 text-zinc-400 border-zinc-700'
+            }`}
+          >
+            煞{wheelBrakes ? 'ON' : 'OFF'}
+          </button>
+          <button
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onToggleCamera();
+            }}
+            className="min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold uppercase bg-zinc-900 text-sky-300 border border-sky-400/40 active:scale-95"
+          >
+            {cameraMode}
+          </button>
+          <button
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onLevelWings();
+            }}
+            className="min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold bg-zinc-900 text-emerald-300 border border-emerald-500/40 active:scale-95"
+          >
+            改平
+          </button>
+          {onToggleMinimap && (
+            <button
+              data-testid="minimap-toggle-btn-mobile"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onToggleMinimap();
+              }}
+              className={`min-h-[34px] px-1.5 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 flex items-center gap-0.5 ${
+                isMinimapOpen
+                  ? 'bg-emerald-400 text-black border-emerald-200'
+                  : 'bg-teal-950/90 text-teal-200 border-teal-400/55'
+              }`}
+            >
+              <MapIcon className="w-3 h-3" />
+              <span>圖</span>
+            </button>
+          )}
+          <button
+            data-testid="btn-mobile-more"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setMoreMenuOpen((v) => !v);
+            }}
+            className={`min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 ${
+              moreMenuOpen
+                ? 'bg-emerald-400 text-black border-emerald-300'
+                : 'bg-emerald-950/90 text-emerald-300 border-emerald-400/60'
+            }`}
+          >
+            更多{moreMenuOpen ? '▾' : '▴'}
+          </button>
+        </div>
+      </div>
+
+      {/* Bottom Center Multi-Function Control Deck (Large Desktop >=1200x641 only - No backdrop-blur over WebGL) */}
+      <div
+        data-testid="desktop-control-deck"
+        className="hidden min-[1200px]:[@media(min-height:641px)]:flex absolute bottom-7 left-1/2 -translate-x-1/2 w-max flex-col items-center gap-1.5 pointer-events-auto z-20 max-w-[calc(100vw-440px)]"
+      >
         {/* Row 1: Camera Views + Flight Surfaces + FBW/Sensitivity + Weapons */}
-        <div className="flex flex-wrap items-center justify-center gap-1 [@media(max-height:520px)]:gap-0.5 bg-black/75 px-2 py-1 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-0.5 border border-emerald-500/35 rounded-lg">
+        <div className="flex flex-wrap items-center justify-center gap-1 bg-black/75 px-2 py-1 border border-emerald-500/35 rounded-lg">
           {(['chase', 'cockpit', 'orbit', 'flyby'] as CameraViewMode[]).map((mode) => (
             <button
               key={mode}
@@ -474,6 +884,23 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             <ShieldCheck className="w-3 h-3" />
             <span>FBW</span>
           </button>
+          {aircraftId === 'su57' && onToggleCobra && (
+            <button
+              data-testid="btn-cobra-desktop"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onToggleCobra();
+              }}
+              title="Su-57 眼鏡蛇 110° 過失速機動模式 (K)"
+              className={`px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold border ${
+                cobraMode
+                  ? 'bg-fuchsia-500 text-white border-fuchsia-300'
+                  : 'bg-zinc-900 text-fuchsia-300 border-fuchsia-500/45 hover:bg-fuchsia-950'
+              }`}
+            >
+              COBRA (K)
+            </button>
+          )}
           <button
             onPointerDown={(e) => {
               e.stopPropagation();
@@ -483,6 +910,18 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             className="px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold bg-sky-950/90 text-sky-300 border border-sky-400/50 hover:bg-sky-900"
           >
             {bgLabel}
+          </button>
+          <button
+            data-testid="weather-toggle-btn"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onOpenWeather();
+            }}
+            title="開啟即時氣象控制面板 (雲層 / 風場 / 降雨 / 雷暴 / 降雪)"
+            className="flex items-center gap-1 px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold bg-cyan-950/90 text-cyan-300 border border-cyan-400/55 hover:bg-cyan-900"
+          >
+            <CloudRain className="w-3 h-3" />
+            <span>{weatherLabel}</span>
           </button>
 
           {/* Flaps & Brakes */}
@@ -509,25 +948,53 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             輪煞 {wheelBrakes ? 'ON' : 'OFF'}
           </button>
 
-          <div className="w-px h-3.5 bg-emerald-500/30 mx-0.5 hidden sm:block" />
-
-          {/* Weapon Mode Switcher */}
-          {(['cannon', 'aim9', 'bvr'] as WeaponMode[]).map((w) => (
+          {onToggleAntiIce && (
             <button
-              key={w}
+              data-testid="btn-anti-ice-desktop"
               onPointerDown={(e) => {
                 e.stopPropagation();
-                onSelectWeaponMode(w);
+                onToggleAntiIce();
               }}
-              className={`px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold uppercase ${
-                weaponMode === w
-                  ? 'bg-amber-400 text-black'
-                  : 'bg-zinc-900 text-amber-300 border border-amber-500/30'
+              title="機翼前緣熱防冰與風擋除霧除冰開關 (I)"
+              className={`px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold border transition-colors ${
+                antiIceEnabled
+                  ? 'bg-cyan-400 text-black border-cyan-200'
+                  : icingLevel >= 0.15
+                  ? 'bg-amber-950/90 text-amber-200 border-amber-400 animate-pulse'
+                  : 'bg-zinc-900 text-cyan-300 border-cyan-500/40 hover:bg-cyan-950'
               }`}
             >
-              {w === 'cannon' ? '機砲' : w === 'aim9' ? 'AIM-9' : 'BVR'}
+              {antiIceEnabled
+                ? '防冰 ON'
+                : icingLevel >= 0.08
+                ? `結冰 ${Math.round(icingLevel * 100)}%`
+                : '防冰 (I)'}
             </button>
-          ))}
+          )}
+
+          {hasWeapons && (
+            <>
+              <div className="w-px h-3.5 bg-emerald-500/30 mx-0.5 hidden sm:block" />
+
+              {/* Weapon Mode Switcher */}
+              {(['cannon', 'aim9', 'bvr'] as WeaponMode[]).map((w) => (
+                <button
+                  key={w}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onSelectWeaponMode(w);
+                  }}
+                  className={`px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold uppercase ${
+                    weaponMode === w
+                      ? 'bg-amber-400 text-black'
+                      : 'bg-zinc-900 text-amber-300 border border-amber-500/30'
+                  }`}
+                >
+                  {w === 'cannon' ? '機砲' : w === 'aim9' ? 'AIM-9' : 'BVR'}
+                </button>
+              ))}
+            </>
+          )}
         </div>
 
         {/* Row 2: Main Core Systems Bar + Trim */}
@@ -546,6 +1013,22 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
           >
             <span>導航地圖</span>
           </button>
+
+          {onToggleMinimap && (
+            <button
+              data-testid="minimap-toggle-btn"
+              onClick={onToggleMinimap}
+              title="切換即時戰術小地圖 (M)"
+              className={`flex items-center gap-1 px-2.5 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 rounded-lg text-xs [@media(max-height:520px)]:text-[10px] font-bold border active:scale-95 transition-all ${
+                isMinimapOpen
+                  ? 'bg-emerald-400 text-black border-emerald-200 shadow-[0_0_10px_rgba(16,185,129,0.4)]'
+                  : 'bg-teal-950/85 border-teal-400/60 text-teal-200 hover:bg-teal-900'
+              }`}
+            >
+              <MapIcon className="w-3.5 h-3.5" />
+              <span>小地圖</span>
+            </button>
+          )}
 
           <button
             onClick={onOpenAutopilot}
@@ -622,27 +1105,64 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             </button>
           </div>
 
+          <div className="flex items-center gap-1 bg-zinc-900/90 border border-emerald-500/40 rounded-lg px-1.5 py-1">
+            <button
+              data-testid="audio-mute-btn"
+              onClick={onToggleMute}
+              title={isMuted ? '解除靜音' : '靜音'}
+              aria-label={isMuted ? '解除靜音' : '靜音'}
+              className="text-emerald-300 hover:text-white active:scale-95 transition-all"
+            >
+              {isMuted ? <VolumeX className="w-3.5 h-3.5 text-red-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+            </button>
+            {onChangeVolume && (
+              <input
+                data-testid="audio-volume-slider"
+                aria-label="主音量"
+                title={`主音量 ${isMuted ? 0 : Math.round(audioVolume * 100)}%`}
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={isMuted ? 0 : Math.round(audioVolume * 100)}
+                onPointerDown={(e) => e.stopPropagation()}
+                onChange={(e) => onChangeVolume(Number(e.target.value) / 100)}
+                className="w-12 h-1.5 accent-emerald-400 cursor-pointer"
+              />
+            )}
+          </div>
+
           <button
-            onClick={onToggleMute}
-            className="p-1.5 [@media(max-height:520px)]:p-1 bg-zinc-900 border border-emerald-500/40 text-emerald-300 rounded-lg text-xs hover:bg-emerald-950 active:scale-95 transition-all"
+            data-testid="fdr-toggle-btn"
+            onClick={onOpenReplay}
+            title="開啟黑盒子 60 秒飛行資料重播 (FDR)"
+            className="flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 bg-amber-950/85 border border-amber-400/65 text-amber-300 rounded-lg text-xs [@media(max-height:520px)]:text-[10px] font-bold hover:bg-amber-900 active:scale-95 transition-all tabular-nums"
           >
-            {isMuted ? <VolumeX className="w-3.5 h-3.5 text-red-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+            <Film className="w-3.5 h-3.5 text-amber-400" />
+            <span>黑盒子 {Math.min(60, Math.round(fdrBufferSec))}s</span>
           </button>
 
           <button
+            data-testid="export-github-html-btn"
             onClick={onExportStandalone}
-            title="導出為單一獨立 HTML 檔案 (earth_flight.html)"
+            title="輸出 GitHub Pages 單一完整網站檔 (index.html，含真實衛星 3D 地球)"
             className="flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 bg-amber-950/85 border border-amber-500/60 text-amber-300 rounded-lg text-xs font-semibold hover:bg-amber-900 active:scale-95 transition-all"
           >
             <Download className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden lg:inline">下載單檔</span>
+            <span className="hidden lg:inline">輸出網站</span>
           </button>
         </div>
       </div>
 
-      {/* Bottom Left: Rudder Yaw Pedals + Multi-Touch Virtual Flight Joystick (clears Google logo) */}
-      <div className="absolute bottom-8 [@media(max-height:520px)]:bottom-6 left-4 [@media(max-height:520px)]:left-2.5 flex flex-col items-center gap-2 [@media(max-height:520px)]:gap-1 pointer-events-auto">
-        <div className="flex items-center gap-2 [@media(max-height:520px)]:gap-1">
+      {/* Bottom Left: Rudder Yaw Pedals + Multi-Touch Virtual Flight Joystick (clears Google logo & safe area) */}
+      <div
+        data-testid="left-flight-cluster"
+        className="absolute bottom-[max(1.5rem,calc(env(safe-area-inset-bottom,0px)+1rem))] [@media(max-height:640px)]:bottom-6 [@media(max-height:500px)]:bottom-3.5 left-2.5 min-[440px]:left-6 min-[680px]:left-12 min-[1200px]:[@media(min-height:641px)]:left-16 flex flex-col items-center gap-1.5 pointer-events-auto"
+      >
+        <span className="hidden min-[1200px]:[@media(min-height:641px)]:block text-[9px] font-bold text-emerald-400/85 tracking-wider whitespace-nowrap pointer-events-none">
+          俯仰 / 滾轉滑行轉向 · 雙指射擊
+        </span>
+        <div className="flex items-center gap-1.5">
           <button
             onPointerDown={(e) => {
               e.preventDefault();
@@ -669,9 +1189,9 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               leftRudderPointerId.current = null;
               onInputsChange((p) => ({ ...p, yaw: rightRudderPointerId.current !== null ? 0.85 : 0 }));
             }}
-            className="px-2.5 [@media(max-height:520px)]:px-1.5 py-1 [@media(max-height:520px)]:py-0.5 bg-black/75 border border-emerald-500/40 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold text-emerald-300 active:bg-emerald-500 active:text-black"
+            className="min-h-[32px] min-[440px]:min-h-[34px] px-2 min-[1200px]:px-2.5 py-1 bg-black/75 border border-emerald-500/45 rounded-lg text-[10px] font-bold text-emerald-300 active:bg-emerald-500 active:text-black"
           >
-            ◀ 左舵 Q
+            ◀ 左舵 <span className="hidden min-[1200px]:inline">Q</span>
           </button>
           <button
             onPointerDown={(e) => {
@@ -699,9 +1219,9 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               rightRudderPointerId.current = null;
               onInputsChange((p) => ({ ...p, yaw: leftRudderPointerId.current !== null ? -0.85 : 0 }));
             }}
-            className="px-2.5 [@media(max-height:520px)]:px-1.5 py-1 [@media(max-height:520px)]:py-0.5 bg-black/75 border border-emerald-500/40 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold text-emerald-300 active:bg-emerald-500 active:text-black"
+            className="min-h-[32px] min-[440px]:min-h-[34px] px-2 min-[1200px]:px-2.5 py-1 bg-black/75 border border-emerald-500/45 rounded-lg text-[10px] font-bold text-emerald-300 active:bg-emerald-500 active:text-black"
           >
-            右舵 E ▶
+            右舵 <span className="hidden min-[1200px]:inline">E </span>▶
           </button>
         </div>
 
@@ -713,7 +1233,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
           onPointerUp={handleJoystickPointerEnd}
           onPointerCancel={handleJoystickPointerEnd}
           onLostPointerCapture={handleJoystickPointerEnd}
-          className={`relative w-24 h-24 md:w-36 md:h-36 [@media(max-height:520px)]:w-24 [@media(max-height:520px)]:h-24 rounded-full border-2 touch-none ${
+          className={`relative w-[104px] h-[104px] min-[440px]:w-28 min-[440px]:h-28 [@media(max-height:500px)]:w-24 [@media(max-height:500px)]:h-24 min-[1200px]:[@media(min-height:641px)]:w-36 min-[1200px]:[@media(min-height:641px)]:h-36 rounded-full border-2 touch-none ${
             joystickActive ? 'border-emerald-400 bg-emerald-950/60' : 'border-emerald-500/35 bg-black/65'
           } flex items-center justify-center transition-colors shadow-[0_0_15px_rgba(16,185,129,0.15)]`}
         >
@@ -721,11 +1241,11 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div className="w-full h-px bg-emerald-500/20" />
             <div className="absolute h-full w-px bg-emerald-500/20" />
-            <div className="w-6 h-6 md:w-8 md:h-8 rounded-full border border-emerald-400/25" />
+            <div className="w-7 h-7 min-[1200px]:w-8 min-[1200px]:h-8 rounded-full border border-emerald-400/25" />
           </div>
 
           <div
-            className={`w-10 h-10 md:w-14 md:h-14 [@media(max-height:520px)]:w-10 [@media(max-height:520px)]:h-10 rounded-full border-2 flex items-center justify-center pointer-events-none ${
+            className={`w-11 h-11 min-[1200px]:[@media(min-height:641px)]:w-14 min-[1200px]:[@media(min-height:641px)]:h-14 rounded-full border-2 flex items-center justify-center pointer-events-none ${
               joystickActive
                 ? 'border-emerald-300 bg-emerald-500/60 shadow-[0_0_12px_#10b981]'
                 : 'border-emerald-400/60 bg-emerald-700/40'
@@ -736,30 +1256,31 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
           >
             <div className="w-3.5 h-3.5 rounded-full bg-emerald-400" />
           </div>
-
-          <span className="absolute -bottom-4 [@media(max-height:520px)]:-bottom-3 text-[9px] [@media(max-height:520px)]:text-[8px] font-bold text-emerald-400/80 tracking-wider whitespace-nowrap pointer-events-none">
-            PITCH / ROLL (雙指可同時射擊)
-          </span>
         </div>
       </div>
 
-      {/* Bottom Right: Combat & Multi-Function Throttle Column (clears Google copyright strip) */}
-      <div className="absolute bottom-8 [@media(max-height:520px)]:bottom-6 right-4 [@media(max-height:520px)]:right-2.5 flex items-end gap-2.5 [@media(max-height:520px)]:gap-1.5 pointer-events-auto">
-        <div className="flex flex-col gap-2 [@media(max-height:520px)]:gap-1 items-end">
-          {/* Row: Airbrake, Target Cycle & Countermeasure Flares */}
-          <div className="flex flex-col [@media(max-height:520px)]:flex-row [@media(max-height:520px)]:flex-wrap [@media(max-height:520px)]:justify-end [@media(max-height:520px)]:max-w-[112px] gap-1.5 [@media(max-height:520px)]:gap-1 items-end">
-            <button
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onCycleTarget();
-              }}
-              title="切換鎖定目標 (Tab)"
-              className="px-2 [@media(max-height:520px)]:px-1.5 py-1 [@media(max-height:520px)]:py-0.5 rounded bg-black/75 border border-red-400/50 text-red-300 flex items-center gap-1 text-[10px] [@media(max-height:520px)]:text-[9px] font-bold active:scale-95 active:bg-red-500 active:text-white"
-            >
-              <Target className="w-3 h-3 text-red-400" />
-              <span>目標</span>
-            </button>
+      {/* Bottom Right: Combat & Multi-Function Throttle Column (clears Google copyright strip & safe area) */}
+      <div
+        data-testid="right-combat-cluster"
+        className="absolute bottom-[max(1.5rem,calc(env(safe-area-inset-bottom,0px)+1rem))] [@media(max-height:640px)]:bottom-5 [@media(max-height:500px)]:bottom-3.5 right-2 min-[440px]:right-3 min-[1200px]:[@media(min-height:641px)]:right-4 flex items-end gap-1.5 min-[1200px]:[@media(min-height:641px)]:gap-2.5 pointer-events-auto"
+      >
+        <div className="flex flex-col gap-1.5 min-[1200px]:[@media(min-height:641px)]:gap-2 items-end">
+          {/* Row: Airbrake/Spoilers, Thrust Reverser (Civilian), Target Cycle & Countermeasure Flares */}
+          <div className="flex flex-row flex-wrap justify-end max-w-[116px] min-[440px]:max-w-[128px] min-[1200px]:[@media(min-height:641px)]:max-w-none min-[1200px]:[@media(min-height:641px)]:flex-col gap-1 min-[1200px]:[@media(min-height:641px)]:gap-1.5 items-end">
+            {hasWeapons && (
+              <button
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onCycleTarget();
+                }}
+                title="切換鎖定目標 (Tab)"
+                className="min-h-[28px] min-[440px]:min-h-[30px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1.5 min-[440px]:px-2 py-1 rounded-lg bg-black/75 border border-red-400/50 text-red-300 flex items-center gap-1 text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold active:scale-95 active:bg-red-500 active:text-white"
+              >
+                <Target className="w-3 h-3 text-red-400" />
+                <span>目標</span>
+              </button>
+            )}
 
             <button
               onPointerDown={(e) => {
@@ -767,67 +1288,95 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 e.stopPropagation();
                 onToggleAirbrake();
               }}
-              className={`px-2.5 [@media(max-height:520px)]:px-1.5 py-1 [@media(max-height:520px)]:py-0.5 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold border transition-all active:scale-95 ${
+              className={`min-h-[28px] min-[440px]:min-h-[30px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1.5 min-[440px]:px-2 min-[1200px]:[@media(min-height:641px)]:px-2.5 py-1 rounded-lg text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold border transition-all active:scale-95 ${
                 airbrakeActive
                   ? 'bg-amber-500 text-black border-amber-300'
                   : 'bg-black/75 text-emerald-300 border-emerald-500/40'
               }`}
             >
-              <span className="[@media(max-height:520px)]:hidden">減速板 (BRAKE)</span>
-              <span className="hidden [@media(max-height:520px)]:inline">減速</span>
+              <span className="hidden min-[1200px]:[@media(min-height:641px)]:inline">
+                {isCivilian ? '擾流板 (SPLR)' : '減速板 (BRAKE)'}
+              </span>
+              <span className="min-[1200px]:[@media(min-height:641px)]:hidden">
+                {isCivilian ? '擾流' : '減速'}
+              </span>
             </button>
 
-            <button
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onDeployFlare();
-              }}
-              className="px-2.5 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-0.5 rounded-lg bg-orange-950/85 border border-orange-400 text-orange-300 flex items-center gap-1 text-[10px] [@media(max-height:520px)]:text-[9px] font-bold active:scale-95 active:bg-orange-500 active:text-black"
-            >
-              <Flame className="w-3.5 h-3.5 [@media(max-height:520px)]:w-3 [@media(max-height:520px)]:h-3 text-orange-400" />
-              <span>熱焰 ({flaresLeft})</span>
-            </button>
+            {hasThrustReverser && onToggleReverseThrust && (
+              <button
+                data-testid="btn-reverse-thrust"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onToggleReverseThrust();
+                }}
+                title="地面落地反推力減速 (REV)"
+                className={`min-h-[28px] min-[440px]:min-h-[30px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1.5 min-[440px]:px-2 min-[1200px]:[@media(min-height:641px)]:px-2.5 py-1 rounded-lg text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold border transition-all active:scale-95 ${
+                  reverseThrustActive
+                    ? 'bg-amber-400 text-black border-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.5)]'
+                    : 'bg-sky-950/85 text-sky-300 border-sky-400/50'
+                }`}
+              >
+                <span className="hidden min-[1200px]:[@media(min-height:641px)]:inline">反推力 (REV)</span>
+                <span className="min-[1200px]:[@media(min-height:641px)]:hidden">反推</span>
+              </button>
+            )}
+
+            {hasWeapons && (
+              <button
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onDeployFlare();
+                }}
+                className="min-h-[28px] min-[440px]:min-h-[30px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1.5 min-[440px]:px-2 min-[1200px]:[@media(min-height:641px)]:px-2.5 py-1 min-[1200px]:[@media(min-height:641px)]:py-1.5 rounded-lg bg-orange-950/85 border border-orange-400 text-orange-300 flex items-center gap-1 text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold active:scale-95 active:bg-orange-500 active:text-black"
+              >
+                <Flame className="w-3 h-3 min-[1200px]:[@media(min-height:641px)]:w-3.5 min-[1200px]:[@media(min-height:641px)]:h-3.5 text-orange-400" />
+                <span>熱焰 ({flaresLeft})</span>
+              </button>
+            )}
           </div>
 
-          <div className="flex flex-col [@media(max-height:520px)]:flex-row gap-2 [@media(max-height:520px)]:gap-1.5 items-end">
-            {/* Cannon Hold Button — Independent Pointer Capture so it fires while steering! */}
-            <button
-              data-testid="btn-fire-gun"
-              onPointerDown={handleCannonPointerDown}
-              onPointerUp={handleCannonPointerEnd}
-              onPointerCancel={handleCannonPointerEnd}
-              onLostPointerCapture={handleCannonPointerEnd}
-              className={`w-14 h-14 md:w-16 md:h-16 [@media(max-height:520px)]:w-12 [@media(max-height:520px)]:h-12 rounded-full border-2 flex flex-col items-center justify-center touch-none transition-transform ${
-                cannonPressed
-                  ? 'bg-red-600 text-white border-red-300 scale-95'
-                  : 'bg-red-950/85 border-red-500 text-red-300'
-              }`}
-            >
-              <Crosshair className="w-4 h-4 text-red-400 pointer-events-none" />
-              <span className="text-[9px] font-bold mt-0.5 pointer-events-none">GUN</span>
-            </button>
+          {hasWeapons && (
+            <div className="flex flex-row min-[1200px]:[@media(min-height:641px)]:flex-col gap-1.5 min-[1200px]:[@media(min-height:641px)]:gap-2 items-end">
+              {/* Cannon Hold Button — Independent Pointer Capture so it fires while steering! */}
+              <button
+                data-testid="btn-fire-gun"
+                onPointerDown={handleCannonPointerDown}
+                onPointerUp={handleCannonPointerEnd}
+                onPointerCancel={handleCannonPointerEnd}
+                onLostPointerCapture={handleCannonPointerEnd}
+                className={`w-[48px] h-[48px] min-[440px]:w-[52px] min-[440px]:h-[52px] min-[1200px]:[@media(min-height:641px)]:w-16 min-[1200px]:[@media(min-height:641px)]:h-16 rounded-full border-2 flex flex-col items-center justify-center touch-none transition-transform ${
+                  cannonPressed
+                    ? 'bg-red-600 text-white border-red-300 scale-95'
+                    : 'bg-red-950/85 border-red-500 text-red-300'
+                }`}
+              >
+                <Crosshair className="w-4 h-4 text-red-400 pointer-events-none" />
+                <span className="text-[9px] font-bold mt-0.5 pointer-events-none">GUN</span>
+              </button>
 
-            {/* Missile Launch Button — Instant onPointerDown so it fires immediately while steering! */}
-            <button
-              data-testid="btn-launch-missile"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onLaunchMissile();
-              }}
-              className="w-14 h-14 md:w-16 md:h-16 [@media(max-height:520px)]:w-12 [@media(max-height:520px)]:h-12 rounded-full bg-sky-950/85 border-2 border-sky-400 text-sky-200 flex flex-col items-center justify-center touch-none active:scale-95 active:bg-sky-500 active:text-white transition-all"
-            >
-              <Rocket className="w-4 h-4 text-sky-400 pointer-events-none" />
-              <span className="text-[9px] font-bold mt-0.5 pointer-events-none">MSL ({missilesLeft})</span>
-            </button>
-          </div>
+              {/* Missile Launch Button — Instant onPointerDown so it fires immediately while steering! */}
+              <button
+                data-testid="btn-launch-missile"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onLaunchMissile();
+                }}
+                className="w-[48px] h-[48px] min-[440px]:w-[52px] min-[440px]:h-[52px] min-[1200px]:[@media(min-height:641px)]:w-16 min-[1200px]:[@media(min-height:641px)]:h-16 rounded-full bg-sky-950/85 border-2 border-sky-400 text-sky-200 flex flex-col items-center justify-center touch-none active:scale-95 active:bg-sky-500 active:text-white transition-all"
+              >
+                <Rocket className="w-4 h-4 text-sky-400 pointer-events-none" />
+                <span className="text-[8.5px] min-[440px]:text-[9px] font-bold mt-0.5 pointer-events-none">MSL ({missilesLeft})</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Quick Throttle Detent Presets */}
-        <div className="flex flex-col gap-1.5 [@media(max-height:520px)]:gap-1 pb-5 [@media(max-height:520px)]:pb-4">
+        <div className="flex flex-col gap-1 min-[1200px]:[@media(min-height:641px)]:gap-1.5 pb-4 min-[1200px]:[@media(min-height:641px)]:pb-5">
           {[
-            { label: 'AB', val: 1.0, activeCls: 'border-red-400 text-red-300' },
+            { label: hasAfterburner ? 'AB' : 'TOGA', val: 1.0, activeCls: hasAfterburner ? 'border-red-400 text-red-300' : 'border-sky-400 text-sky-300' },
             { label: 'CRZ', val: 0.75, activeCls: 'border-emerald-400 text-emerald-300' },
             { label: 'APP', val: 0.45, activeCls: 'border-sky-400 text-sky-300' },
             { label: 'IDLE', val: 0.0, activeCls: 'border-zinc-500 text-zinc-300' },
@@ -839,7 +1388,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 e.stopPropagation();
                 setThrottlePreset(preset.val);
               }}
-              className={`px-1.5 py-1 [@media(max-height:520px)]:py-0.5 rounded bg-black/75 border text-[9px] font-black hover:bg-zinc-800 active:scale-95 ${
+              className={`min-h-[26px] min-[440px]:min-h-[28px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1 min-[440px]:px-1.5 py-0.5 min-[1200px]:[@media(min-height:641px)]:py-1 rounded-md bg-black/75 border text-[8.5px] min-[440px]:text-[9px] font-black hover:bg-zinc-800 active:scale-95 ${
                 Math.abs(throttleVal - preset.val) < 0.06
                   ? `${preset.activeCls} bg-zinc-800`
                   : 'border-zinc-700 text-zinc-400'
@@ -850,32 +1399,45 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
           ))}
         </div>
 
-        {/* Stepless Throttle Slider (Multi-Touch Independent Pointer Capture) */}
+        {/* Stepless Throttle Slider (Multi-Touch Independent Pointer Capture, jitter-free) */}
         <div className="flex flex-col items-center">
           <div
             ref={throttleTrackRef}
+            data-testid="throttle-slider"
             onPointerDown={handleThrottlePointerDown}
             onPointerMove={handleThrottlePointerMove}
             onPointerUp={handleThrottlePointerEnd}
             onPointerCancel={handleThrottlePointerEnd}
             onLostPointerCapture={handleThrottlePointerEnd}
-            className="relative w-11 md:w-14 [@media(max-height:520px)]:w-10 h-32 md:h-48 [@media(max-height:520px)]:h-28 bg-black/75 border-2 border-emerald-500/40 rounded-lg p-1.5 flex flex-col justify-end select-none touch-none"
+            className="relative w-10 min-[440px]:w-11 min-[1200px]:[@media(min-height:641px)]:w-14 h-[120px] min-[440px]:h-32 [@media(max-height:500px)]:h-24 min-[1200px]:[@media(min-height:641px)]:h-48 bg-black/75 border-2 border-emerald-500/40 rounded-lg p-1.5 flex flex-col justify-end select-none touch-none"
           >
-            <div className="absolute inset-x-0 top-0 h-[15%] bg-red-500/20 border-b border-red-500/50 flex items-center justify-center pointer-events-none">
-              <span className="text-[8px] font-bold text-red-400">AB</span>
+            <div className={`absolute inset-x-0 top-0 h-[15%] ${hasAfterburner ? 'bg-red-500/20 border-b border-red-500/50' : 'bg-sky-500/20 border-b border-sky-500/50'} flex items-center justify-center pointer-events-none`}>
+              <span className={`text-[8px] font-bold ${hasAfterburner ? 'text-red-400' : 'text-sky-300'}`}>
+                {hasAfterburner ? 'AB' : 'TOGA'}
+              </span>
             </div>
             <div className="absolute inset-x-0 top-[15%] h-[30%] bg-emerald-500/10 border-b border-emerald-500/30 flex items-center justify-center pointer-events-none">
-              <span className="text-[8px] text-emerald-400">MIL</span>
+              <span className="text-[8px] text-emerald-400">{hasAfterburner ? 'MIL' : 'CLB'}</span>
             </div>
 
             <div
-              className={`w-full rounded transition-all duration-75 pointer-events-none ${
+              className={`w-full rounded pointer-events-none ${
+                isDraggingThrottle ? '' : 'transition-all duration-100'
+              } ${
                 throttleVal > 0.85
                   ? 'bg-gradient-to-t from-emerald-500 via-amber-400 to-red-500'
                   : 'bg-emerald-500'
               }`}
               style={{ height: `${throttleVal * 100}%` }}
             />
+
+            {/* Engine N1 Spool Indicator Marker */}
+            {engineN1 !== undefined && (
+              <div
+                className="absolute left-1 right-1 h-0.5 bg-amber-300/90 pointer-events-none"
+                style={{ bottom: `calc(${Math.max(0, Math.min(1, engineN1)) * 100}% - 1px)` }}
+              />
+            )}
 
             <div
               className="absolute left-0 right-0 h-3.5 bg-emerald-300 border border-white rounded shadow flex items-center justify-center pointer-events-none"
@@ -884,7 +1446,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               <div className="w-5 h-0.5 bg-black" />
             </div>
           </div>
-          <span className="text-[10px] [@media(max-height:520px)]:text-[9px] font-bold text-emerald-400/90 mt-1">
+          <span className="text-[9px] min-[440px]:text-[10px] [@media(max-height:520px)]:text-[9px] font-bold text-emerald-300 mt-1 px-1.5 py-0.5 rounded bg-black/65 border border-emerald-500/25">
             油門 {Math.round(throttleVal * 100)}%
           </span>
         </div>
