@@ -307,5 +307,40 @@ test('GeoTerrainSystem queues all 50 terrain tile slots center-outward without d
   terrain.dispose();
 });
 
+test('GeoTerrainSystem enforces low-power mobile concurrency cap (4), expanded cache (160), and outer-skirt Z-fighting separation', () => {
+  const terrain = new GeoTerrainSystem(GLOBAL_AIRPORTS, 8, true);
+  const rctp = GLOBAL_AIRPORTS.find((a) => a.icao === 'RCTP')!;
+  const origin = latLonToVector3(rctp.lat, rctp.lon, 50);
+
+  const inFlight: { url: string; onLoad?: (tex: THREE.Texture) => void }[] = [];
+  (terrain as unknown as {
+    textureLoader: {
+      load: (url: string, onLoad?: (tex: THREE.Texture) => void) => void;
+    };
+  }).textureLoader.load = (url, onLoad) => {
+    inFlight.push({ url, onLoad });
+  };
+
+  terrain.update(rctp.lat, rctp.lon, origin, true);
+  const status = terrain.getMapTileStatus();
+  assert.equal(status.pendingTileLoads, 4, 'Low-power mobile concurrency cap should throttle to 4 concurrent loads');
+  assert.equal(status.queuedTileLoads, 46, 'Remaining 46 tiles should stay queued center-outward');
+  assert.equal(inFlight.length, 4);
+
+  const internals = terrain as unknown as {
+    maxCacheSize: number;
+    innerSlots: { mesh: THREE.Mesh }[];
+    outerSlots: { mesh: THREE.Mesh }[];
+    uInnerLonSpan: { value: THREE.Vector2 };
+  };
+  assert.equal(internals.maxCacheSize, 160);
+  assert.equal(internals.innerSlots[0].mesh.renderOrder, 0);
+  assert.equal(internals.outerSlots[0].mesh.renderOrder, -1);
+  assert.ok(internals.uInnerLonSpan.value.y > 0.05, 'Inner footprint cutout bounds must be active for outer skirt');
+
+  terrain.dispose();
+});
+
+
 
 

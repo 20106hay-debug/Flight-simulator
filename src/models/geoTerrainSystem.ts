@@ -287,6 +287,8 @@ export class GeoTerrainSystem {
   private readonly uWindVec = { value: new THREE.Vector2(6.0, 3.0) };
   private readonly uSkyReflectColor = { value: new THREE.Color('#64b5f6') };
   private readonly uOceanDetailLevel = { value: 1.0 };
+  private readonly uInnerLatBounds = { value: new THREE.Vector2(-90, -90) };
+  private readonly uInnerLonSpan = { value: new THREE.Vector2(0, -1) };
   private readonly ownedCloudFallbackTex: THREE.DataTexture | null;
   private readonly ownedCloudDetailTex: THREE.DataTexture | null;
   private localDetailWindUv = { u: 0, v: 0 };
@@ -334,10 +336,14 @@ export class GeoTerrainSystem {
     });
     this.isLowPower =
       isSoftwareGl ||
-      (typeof navigator !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent));
-    this.uOceanDetailLevel.value = isSoftwareGl ? 0.5 : 1.0;
-    this.maxCacheSize = this.isLowPower ? 84 : 128;
-    this.maxAnisotropy = Math.max(1, Math.min(16, maxAnisotropy));
+      (typeof navigator !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) ||
+      (typeof window !== 'undefined' &&
+        typeof navigator !== 'undefined' &&
+        (navigator.maxTouchPoints ?? 0) > 0 &&
+        Math.min(window.innerWidth || 9999, window.innerHeight || 9999) < 900);
+    this.uOceanDetailLevel.value = isSoftwareGl ? 0.5 : this.isLowPower ? 0.6 : 1.0;
+    this.maxCacheSize = this.isLowPower ? 160 : 240;
+    this.maxAnisotropy = Math.max(1, Math.min(this.isLowPower ? 4 : 16, maxAnisotropy));
     this.textureLoader.setCrossOrigin('anonymous');
     this.fallbackTexture = this.createOfflineSatelliteFallbackTexture();
     this.terrainBumpTex = this.createTerrainMicroBumpTexture();
@@ -363,14 +369,14 @@ export class GeoTerrainSystem {
     }
 
     // LOD 0: 5x5 high-detail tiles at zoom 13 (~22km x 22km around aircraft)
-    const innerSegs = isSoftwareGl ? 24 : 36;
-    const outerSegs = isSoftwareGl ? 12 : 18;
+    const innerSegs = this.isLowPower ? 24 : 36;
+    const outerSegs = this.isLowPower ? 12 : 18;
     for (let i = 0; i < 25; i++) {
-      this.innerSlots.push(this.createTileSlot(13, innerSegs, 0, !isSoftwareGl));
+      this.innerSlots.push(this.createTileSlot(13, innerSegs, 0, !this.isLowPower));
     }
     // LOD 1: 5x5 outer horizon skirt at zoom 11 (~88km x 88km continuous elevation)
     for (let i = 0; i < 25; i++) {
-      this.outerSlots.push(this.createTileSlot(11, outerSegs, 3, false));
+      this.outerSlots.push(this.createTileSlot(11, outerSegs, 4, false));
     }
 
     // Pre-build spatial airport prop buckets (for distance LOD culling) + global city buildings
@@ -397,6 +403,7 @@ export class GeoTerrainSystem {
     const geo = new THREE.PlaneGeometry(1, 1, segs, segs);
     const vertCount = (segs + 1) * (segs + 1);
     geo.setAttribute('aTerrainData', new THREE.BufferAttribute(new Float32Array(vertCount * 2), 2));
+    geo.setAttribute('aGeoCoord', new THREE.BufferAttribute(new Float32Array(vertCount * 2), 2));
 
     const uTileOrigin = { value: new THREE.Vector3() };
     const uTileModOrigin = { value: new THREE.Vector3() };
@@ -417,7 +424,7 @@ export class GeoTerrainSystem {
     mat.userData.uTileOrigin = uTileOrigin;
     mat.userData.uTileModOrigin = uTileModOrigin;
     mat.userData.uSatLoaded = uSatLoaded;
-    mat.customProgramCacheKey = () => 'geo-terrain-biome-v17';
+    mat.customProgramCacheKey = () => 'geo-terrain-biome-v18';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTileOrigin = uTileOrigin;
       shader.uniforms.uTileModOrigin = uTileModOrigin;
@@ -437,6 +444,8 @@ export class GeoTerrainSystem {
       shader.uniforms.uWindVec = this.uWindVec;
       shader.uniforms.uSkyReflectColor = this.uSkyReflectColor;
       shader.uniforms.uOceanDetailLevel = this.uOceanDetailLevel;
+      shader.uniforms.uInnerLatBounds = this.uInnerLatBounds;
+      shader.uniforms.uInnerLonSpan = this.uInnerLonSpan;
       shader.uniforms.uCloudMap = this.uCloudMap;
       shader.uniforms.uCloudDetailMap = this.uCloudDetailMap;
       shader.uniforms.uCloudWindOffset = this.uCloudWindOffset;
@@ -451,6 +460,7 @@ export class GeoTerrainSystem {
           '#include <common>',
           `#include <common>
 attribute vec2 aTerrainData;
+attribute vec2 aGeoCoord;
 uniform vec3 uTileOrigin;
 uniform vec3 uTileModOrigin;
 uniform float uTime;
@@ -458,6 +468,7 @@ uniform vec2 uWindVec;
 uniform float uOceanDetailLevel;
 uniform float uTileZoom;
 varying vec3 vBiomeInfo;
+varying vec2 vGeoCoord;
 varying vec3 vTerrainContPos;
 varying vec3 vRadialUp;
 varying vec3 vWorldNormal;
@@ -496,6 +507,7 @@ float terrainSlopeCos = clamp(dot(normalize(objectNormal), terrainRadialUp), 0.0
 vec3 tangentE = normalize(cross(vec3(0.0, 1.0, 0.0), terrainRadialUp) + vec3(0.0001, 0.0, 0.0));
 vec3 tangentN = normalize(cross(terrainRadialUp, tangentE));
 vBiomeInfo = vec3(aTerrainData.x, aTerrainData.y, terrainSlopeCos);
+vGeoCoord = aGeoCoord;
 vTerrainContPos = uTileModOrigin + transformed;
 vRadialUp = terrainRadialUp;
 vWorldNormal = normalize(objectNormal);
@@ -510,6 +522,9 @@ vWorldToCam = cameraPosition - (modelMatrix * vec4(transformed, 1.0)).xyz;`
           '#include <common>',
           `#include <common>
 uniform float uSatLoaded;
+uniform float uTileZoom;
+uniform vec2 uInnerLatBounds;
+uniform vec2 uInnerLonSpan;
 uniform float uTime;
 uniform vec3 uSunDir;
 uniform vec3 uHazeColor;
@@ -526,6 +541,7 @@ uniform vec3 uSkyReflectColor;
 uniform float uOceanDetailLevel;
 ${CLOUD_SHADOW_GLSL_UNIFORMS}
 varying vec3 vBiomeInfo;
+varying vec2 vGeoCoord;
 varying vec3 vTerrainContPos;
 varying vec3 vRadialUp;
 varying vec3 vWorldNormal;
@@ -556,6 +572,12 @@ ${OCEAN_WATER_GLSL_HELPERS}`
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
+if (uTileZoom < 12.0 && uInnerLonSpan.y > 0.0) {
+  float innerLonDiff = mod(vGeoCoord.y - uInnerLonSpan.x + 540.0, 360.0) - 180.0;
+  if (vGeoCoord.x > uInnerLatBounds.x && vGeoCoord.x < uInnerLatBounds.y && abs(innerLonDiff) < uInnerLonSpan.y) {
+    discard;
+  }
+}
 float geoWaterMask = 0.0;
 float geoSatWater = 0.0;
 float geoWaterDepth = 0.0;
@@ -579,17 +601,20 @@ float geoShoreFoam = 0.0;
   float fragCamDist = length(vViewPosition);
   float nearDetailFade = 1.0 - smoothstep(160.0, 1750.0, fragCamDist);
   float ultraNearFade = 1.0 - smoothstep(28.0, 340.0, fragCamDist);
-  float microSoil = noiseTerrain2(worldXz * 0.28 + vec2(detailFine * 1.1));
-  float fineAggregate = noiseTerrain2(worldXz * 1.25 + vec2(microSoil * 0.7));
-  float ultraGravel = noiseTerrain2(worldXz * 3.8 + vec2(fineAggregate * 0.5));
-  float ultraRoofGrain = noiseTerrain2(worldXz * 2.6 + vec2(fineAggregate * 0.4));
+  float microSoil = nearDetailFade > 0.01 ? noiseTerrain2(worldXz * 0.28 + vec2(detailFine * 1.1)) : 0.5;
+  float fineAggregate = ultraNearFade > 0.01 ? noiseTerrain2(worldXz * 1.25 + vec2(microSoil * 0.7)) : 0.5;
+  float ultraGravel = ultraNearFade > 0.01 ? noiseTerrain2(worldXz * 3.8 + vec2(fineAggregate * 0.5)) : 0.5;
+  float ultraRoofGrain = (ultraNearFade > 0.01 || nearDetailFade > 0.05) ? noiseTerrain2(worldXz * 2.6 + vec2(fineAggregate * 0.4)) : 0.5;
   float nearTurfDelta = (microSoil - 0.5) * 0.28 * nearDetailFade + (fineAggregate - 0.5) * 0.25 * ultraNearFade + (ultraGravel - 0.5) * 0.14 * ultraNearFade;
   float microGrain = clamp(detailCoarse * 0.50 + detailFine * 0.50 + nearTurfDelta * 0.60, 0.0, 1.0);
 
   // Derivative micro-bump relief so close-range soil, grass, roofs & rock scree feel tactile
-  float microDx = noiseTerrain2((worldXz + vec2(0.75, 0.0)) * 0.46) - noiseTerrain2((worldXz - vec2(0.75, 0.0)) * 0.46);
-  float microDz = noiseTerrain2((worldXz + vec2(0.0, 0.75)) * 0.46) - noiseTerrain2((worldXz - vec2(0.0, 0.75)) * 0.46);
-  float microNormalPerturb = (microDx * 0.72 + microDz * 0.52) * nearDetailFade * 0.34;
+  float microNormalPerturb = 0.0;
+  if (nearDetailFade > 0.01 && (uOceanDetailLevel > 0.65 || fragCamDist < 700.0)) {
+    float microDx = noiseTerrain2((worldXz + vec2(0.75, 0.0)) * 0.46) - noiseTerrain2((worldXz - vec2(0.75, 0.0)) * 0.46);
+    float microDz = noiseTerrain2((worldXz + vec2(0.0, 0.75)) * 0.46) - noiseTerrain2((worldXz - vec2(0.0, 0.75)) * 0.46);
+    microNormalPerturb = (microDx * 0.72 + microDz * 0.52) * nearDetailFade * 0.34;
+  }
 
   // Lowland agricultural crop parcels, mowed grass striping & suburban road/rooftop grid overlay
   float flatLowland = smoothstep(0.965, 0.995, slopeCos) * (1.0 - smoothstep(45.0, 145.0, elev)) * smoothstep(0.28, 0.6, effectiveLandMask);
@@ -850,6 +875,7 @@ float geoShoreFoam = 0.0;
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
+    mesh.renderOrder = zoom >= 12 ? 0 : -1;
     this.group.add(mesh);
     return {
       mesh,
@@ -2414,7 +2440,7 @@ varying vec3 vPuffLocalPos;`
   }
 
   private getMaxPendingTiles(): number {
-    return this.isLowPower ? 8 : 16;
+    return this.isLowPower ? 4 : 16;
   }
 
   private enqueueTileLoad(
@@ -2840,6 +2866,7 @@ varying vec3 vPuffLocalPos;`
     const normAttr = geo.attributes.normal as THREE.BufferAttribute;
     const uvAttr = geo.attributes.uv as THREE.BufferAttribute;
     const terrainAttr = geo.attributes.aTerrainData as THREE.BufferAttribute;
+    const geoCoordAttr = geo.attributes.aGeoCoord as THREE.BufferAttribute;
     const segs = slot.segs;
     const cols = segs + 1;
 
@@ -2859,9 +2886,9 @@ varying vec3 vPuffLocalPos;`
         const ny = cosPhi;
         const nz = sinPhi * Math.sin(theta);
 
-        // LOD 0 follows exact elevation; LOD 1 sits slightly lower (-1.2m) with polygonOffset for seamless horizon continuity
+        // LOD 0 follows exact elevation; LOD 1 sits lower (-8.0m) with polygonOffset + inner-bounds discard to prevent shoreline Z-fighting
         const biome = this.sampleTerrainBiome(lat, lon);
-        const elev = isInner ? biome.elev : biome.elev - 1.2;
+        const elev = isInner ? biome.elev : biome.elev - 8.0;
 
         const r = EARTH_RADIUS + elev;
         const idx = iy * cols + ix;
@@ -2870,12 +2897,14 @@ varying vec3 vPuffLocalPos;`
         normAttr.setXYZ(idx, nx, ny, nz);
         uvAttr.setXY(idx, u, v);
         terrainAttr.setXY(idx, biome.elev, biome.landFactor);
+        geoCoordAttr.setXY(idx, lat, lon);
       }
     }
 
     posAttr.needsUpdate = true;
     uvAttr.needsUpdate = true;
     terrainAttr.needsUpdate = true;
+    geoCoordAttr.needsUpdate = true;
     geo.computeVertexNormals();
 
     // Seam-free tile-border normals: compute exact central-difference tangent normals on perimeter vertices
@@ -3091,6 +3120,31 @@ varying vec3 vPuffLocalPos;`
       }
       this.lastInnerCoord = innerCenter;
       this.lastInnerKey = innerCenterKey;
+
+      // Update outer-skirt fragment discard footprint to match the active 5x5 zoom-13 inner grid (with ~55m overlap skirt)
+      const n13 = 1 << 13;
+      const westX = (((innerCenter.x - 2) % n13) + n13) % n13;
+      const eastX = (((innerCenter.x + 2) % n13) + n13) % n13;
+      const northY = Math.max(0, Math.min(n13 - 1, innerCenter.y - 2));
+      const southY = Math.max(0, Math.min(n13 - 1, innerCenter.y + 2));
+      const northBounds = tileXYToBounds(13, innerCenter.x, northY);
+      const southBounds = tileXYToBounds(13, innerCenter.x, southY);
+      const westBounds = tileXYToBounds(13, westX, innerCenter.y);
+      const eastBounds = tileXYToBounds(13, eastX, innerCenter.y);
+      const skirtShrinkDeg = 0.0005;
+      let lonSpan = eastBounds.east - westBounds.west;
+      if (lonSpan < 0) lonSpan += 360;
+      let spanCenterLon = westBounds.west + lonSpan * 0.5;
+      if (spanCenterLon > 180) spanCenterLon -= 360;
+      this.uInnerLatBounds.value.set(
+        southBounds.south + skirtShrinkDeg,
+        northBounds.north - skirtShrinkDeg
+      );
+      this.uInnerLonSpan.value.set(
+        spanCenterLon,
+        Math.max(0, lonSpan * 0.5 - skirtShrinkDeg)
+      );
+
       this.demManager.prefetchAround(latDeg, lonDeg, 1);
       this.scheduleSlotGrid(
         this.innerSlots,
@@ -3102,10 +3156,15 @@ varying vec3 vPuffLocalPos;`
         headingDeg,
         speedMs
       );
-      this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
+      if (!this.isLowPower || (this.pendingKeys.size === 0 && this.tileLoadQueue.length === 0)) {
+        this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
+      }
     } else if ((this.frameStamp & 31) === 0) {
       this.demManager.prefetchAround(latDeg, lonDeg, 1);
-      if (speedMs >= 42) {
+      if (
+        speedMs >= 42 &&
+        (!this.isLowPower || (this.pendingKeys.size === 0 && this.tileLoadQueue.length === 0))
+      ) {
         this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
       }
     }
@@ -3127,7 +3186,7 @@ varying vec3 vPuffLocalPos;`
       );
     }
 
-    // Populate all slots on very first visibility or after long-range airport teleport; otherwise stream incrementally
+    // Populate all slots on very first visibility or after long-range airport teleport; otherwise keep inner zoom-13 gap-free and stream outer skirt incrementally
     if (this.rebuildQueue.length > 0) {
       if (!this.hasInitialPopulate || this.fastTeleportBoostFrames > 0) {
         while (this.rebuildQueue.length > 0) {
@@ -3145,7 +3204,10 @@ varying vec3 vPuffLocalPos;`
         this.hasInitialPopulate = true;
         this.fastTeleportBoostFrames = 0;
       } else {
-        while (this.rebuildQueue.length > 0 && this.rebuildQueue[0].priority <= 1.25) {
+        while (
+          this.rebuildQueue.length > 0 &&
+          (this.rebuildQueue[0].isInner || this.rebuildQueue[0].priority <= 1.25)
+        ) {
           const task = this.rebuildQueue.shift()!;
           this.rebuildSlotGeometry(
             task.slot,
@@ -3157,7 +3219,8 @@ varying vec3 vPuffLocalPos;`
             task.priority
           );
         }
-        for (let i = 0; i < 4 && this.rebuildQueue.length > 0; i++) {
+        const outerBudget = this.isLowPower ? 2 : 4;
+        for (let i = 0; i < outerBudget && this.rebuildQueue.length > 0; i++) {
           const task = this.rebuildQueue.shift()!;
           this.rebuildSlotGeometry(
             task.slot,

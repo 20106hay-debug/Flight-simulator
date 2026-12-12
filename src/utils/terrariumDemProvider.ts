@@ -211,6 +211,25 @@ export type DemTileFetcher = (
   signal: AbortSignal
 ) => Promise<Float32Array | null>;
 
+let sharedDemDecodeCanvas: HTMLCanvasElement | null = null;
+let sharedDemDecodeCtx: CanvasRenderingContext2D | null = null;
+
+function getSharedDemDecodeContext(
+  w: number,
+  h: number
+): CanvasRenderingContext2D | null {
+  if (typeof document === 'undefined') return null;
+  if (!sharedDemDecodeCanvas) {
+    sharedDemDecodeCanvas = document.createElement('canvas');
+    sharedDemDecodeCtx = sharedDemDecodeCanvas.getContext('2d', {
+      willReadFrequently: true,
+    });
+  }
+  if (sharedDemDecodeCanvas.width !== w) sharedDemDecodeCanvas.width = w;
+  if (sharedDemDecodeCanvas.height !== h) sharedDemDecodeCanvas.height = h;
+  return sharedDemDecodeCtx;
+}
+
 async function defaultBrowserDemTileFetcher(
   url: string,
   signal: AbortSignal
@@ -232,10 +251,7 @@ async function defaultBrowserDemTileFetcher(
     try {
       w = bitmap.width || TERRARIUM_TILE_SIZE;
       h = bitmap.height || TERRARIUM_TILE_SIZE;
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
+      const ctx = getSharedDemDecodeContext(w, h);
       if (ctx) {
         ctx.drawImage(bitmap, 0, 0, w, h);
         rgba = ctx.getImageData(0, 0, w, h).data;
@@ -255,10 +271,7 @@ async function defaultBrowserDemTileFetcher(
       });
       w = img.naturalWidth || TERRARIUM_TILE_SIZE;
       h = img.naturalHeight || TERRARIUM_TILE_SIZE;
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
+      const ctx = getSharedDemDecodeContext(w, h);
       if (ctx) {
         ctx.drawImage(img, 0, 0, w, h);
         rgba = ctx.getImageData(0, 0, w, h).data;
@@ -297,9 +310,12 @@ export class GlobalTerrariumDemManager {
     failureCooldownMs?: number;
     fetcher?: DemTileFetcher;
   }) {
+    const isMobile =
+      typeof navigator !== 'undefined' &&
+      /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
     this.zoom = options?.zoom ?? TERRARIUM_DEM_ZOOM;
-    this.maxCacheTiles = options?.maxCacheTiles ?? 64;
-    this.maxPending = options?.maxPending ?? 6;
+    this.maxCacheTiles = options?.maxCacheTiles ?? 96;
+    this.maxPending = options?.maxPending ?? (isMobile ? 3 : 4);
     this.failureCooldownMs = options?.failureCooldownMs ?? 45_000;
     this.fetcher = options?.fetcher ?? defaultBrowserDemTileFetcher;
   }

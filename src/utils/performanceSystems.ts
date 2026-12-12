@@ -1052,9 +1052,28 @@ export class DynamicResolutionScaler {
   constructor(renderer: THREE.WebGLRenderer, isSoftwareGl: boolean) {
     this.renderer = renderer;
     this.isSoftwareGl = isSoftwareGl;
-    this.maxRatio = isSoftwareGl ? 1.0 : Math.min(window.devicePixelRatio || 1, 2.0);
+    const isMobileViewport =
+      typeof navigator !== 'undefined' &&
+      (/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) ||
+        (typeof window !== 'undefined' &&
+          navigator.maxTouchPoints > 0 &&
+          window.innerWidth < 1024));
+    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    this.maxRatio = isSoftwareGl
+      ? 1.0
+      : isMobileViewport
+      ? Math.min(rawDpr, 1.35)
+      : Math.min(rawDpr, 2.0);
     this.currentRatio = this.maxRatio;
     this.renderer.setPixelRatio(this.currentRatio);
+  }
+
+  public getCurrentRatio(): number {
+    return this.currentRatio;
+  }
+
+  public getMaxRatio(): number {
+    return this.maxRatio;
   }
 
   public sampleFrame(dt: number) {
@@ -1071,7 +1090,7 @@ export class DynamicResolutionScaler {
 
     if (this.cooldown > 0) return;
 
-    if (avgFps < 44 && this.currentRatio > 0.78) {
+    if (avgFps < 46 && this.currentRatio > 0.78) {
       this.currentRatio = Math.max(0.75, Number((this.currentRatio - 0.15).toFixed(2)));
       this.renderer.setPixelRatio(this.currentRatio);
       this.cooldown = 2.0;

@@ -474,15 +474,15 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
 
   return (
     <div className="absolute inset-0 z-30 pointer-events-none select-none touch-none">
-      {/* Mobile / Landscape / Tablet / Preview Compact 1-Row Flight Bar + Anchored "更多" Popover */}
+      {/* Mobile / Landscape / Tablet / Preview Compact Flight Bar + Anchored "更多" Popover (Flush Bottom Center) */}
       <div
         data-testid="mobile-flight-bar-wrapper"
-        className="flex min-[1200px]:[@media(min-height:641px)]:hidden flex-col items-center absolute bottom-[calc(env(safe-area-inset-bottom,0px)+174px)] min-[440px]:bottom-[calc(env(safe-area-inset-bottom,0px)+188px)] min-[720px]:bottom-[max(0.75rem,calc(env(safe-area-inset-bottom,0px)+0.55rem))] [@media(min-width:640px)_and_(max-height:540px)]:bottom-[max(0.5rem,calc(env(safe-area-inset-bottom,0px)+0.4rem))] left-1/2 [@media(min-width:640px)_and_(max-width:860px)_and_(max-height:640px)]:left-[42.5%] -translate-x-1/2 max-w-[calc(100vw-16px)] [@media(min-width:640px)_and_(max-width:740px)_and_(max-height:540px)]:max-w-[calc(100vw-368px)] pointer-events-auto z-30"
+        className="flex min-[1200px]:[@media(min-height:641px)]:hidden flex-col items-center absolute bottom-[max(0.5rem,calc(env(safe-area-inset-bottom,0px)+0.4rem))] left-[45%] min-[430px]:left-1/2 [@media(min-width:640px)_and_(max-width:860px)]:left-[43.5%] min-[861px]:left-1/2 -translate-x-1/2 max-w-[calc(100vw-16px)] pointer-events-auto z-30"
       >
         {moreMenuOpen && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="mb-2 w-[336px] max-w-[94vw] max-h-[calc(100dvh-230px)] min-[720px]:max-h-[calc(100dvh-96px)] overflow-y-auto bg-black/92 border border-emerald-500/50 rounded-xl p-2.5 shadow-2xl flex flex-col gap-2"
+            className="mb-2 w-[320px] max-w-[90vw] max-h-[calc(100dvh-108px)] overflow-y-auto bg-black/92 border border-emerald-500/50 rounded-xl p-2.5 shadow-2xl flex flex-col gap-2"
           >
             <div className="flex items-center justify-between gap-1.5 flex-wrap">
               {(['chase', 'cockpit', 'orbit', 'flyby'] as CameraViewMode[]).map((mode) => (
@@ -732,14 +732,14 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
 
         <div
           data-testid="mobile-flight-bar"
-          className="flex items-center gap-1 md:gap-1.5 bg-black/82 px-1.5 py-1 border border-emerald-500/45 rounded-xl shadow-lg whitespace-nowrap max-w-full overflow-x-auto"
+          className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-1 md:gap-1.5 bg-black/82 px-1.5 py-1 border border-emerald-500/45 rounded-xl shadow-lg whitespace-nowrap w-[142px] min-[400px]:w-[158px] sm:w-auto max-w-full"
         >
           <button
             onPointerDown={(e) => {
               e.stopPropagation();
               onToggleGear();
             }}
-            className={`min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 ${
+            className={`min-h-[30px] sm:min-h-[34px] px-1.5 md:px-2 py-0.5 sm:py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 ${
               gearDown
                 ? 'bg-emerald-600 text-black border-emerald-400'
                 : 'bg-zinc-900 text-zinc-300 border-zinc-700'
@@ -752,7 +752,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               e.stopPropagation();
               onStepFlaps();
             }}
-            className="min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold bg-zinc-900 text-emerald-300 border border-emerald-500/40 active:scale-95"
+            className="min-h-[30px] sm:min-h-[34px] px-1.5 md:px-2 py-0.5 sm:py-1 rounded-lg text-[9px] md:text-[10px] font-bold bg-zinc-900 text-emerald-300 border border-emerald-500/40 active:scale-95"
           >
             襟{flapsLevel * 15}°
           </button>
@@ -761,7 +761,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               e.stopPropagation();
               onToggleWheelBrakes();
             }}
-            className={`min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 ${
+            className={`min-h-[30px] sm:min-h-[34px] px-1.5 md:px-2 py-0.5 sm:py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 ${
               wheelBrakes
                 ? 'bg-red-600 text-white border-red-400'
                 : 'bg-zinc-900 text-zinc-400 border-zinc-700'
@@ -774,7 +774,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               e.stopPropagation();
               onToggleCamera();
             }}
-            className="min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold uppercase bg-zinc-900 text-sky-300 border border-sky-400/40 active:scale-95"
+            className="min-h-[30px] sm:min-h-[34px] px-1.5 md:px-2 py-0.5 sm:py-1 rounded-lg text-[9px] md:text-[10px] font-bold uppercase bg-zinc-900 text-sky-300 border border-sky-400/40 active:scale-95"
           >
             {cameraMode}
           </button>
@@ -783,7 +783,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               e.stopPropagation();
               onLevelWings();
             }}
-            className="min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold bg-zinc-900 text-emerald-300 border border-emerald-500/40 active:scale-95"
+            className="min-h-[30px] sm:min-h-[34px] px-1.5 md:px-2 py-0.5 sm:py-1 rounded-lg text-[9px] md:text-[10px] font-bold bg-zinc-900 text-emerald-300 border border-emerald-500/40 active:scale-95"
           >
             改平
           </button>
@@ -794,7 +794,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 e.stopPropagation();
                 onToggleMinimap();
               }}
-              className={`min-h-[34px] px-1.5 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 flex items-center gap-0.5 ${
+              className={`min-h-[30px] sm:min-h-[34px] px-1.5 md:px-2 py-0.5 sm:py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 flex items-center gap-0.5 ${
                 isMinimapOpen
                   ? 'bg-emerald-400 text-black border-emerald-200'
                   : 'bg-teal-950/90 text-teal-200 border-teal-400/55'
@@ -810,7 +810,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               e.stopPropagation();
               setMoreMenuOpen((v) => !v);
             }}
-            className={`min-h-[34px] px-1 md:px-2 py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 ${
+            className={`min-h-[30px] sm:min-h-[34px] px-1.5 md:px-2 py-0.5 sm:py-1 rounded-lg text-[9px] md:text-[10px] font-bold border active:scale-95 ${
               moreMenuOpen
                 ? 'bg-emerald-400 text-black border-emerald-300'
                 : 'bg-emerald-950/90 text-emerald-300 border-emerald-400/60'
@@ -1157,12 +1157,12 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
       {/* Bottom Left: Rudder Yaw Pedals + Multi-Touch Virtual Flight Joystick (clears Google logo & safe area) */}
       <div
         data-testid="left-flight-cluster"
-        className="absolute bottom-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+0.85rem))] [@media(max-height:640px)]:bottom-[max(1rem,calc(env(safe-area-inset-bottom,0px)+0.65rem))] [@media(max-height:500px)]:bottom-[max(0.65rem,calc(env(safe-area-inset-bottom,0px)+0.45rem))] left-[max(0.625rem,env(safe-area-inset-left,0px))] min-[440px]:left-[max(1.5rem,env(safe-area-inset-left,0px))] min-[680px]:left-[max(2.5rem,env(safe-area-inset-left,0px))] min-[1200px]:[@media(min-height:641px)]:left-16 flex flex-col items-center gap-1.5 pointer-events-auto z-30"
+        className="absolute bottom-[max(0.5rem,calc(env(safe-area-inset-bottom,0px)+0.4rem))] min-[1200px]:[@media(min-height:641px)]:bottom-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+0.85rem))] left-[max(0.375rem,env(safe-area-inset-left,0px))] sm:left-[max(0.75rem,env(safe-area-inset-left,0px))] min-[1200px]:[@media(min-height:641px)]:left-16 flex flex-col items-center gap-1 sm:gap-1.5 pointer-events-auto z-30"
       >
         <span className="hidden min-[1200px]:[@media(min-height:641px)]:block text-[9px] font-bold text-emerald-400/85 tracking-wider whitespace-nowrap pointer-events-none">
           俯仰 / 滾轉滑行轉向 · 雙指射擊
         </span>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1 sm:gap-1.5">
           <button
             onPointerDown={(e) => {
               e.preventDefault();
@@ -1189,7 +1189,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               leftRudderPointerId.current = null;
               onInputsChange((p) => ({ ...p, yaw: rightRudderPointerId.current !== null ? 0.85 : 0 }));
             }}
-            className="min-h-[32px] min-[440px]:min-h-[34px] px-2 min-[1200px]:px-2.5 py-1 bg-black/75 border border-emerald-500/45 rounded-lg text-[10px] font-bold text-emerald-300 active:bg-emerald-500 active:text-black"
+            className="min-h-[28px] sm:min-h-[32px] px-1.5 sm:px-2 min-[1200px]:px-2.5 py-0.5 sm:py-1 bg-black/75 border border-emerald-500/45 rounded-lg text-[9px] sm:text-[10px] font-bold text-emerald-300 active:bg-emerald-500 active:text-black"
           >
             ◀ 左舵 <span className="hidden min-[1200px]:inline">Q</span>
           </button>
@@ -1219,7 +1219,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               rightRudderPointerId.current = null;
               onInputsChange((p) => ({ ...p, yaw: leftRudderPointerId.current !== null ? -0.85 : 0 }));
             }}
-            className="min-h-[32px] min-[440px]:min-h-[34px] px-2 min-[1200px]:px-2.5 py-1 bg-black/75 border border-emerald-500/45 rounded-lg text-[10px] font-bold text-emerald-300 active:bg-emerald-500 active:text-black"
+            className="min-h-[28px] sm:min-h-[32px] px-1.5 sm:px-2 min-[1200px]:px-2.5 py-0.5 sm:py-1 bg-black/75 border border-emerald-500/45 rounded-lg text-[9px] sm:text-[10px] font-bold text-emerald-300 active:bg-emerald-500 active:text-black"
           >
             右舵 <span className="hidden min-[1200px]:inline">E </span>▶
           </button>
@@ -1233,7 +1233,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
           onPointerUp={handleJoystickPointerEnd}
           onPointerCancel={handleJoystickPointerEnd}
           onLostPointerCapture={handleJoystickPointerEnd}
-          className={`relative w-[104px] h-[104px] min-[440px]:w-28 min-[440px]:h-28 [@media(max-height:500px)]:w-24 [@media(max-height:500px)]:h-24 min-[1200px]:[@media(min-height:641px)]:w-36 min-[1200px]:[@media(min-height:641px)]:h-36 rounded-full border-2 touch-none ${
+          className={`relative w-[84px] h-[84px] min-[410px]:w-[94px] min-[410px]:h-[94px] sm:w-28 sm:h-28 [@media(max-height:500px)]:w-24 [@media(max-height:500px)]:h-24 min-[1200px]:[@media(min-height:641px)]:w-36 min-[1200px]:[@media(min-height:641px)]:h-36 rounded-full border-2 touch-none ${
             joystickActive ? 'border-emerald-400 bg-emerald-950/60' : 'border-emerald-500/35 bg-black/65'
           } flex items-center justify-center transition-colors shadow-[0_0_15px_rgba(16,185,129,0.15)]`}
         >
@@ -1241,11 +1241,11 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div className="w-full h-px bg-emerald-500/20" />
             <div className="absolute h-full w-px bg-emerald-500/20" />
-            <div className="w-7 h-7 min-[1200px]:w-8 min-[1200px]:h-8 rounded-full border border-emerald-400/25" />
+            <div className="w-6 h-6 sm:w-7 sm:h-7 min-[1200px]:w-8 min-[1200px]:h-8 rounded-full border border-emerald-400/25" />
           </div>
 
           <div
-            className={`w-11 h-11 min-[1200px]:[@media(min-height:641px)]:w-14 min-[1200px]:[@media(min-height:641px)]:h-14 rounded-full border-2 flex items-center justify-center pointer-events-none ${
+            className={`w-10 h-10 sm:w-11 sm:h-11 min-[1200px]:[@media(min-height:641px)]:w-14 min-[1200px]:[@media(min-height:641px)]:h-14 rounded-full border-2 flex items-center justify-center pointer-events-none ${
               joystickActive
                 ? 'border-emerald-300 bg-emerald-500/60 shadow-[0_0_12px_#10b981]'
                 : 'border-emerald-400/60 bg-emerald-700/40'
@@ -1254,7 +1254,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               transform: `translate(${joystickPos.x}px, ${joystickPos.y}px)`,
             }}
           >
-            <div className="w-3.5 h-3.5 rounded-full bg-emerald-400" />
+            <div className="w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-full bg-emerald-400" />
           </div>
         </div>
       </div>
@@ -1262,11 +1262,11 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
       {/* Bottom Right: Combat & Multi-Function Throttle Column (clears Google copyright strip & safe area) */}
       <div
         data-testid="right-combat-cluster"
-        className="absolute bottom-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+0.85rem))] [@media(max-height:640px)]:bottom-[max(1rem,calc(env(safe-area-inset-bottom,0px)+0.65rem))] [@media(max-height:500px)]:bottom-[max(0.65rem,calc(env(safe-area-inset-bottom,0px)+0.45rem))] right-[max(0.5rem,env(safe-area-inset-right,0px))] min-[440px]:right-[max(0.75rem,env(safe-area-inset-right,0px))] min-[1200px]:[@media(min-height:641px)]:right-4 flex items-end gap-1.5 min-[1200px]:[@media(min-height:641px)]:gap-2.5 pointer-events-auto z-30"
+        className="absolute bottom-[max(0.5rem,calc(env(safe-area-inset-bottom,0px)+0.4rem))] min-[1200px]:[@media(min-height:641px)]:bottom-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+0.85rem))] right-[max(0.375rem,env(safe-area-inset-right,0px))] sm:right-[max(0.75rem,env(safe-area-inset-right,0px))] min-[1200px]:[@media(min-height:641px)]:right-4 flex items-end gap-1 sm:gap-1.5 min-[1200px]:[@media(min-height:641px)]:gap-2.5 pointer-events-auto z-30"
       >
-        <div className="flex flex-col gap-1.5 min-[1200px]:[@media(min-height:641px)]:gap-2 items-end">
-          {/* Row: Airbrake/Spoilers, Thrust Reverser (Civilian), Target Cycle & Countermeasure Flares */}
-          <div className="flex flex-row flex-wrap justify-end max-w-[116px] min-[440px]:max-w-[128px] min-[1200px]:[@media(min-height:641px)]:max-w-none min-[1200px]:[@media(min-height:641px)]:flex-col gap-1 min-[1200px]:[@media(min-height:641px)]:gap-1.5 items-end">
+        <div className="flex flex-col sm:flex-row min-[1200px]:[@media(min-height:641px)]:flex-col gap-1 sm:gap-1.5 min-[1200px]:[@media(min-height:641px)]:gap-2 items-end">
+          {/* Neat Vertical Column: Target Cycle, Airbrake/Spoilers, Thrust Reverser & Countermeasure Flares */}
+          <div className="flex flex-col gap-1 min-[1200px]:[@media(min-height:641px)]:gap-1.5 items-stretch w-[52px] sm:w-[58px] min-[1200px]:[@media(min-height:641px)]:w-auto min-[1200px]:[@media(min-height:641px)]:items-end">
             {hasWeapons && (
               <button
                 onPointerDown={(e) => {
@@ -1275,9 +1275,9 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                   onCycleTarget();
                 }}
                 title="切換鎖定目標 (Tab)"
-                className="min-h-[28px] min-[440px]:min-h-[30px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1.5 min-[440px]:px-2 py-1 rounded-lg bg-black/75 border border-red-400/50 text-red-300 flex items-center gap-1 text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold active:scale-95 active:bg-red-500 active:text-white"
+                className="min-h-[26px] sm:min-h-[28px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1 sm:px-1.5 min-[1200px]:[@media(min-height:641px)]:px-2 py-0.5 sm:py-1 rounded-lg bg-black/75 border border-red-400/50 text-red-300 flex items-center justify-center gap-0.5 sm:gap-1 text-[8.5px] sm:text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold whitespace-nowrap active:scale-95 active:bg-red-500 active:text-white"
               >
-                <Target className="w-3 h-3 text-red-400" />
+                <Target className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-red-400 shrink-0" />
                 <span>目標</span>
               </button>
             )}
@@ -1288,7 +1288,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 e.stopPropagation();
                 onToggleAirbrake();
               }}
-              className={`min-h-[28px] min-[440px]:min-h-[30px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1.5 min-[440px]:px-2 min-[1200px]:[@media(min-height:641px)]:px-2.5 py-1 rounded-lg text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold border transition-all active:scale-95 ${
+              className={`min-h-[26px] sm:min-h-[28px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1 sm:px-1.5 min-[1200px]:[@media(min-height:641px)]:px-2.5 py-0.5 sm:py-1 rounded-lg text-[8.5px] sm:text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold border whitespace-nowrap transition-all active:scale-95 ${
                 airbrakeActive
                   ? 'bg-amber-500 text-black border-amber-300'
                   : 'bg-black/75 text-emerald-300 border-emerald-500/40'
@@ -1311,7 +1311,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                   onToggleReverseThrust();
                 }}
                 title="地面落地反推力減速 (REV)"
-                className={`min-h-[28px] min-[440px]:min-h-[30px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1.5 min-[440px]:px-2 min-[1200px]:[@media(min-height:641px)]:px-2.5 py-1 rounded-lg text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold border transition-all active:scale-95 ${
+                className={`min-h-[26px] sm:min-h-[28px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1 sm:px-1.5 min-[1200px]:[@media(min-height:641px)]:px-2.5 py-0.5 sm:py-1 rounded-lg text-[8.5px] sm:text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold border whitespace-nowrap transition-all active:scale-95 ${
                   reverseThrustActive
                     ? 'bg-amber-400 text-black border-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.5)]'
                     : 'bg-sky-950/85 text-sky-300 border-sky-400/50'
@@ -1329,16 +1329,16 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                   e.stopPropagation();
                   onDeployFlare();
                 }}
-                className="min-h-[28px] min-[440px]:min-h-[30px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1.5 min-[440px]:px-2 min-[1200px]:[@media(min-height:641px)]:px-2.5 py-1 min-[1200px]:[@media(min-height:641px)]:py-1.5 rounded-lg bg-orange-950/85 border border-orange-400 text-orange-300 flex items-center gap-1 text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold active:scale-95 active:bg-orange-500 active:text-black"
+                className="min-h-[26px] sm:min-h-[28px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1 sm:px-1.5 min-[1200px]:[@media(min-height:641px)]:px-2.5 py-0.5 sm:py-1 min-[1200px]:[@media(min-height:641px)]:py-1.5 rounded-lg bg-orange-950/85 border border-orange-400 text-orange-300 flex items-center justify-center gap-0.5 text-[8.5px] sm:text-[9px] min-[1200px]:[@media(min-height:641px)]:text-[10px] font-bold whitespace-nowrap active:scale-95 active:bg-orange-500 active:text-black"
               >
-                <Flame className="w-3 h-3 min-[1200px]:[@media(min-height:641px)]:w-3.5 min-[1200px]:[@media(min-height:641px)]:h-3.5 text-orange-400" />
-                <span>熱焰 ({flaresLeft})</span>
+                <Flame className="w-2.5 h-2.5 sm:w-3 sm:h-3 min-[1200px]:[@media(min-height:641px)]:w-3.5 min-[1200px]:[@media(min-height:641px)]:h-3.5 text-orange-400 shrink-0" />
+                <span>熱焰({flaresLeft})</span>
               </button>
             )}
           </div>
 
           {hasWeapons && (
-            <div className="flex flex-row min-[1200px]:[@media(min-height:641px)]:flex-col gap-1.5 min-[1200px]:[@media(min-height:641px)]:gap-2 items-end">
+            <div className="flex flex-col gap-1 sm:gap-1.5 min-[1200px]:[@media(min-height:641px)]:gap-2 items-center min-[1200px]:[@media(min-height:641px)]:items-end">
               {/* Cannon Hold Button — Independent Pointer Capture so it fires while steering! */}
               <button
                 data-testid="btn-fire-gun"
@@ -1346,14 +1346,14 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 onPointerUp={handleCannonPointerEnd}
                 onPointerCancel={handleCannonPointerEnd}
                 onLostPointerCapture={handleCannonPointerEnd}
-                className={`w-[48px] h-[48px] min-[440px]:w-[52px] min-[440px]:h-[52px] min-[1200px]:[@media(min-height:641px)]:w-16 min-[1200px]:[@media(min-height:641px)]:h-16 rounded-full border-2 flex flex-col items-center justify-center touch-none transition-transform ${
+                className={`w-[44px] h-[44px] sm:w-[48px] sm:h-[48px] min-[1200px]:[@media(min-height:641px)]:w-16 min-[1200px]:[@media(min-height:641px)]:h-16 rounded-full border-2 flex flex-col items-center justify-center touch-none transition-transform ${
                   cannonPressed
                     ? 'bg-red-600 text-white border-red-300 scale-95'
                     : 'bg-red-950/85 border-red-500 text-red-300'
                 }`}
               >
-                <Crosshair className="w-4 h-4 text-red-400 pointer-events-none" />
-                <span className="text-[9px] font-bold mt-0.5 pointer-events-none">GUN</span>
+                <Crosshair className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-red-400 pointer-events-none" />
+                <span className="text-[8.5px] sm:text-[9px] font-bold mt-0.5 pointer-events-none">GUN</span>
               </button>
 
               {/* Missile Launch Button — Instant onPointerDown so it fires immediately while steering! */}
@@ -1364,17 +1364,17 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                   e.stopPropagation();
                   onLaunchMissile();
                 }}
-                className="w-[48px] h-[48px] min-[440px]:w-[52px] min-[440px]:h-[52px] min-[1200px]:[@media(min-height:641px)]:w-16 min-[1200px]:[@media(min-height:641px)]:h-16 rounded-full bg-sky-950/85 border-2 border-sky-400 text-sky-200 flex flex-col items-center justify-center touch-none active:scale-95 active:bg-sky-500 active:text-white transition-all"
+                className="w-[44px] h-[44px] sm:w-[48px] sm:h-[48px] min-[1200px]:[@media(min-height:641px)]:w-16 min-[1200px]:[@media(min-height:641px)]:h-16 rounded-full bg-sky-950/85 border-2 border-sky-400 text-sky-200 flex flex-col items-center justify-center touch-none active:scale-95 active:bg-sky-500 active:text-white transition-all"
               >
-                <Rocket className="w-4 h-4 text-sky-400 pointer-events-none" />
-                <span className="text-[8.5px] min-[440px]:text-[9px] font-bold mt-0.5 pointer-events-none">MSL ({missilesLeft})</span>
+                <Rocket className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-400 pointer-events-none" />
+                <span className="text-[8px] sm:text-[8.5px] font-bold mt-0.5 pointer-events-none">MSL({missilesLeft})</span>
               </button>
             </div>
           )}
         </div>
 
         {/* Quick Throttle Detent Presets */}
-        <div className="flex flex-col gap-1 min-[1200px]:[@media(min-height:641px)]:gap-1.5 pb-1.5 [@media(max-height:500px)]:pb-0.5 min-[1200px]:[@media(min-height:641px)]:pb-5">
+        <div className="flex flex-col gap-1 min-[1200px]:[@media(min-height:641px)]:gap-1.5 pb-4 sm:pb-5 [@media(max-height:500px)]:pb-3.5">
           {[
             { label: hasAfterburner ? 'AB' : 'TOGA', val: 1.0, activeCls: hasAfterburner ? 'border-red-400 text-red-300' : 'border-sky-400 text-sky-300' },
             { label: 'CRZ', val: 0.75, activeCls: 'border-emerald-400 text-emerald-300' },
@@ -1388,7 +1388,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 e.stopPropagation();
                 setThrottlePreset(preset.val);
               }}
-              className={`min-h-[26px] min-[440px]:min-h-[28px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1 min-[440px]:px-1.5 py-0.5 min-[1200px]:[@media(min-height:641px)]:py-1 rounded-md bg-black/75 border text-[8.5px] min-[440px]:text-[9px] font-black hover:bg-zinc-800 active:scale-95 ${
+              className={`min-h-[24px] sm:min-h-[26px] min-[1200px]:[@media(min-height:641px)]:min-h-0 px-1 sm:px-1.5 py-0.5 min-[1200px]:[@media(min-height:641px)]:py-1 rounded-md bg-black/75 border text-[8px] sm:text-[8.5px] font-black hover:bg-zinc-800 active:scale-95 ${
                 Math.abs(throttleVal - preset.val) < 0.06
                   ? `${preset.activeCls} bg-zinc-800`
                   : 'border-zinc-700 text-zinc-400'
@@ -1409,7 +1409,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             onPointerUp={handleThrottlePointerEnd}
             onPointerCancel={handleThrottlePointerEnd}
             onLostPointerCapture={handleThrottlePointerEnd}
-            className="relative w-10 min-[440px]:w-11 min-[1200px]:[@media(min-height:641px)]:w-14 h-[120px] min-[440px]:h-32 [@media(max-height:500px)]:h-24 min-[1200px]:[@media(min-height:641px)]:h-48 bg-black/75 border-2 border-emerald-500/40 rounded-lg p-1.5 flex flex-col justify-end select-none touch-none"
+            className="relative w-9 sm:w-11 min-[1200px]:[@media(min-height:641px)]:w-14 h-[108px] min-[410px]:h-[118px] sm:h-28 [@media(max-height:500px)]:h-24 min-[1200px]:[@media(min-height:641px)]:h-48 bg-black/75 border-2 border-emerald-500/40 rounded-lg p-1.5 flex flex-col justify-end select-none touch-none"
           >
             <div className={`absolute inset-x-0 top-0 h-[15%] ${hasAfterburner ? 'bg-red-500/20 border-b border-red-500/50' : 'bg-sky-500/20 border-b border-sky-500/50'} flex items-center justify-center pointer-events-none`}>
               <span className={`text-[8px] font-bold ${hasAfterburner ? 'text-red-400' : 'text-sky-300'}`}>
@@ -1446,7 +1446,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               <div className="w-5 h-0.5 bg-black" />
             </div>
           </div>
-          <span className="text-[9px] min-[440px]:text-[10px] [@media(max-height:520px)]:text-[9px] font-bold text-emerald-300 mt-1 px-1.5 py-0.5 rounded bg-black/65 border border-emerald-500/25">
+          <span className="text-[8.5px] sm:text-[9.5px] [@media(max-height:520px)]:text-[8.5px] whitespace-nowrap font-bold text-emerald-300 mt-1 px-1 py-0.5 rounded bg-black/65 border border-emerald-500/25">
             油門 {Math.round(throttleVal * 100)}%
           </span>
         </div>

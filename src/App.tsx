@@ -997,6 +997,10 @@ export default function App() {
       gl.getExtension('WEBGL_lose_context')?.loseContext();
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
+    const isMobileViewport =
+      isSoftwareGl ||
+      /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) ||
+      ((navigator.maxTouchPoints ?? 0) > 0 && Math.min(window.innerWidth || 9999, window.innerHeight || 9999) < 900);
 
     let disposed = false;
     let rafId = 0;
@@ -1107,7 +1111,8 @@ export default function App() {
     sunLight.target.position.set(0, 0, 0);
     sunLight.castShadow = !isSoftwareGl;
     if (sunLight.castShadow) {
-      sunLight.shadow.mapSize.set(2048, 2048);
+      const shadowSize = isMobileViewport ? 1024 : 2048;
+      sunLight.shadow.mapSize.set(shadowSize, shadowSize);
       sunLight.shadow.camera.near = 5;
       sunLight.shadow.camera.far = 220;
       const d = 48;
@@ -1147,11 +1152,19 @@ export default function App() {
       cloudDetailTexture
     );
     const earthMat = planetEarth.material;
+    earthMat.polygonOffset = true;
+    earthMat.polygonOffsetFactor = 6;
+    earthMat.polygonOffsetUnits = 6;
     const earthMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(EARTH_RADIUS - 420, isSoftwareGl ? 112 : 192, isSoftwareGl ? 72 : 128),
+      new THREE.SphereGeometry(
+        EARTH_RADIUS - 2200,
+        isMobileViewport ? 96 : 160,
+        isMobileViewport ? 64 : 112
+      ),
       earthMat
     );
     earthMesh.name = 'planet_earth';
+    earthMesh.renderOrder = -3;
     earthMesh.frustumCulled = false;
     scene.add(earthMesh);
 
@@ -1457,6 +1470,10 @@ export default function App() {
     let cannonCooldown = 0;
     let lastTime = performance.now();
     let hudUpdateCounter = 0;
+    let hudSyncTick = 0;
+    let lastOrbitAz = -999;
+    let lastOrbitEl = -999;
+    let pendingFlightCredits = 0;
     let contrailCounter = 0;
     let tireSkidBurstTimer = 0;
     let prevSkidOnGround = false;
@@ -2298,7 +2315,11 @@ export default function App() {
               }
             }
           }
-          const airfieldBase = aptBundle.group.getObjectByName('airfield_base');
+          let airfieldBase = aptBundle.group.userData._airfieldBase as THREE.Object3D | null | undefined;
+          if (airfieldBase === undefined) {
+            airfieldBase = aptBundle.group.getObjectByName('airfield_base') ?? null;
+            aptBundle.group.userData._airfieldBase = airfieldBase;
+          }
           if (airfieldBase) {
             airfieldBase.visible = !isMap3d;
           }
@@ -3332,18 +3353,23 @@ export default function App() {
         map3dSyncTickRef.current?.();
       }
 
-      // 11. Throttled React HUD Sync (~20Hz)
+      // 11. Throttled React HUD Sync (~20Hz desktop / ~10Hz mobile)
       hudUpdateCounter++;
-      if (hudUpdateCounter % 3 === 0) {
+      const hudSyncModulo = isMobileViewport ? 6 : 3;
+      if (hudUpdateCounter % hudSyncModulo === 0) {
+        hudSyncTick++;
         if (isReplaying) {
           setFlightState({ ...state });
           setReplayCursorOffsetSec(
             Math.max(0, replayCursorSecRef.current - replayStartSecRef.current)
           );
-          setCameraOrbitDeg({
-            azimuth: Math.round((yawOffset * THREE.MathUtils.RAD2DEG) % 360),
-            elevation: Math.round(pitchOffset * THREE.MathUtils.RAD2DEG),
-          });
+          const nextAz = Math.round((yawOffset * THREE.MathUtils.RAD2DEG) % 360);
+          const nextEl = Math.round(pitchOffset * THREE.MathUtils.RAD2DEG);
+          if (nextAz !== lastOrbitAz || nextEl !== lastOrbitEl) {
+            lastOrbitAz = nextAz;
+            lastOrbitEl = nextEl;
+            setCameraOrbitDeg({ azimuth: nextAz, elevation: nextEl });
+          }
         } else {
           if (autopilotRef.current.enabled && autopilotRef.current.speedHold) {
             inputsRef.current.throttle = state.throttle;
@@ -3373,13 +3399,13 @@ export default function App() {
             );
           }
           if (
-            hudUpdateCounter % 15 === 0 &&
+            hudSyncTick % 5 === 0 &&
             isNearHongKongRegion(curLatDeg, curLonDeg) &&
             !open3dHkLoadedRef.current
           ) {
             void syncOpen3dHkBuildings(curLatDeg, curLonDeg);
           }
-          if (hudUpdateCounter % 12 === 0) {
+          if (hudSyncTick % 4 === 0) {
             const liveMapCfg = resolveEffectiveMapConfig(
               curLatDeg,
               curLonDeg,
@@ -3454,7 +3480,7 @@ export default function App() {
               streamStep.triggered ||
               streamStep.upsertedSector ||
               streamStep.evictedSectorKeys.length > 0 ||
-              hudUpdateCounter % 36 === 0
+              hudSyncTick % 12 === 0
             ) {
               setSceneryStatus(streamStep.status);
               setDynamicBuildingCount(
@@ -3477,7 +3503,7 @@ export default function App() {
               }
             }
           }
-          if (hudUpdateCounter % 6 === 0) {
+          if (hudSyncTick % 2 === 0) {
             setAchievementProgress(latestAchievementSnapshotRef.current);
             setActiveMetar((prev) => (prev === latestMetarRef.current ? prev : latestMetarRef.current));
             setFdrBufferSec(fdrRecorderRef.current.getDurationSec());
@@ -3503,11 +3529,19 @@ export default function App() {
           } else {
             setTargetScreenPos(null);
           }
-          setCameraOrbitDeg({
-            azimuth: Math.round((yawOffset * THREE.MathUtils.RAD2DEG) % 360),
-            elevation: Math.round(pitchOffset * THREE.MathUtils.RAD2DEG),
-          });
-          setCredits((c) => c + Math.round(state.speedKnots * 0.001));
+          const nextAz = Math.round((yawOffset * THREE.MathUtils.RAD2DEG) % 360);
+          const nextEl = Math.round(pitchOffset * THREE.MathUtils.RAD2DEG);
+          if (nextAz !== lastOrbitAz || nextEl !== lastOrbitEl) {
+            lastOrbitAz = nextAz;
+            lastOrbitEl = nextEl;
+            setCameraOrbitDeg({ azimuth: nextAz, elevation: nextEl });
+          }
+          pendingFlightCredits += state.speedKnots * (isMobileViewport ? 0.002 : 0.001);
+          if (hudSyncTick % 12 === 0 && pendingFlightCredits >= 1) {
+            const wholeCredits = Math.floor(pendingFlightCredits);
+            pendingFlightCredits -= wholeCredits;
+            setCredits((c) => c + wholeCredits);
+          }
         }
       }
       if (mode === 'cockpit') {
