@@ -63,3 +63,21 @@ test('Vite configs use relative base "./" for GitHub Pages subpath compatibility
   assert.equal(/\b__dirname\b/.test(viteConfig), false, 'vite.config.ts must not use __dirname in ESM');
   assert.equal(/\b__dirname\b/.test(singleConfig), false, 'vite.singlefile.config.ts must not use __dirname in ESM');
 });
+
+test('package.json explicitly declares react-is for recharts under --legacy-peer-deps and compatible esbuild for Vite 8', () => {
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(WORKSPACE_ROOT, 'package.json'), 'utf8')
+  ) as {
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+  };
+
+  assert.ok(
+    pkg.dependencies?.['react-is'],
+    'package.json dependencies must explicitly include react-is so npm install --legacy-peer-deps does not omit recharts peer dependency'
+  );
+  assert.ok(
+    !pkg.devDependencies?.esbuild?.includes('0.25'),
+    'package.json esbuild must satisfy vite@8 peerOptional (^0.27.0 || ^0.28.0)'
+  );
+});
