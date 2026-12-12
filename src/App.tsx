@@ -4339,7 +4339,7 @@ export default function App() {
         soundEngine.init();
         soundEngine.resume();
       }}
-      className="relative w-screen h-screen overflow-hidden bg-zinc-950 touch-none select-none"
+      className="fixed inset-0 w-full h-full overflow-hidden bg-zinc-950 touch-none select-none"
     >
       {/* Google Maps Platform Quota Notice Banner (Required for Demo Key) */}
       {quotaExceeded && (
@@ -4489,7 +4489,7 @@ export default function App() {
       </div>
 
       {/* Mobile Touch & Multi-Function Flight Controls */}
-      <div className="absolute inset-0 z-20 pointer-events-none">
+      <div className="absolute inset-0 z-30 pointer-events-none">
         <TouchFlightControls
           onInputsChange={(updater) => {
             const prevThrottle = inputsRef.current.throttle;

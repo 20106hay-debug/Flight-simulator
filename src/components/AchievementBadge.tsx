@@ -52,7 +52,7 @@ export const AchievementNotificationBadge: React.FC<AchievementNotificationBadge
       data-testid="achievement-notification-badge"
       role="status"
       aria-live="polite"
-      className="pointer-events-auto absolute bottom-[242px] md:bottom-[106px] left-1/2 -translate-x-1/2 z-30 w-[min(92vw,440px)] bg-zinc-950/92 border border-amber-400/80 rounded-lg shadow-[0_12px_34px_rgba(0,0,0,0.72),0_0_24px_rgba(251,191,36,0.28)] px-3.5 py-2.5 flex items-center gap-3 font-mono animate-[fadeIn_0.25s_ease-out]"
+      className="pointer-events-auto absolute top-[258px] sm:top-[116px] [@media(max-height:640px)]:top-[80px] left-1/2 -translate-x-1/2 z-20 w-[min(92vw,440px)] bg-zinc-950/92 border border-amber-400/80 rounded-lg shadow-[0_12px_34px_rgba(0,0,0,0.72),0_0_24px_rgba(251,191,36,0.28)] px-3.5 py-2.5 flex items-center gap-3 font-mono animate-[fadeIn_0.25s_ease-out]"
     >
       <div className="shrink-0 w-10 h-10 rounded-md bg-amber-500/15 border border-amber-400/60 flex items-center justify-center text-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.25)]">
         <Trophy className="w-5 h-5" />
