@@ -29,8 +29,8 @@ test('GitHub Actions workflows avoid lockfile-dependent npm cache and npm ci', (
     );
     assert.match(
       content,
-      /\bnpm\s+install\b/,
-      `${file} should install dependencies via npm install`
+      /\bnpm\s+install\s+--legacy-peer-deps\b/,
+      `${file} should install dependencies via npm install --legacy-peer-deps`
     );
   }
 });
