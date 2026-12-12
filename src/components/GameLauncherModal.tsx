@@ -71,7 +71,7 @@ export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 [@media(max-height:520px)]:p-1.5 md:p-6 bg-black/90 backdrop-blur-md select-none touch-none font-mono text-zinc-100">
-      <div className="relative w-full max-w-4xl max-h-[94vh] [@media(max-height:520px)]:max-h-[97vh] bg-zinc-950 border-2 border-emerald-500/70 rounded-2xl overflow-hidden shadow-[0_0_50px_rgba(16,185,129,0.25)] flex flex-col">
+      <div className="relative w-full max-w-4xl max-h-[94dvh] [@media(max-height:520px)]:max-h-[97dvh] bg-zinc-950 border-2 border-emerald-500/70 rounded-2xl overflow-hidden shadow-[0_0_50px_rgba(16,185,129,0.25)] flex flex-col">
         {/* Top Header / Branding */}
         <div className="px-6 py-4 [@media(max-height:520px)]:px-3 [@media(max-height:520px)]:py-2 border-b border-emerald-500/30 bg-zinc-900/90 flex items-center justify-between">
           <div className="flex items-center gap-3">

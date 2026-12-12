@@ -103,7 +103,7 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-black/85 backdrop-blur-md select-none touch-none font-mono text-zinc-100">
-      <div className="relative w-full max-w-4xl max-h-[92vh] bg-zinc-950 border-2 border-emerald-500/60 rounded-xl overflow-hidden shadow-[0_0_40px_rgba(16,185,129,0.25)] flex flex-col">
+      <div className="relative w-full max-w-4xl max-h-[92dvh] bg-zinc-950 border-2 border-emerald-500/60 rounded-xl overflow-hidden shadow-[0_0_40px_rgba(16,185,129,0.25)] flex flex-col">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-emerald-500/40 bg-zinc-900/90 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -141,7 +141,7 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
         {/* Body Grid: Left Airport List, Right Airport Detail & Departure Controls */}
         <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-zinc-800">
           {/* Left Column: Airport Directory */}
-          <div className="md:col-span-5 p-3 flex flex-col gap-2 overflow-y-auto max-h-[58vh]">
+          <div className="md:col-span-5 p-3 flex flex-col gap-2 overflow-y-auto max-h-[58dvh]">
             {filteredAirports.map((apt) => {
               const isSelected = apt.icao === selectedIcao;
               const dist = getDistanceKm(currentLat, currentLon, apt.lat, apt.lon);

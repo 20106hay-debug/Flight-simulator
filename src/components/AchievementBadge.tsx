@@ -132,7 +132,7 @@ export const AchievementHudWidget: React.FC<AchievementHudWidgetProps> = ({
       {open && (
         <div
           data-testid="achievement-drawer"
-          className="absolute left-0 top-full mt-1.5 z-30 w-[280px] sm:w-[324px] max-h-[min(390px,46vh)] overflow-y-auto bg-zinc-950/92 border border-amber-400/45 rounded-lg p-2.5 shadow-[0_12px_28px_rgba(0,0,0,0.75)] space-y-1.5"
+          className="absolute left-0 top-full mt-1.5 z-30 w-[280px] sm:w-[324px] max-h-[min(390px,46dvh)] overflow-y-auto bg-zinc-950/92 border border-amber-400/45 rounded-lg p-2.5 shadow-[0_12px_28px_rgba(0,0,0,0.75)] space-y-1.5"
         >
           <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5">
             <div className="flex items-center gap-1.5 text-[11px] font-black text-amber-300 tracking-wider">

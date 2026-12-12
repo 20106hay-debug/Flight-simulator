@@ -47,3 +47,42 @@ test('AchievementNotificationBadge renders in upper HUD band so it never blocks 
   assert.match(classes, /\btop-\[/);
   assert.equal(/\bbottom-\[/.test(classes), false, 'Achievement toast must not anchor near bottom controls');
 });
+
+test('main entry wraps App inside outermost AppErrorBoundary and App.tsx guards storage and WebGL', () => {
+  const mainTsx = fs.readFileSync(path.join(WORKSPACE_ROOT, 'src/main.tsx'), 'utf8');
+  const boundaryTsx = fs.readFileSync(
+    path.join(WORKSPACE_ROOT, 'src/components/AppErrorBoundary.tsx'),
+    'utf8'
+  );
+  const appTsx = fs.readFileSync(path.join(WORKSPACE_ROOT, 'src/App.tsx'), 'utf8');
+
+  assert.match(mainTsx, /<AppErrorBoundary>\s*<App\s*\/>\s*<\/AppErrorBoundary>/);
+  assert.match(boundaryTsx, /getDerivedStateFromError/);
+  assert.match(boundaryTsx, /data-testid="app-error-boundary-fallback"/);
+
+  // Ensure App.tsx only accesses localStorage inside safeReadStorage/safeWriteStorage and guards WebGLRenderer
+  const directStorageHits = appTsx.match(/\blocalStorage\.(getItem|setItem)\b/g) ?? [];
+  assert.equal(directStorageHits.length, 2);
+  assert.match(appTsx, /function safeReadStorage\(/);
+  assert.match(appTsx, /function safeWriteStorage\(/);
+  assert.match(appTsx, /function safeParseJson</);
+  assert.match(appTsx, /try\s*\{\s*renderer\s*=\s*new THREE\.WebGLRenderer/);
+});
+
+test('modals use dynamic viewport height (dvh) instead of fixed vh on mobile browsers', () => {
+  const modalPaths = [
+    'src/components/GameLauncherModal.tsx',
+    'src/components/HangarModal.tsx',
+    'src/components/GeoFSNavMapModal.tsx',
+    'src/components/AchievementBadge.tsx',
+  ];
+  for (const relPath of modalPaths) {
+    const content = fs.readFileSync(path.join(WORKSPACE_ROOT, relPath), 'utf8');
+    assert.equal(
+      /\d+vh\b/.test(content),
+      false,
+      `${relPath} should use dvh instead of vh to prevent mobile browser bar clipping`
+    );
+  }
+});
+

@@ -175,25 +175,54 @@ import {
 
 const GOOGLE_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 
+function safeReadStorage(key: string): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeWriteStorage(key: string, value: string): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage quota or private-mode security errors
+  }
+}
+
+function safeParseJson<T>(raw: string | null, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement>(null);
 
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
   const [credits, setCredits] = useState<number>(() => {
-    const saved = localStorage.getItem('sim_credits');
-    return saved ? parseInt(saved, 10) : 1500;
+    const saved = safeReadStorage('sim_credits');
+    const parsed = saved ? parseInt(saved, 10) : 1500;
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 1500;
   });
 
   const [score, setScore] = useState<number>(0);
 
   const [unlockedAircraftIds, setUnlockedAircraftIds] = useState<string[]>(() => {
     const allJets = ['f16', 'f22', 'su57', 'a10', 'darkstar', 'f14', 'a350', 'x15'];
-    const saved = localStorage.getItem('sim_unlocked_jets');
+    const saved = safeReadStorage('sim_unlocked_jets');
     if (!saved) return allJets;
     try {
       const parsed = JSON.parse(saved) as string[];
-      return Array.from(new Set([...parsed, ...allJets]));
+      return Array.isArray(parsed) ? Array.from(new Set([...parsed, ...allJets])) : allJets;
     } catch {
       return allJets;
     }
@@ -204,29 +233,35 @@ export default function App() {
     if (jetParam && AIRCRAFT_REGISTRY.some((a) => a.id === jetParam)) {
       return jetParam;
     }
-    const saved = localStorage.getItem('sim_current_jet');
-    return saved || 'f16';
+    const saved = safeReadStorage('sim_current_jet');
+    return saved && AIRCRAFT_REGISTRY.some((a) => a.id === saved) ? saved : 'f16';
   });
 
   const [upgradesMap, setUpgradesMap] = useState<Record<string, AircraftUpgradeLevel>>(() => {
-    const saved = localStorage.getItem('sim_upgrades');
-    return saved
-      ? JSON.parse(saved)
-      : {
-          f16: { engine: 1, aerodynamics: 1, durability: 1, weapons: 1 },
-          f22: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
-          su57: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
-          a10: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
-          darkstar: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
-          f14: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
-          a350: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
-          x15: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
-        };
+    const defaults: Record<string, AircraftUpgradeLevel> = {
+      f16: { engine: 1, aerodynamics: 1, durability: 1, weapons: 1 },
+      f22: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
+      su57: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
+      a10: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
+      darkstar: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
+      f14: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
+      a350: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
+      x15: { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 },
+    };
+    const parsed = safeParseJson<Record<string, AircraftUpgradeLevel>>(
+      safeReadStorage('sim_upgrades'),
+      defaults
+    );
+    return { ...defaults, ...parsed };
   });
 
   const [selectedPaintMap, setSelectedPaintMap] = useState<Record<string, number>>(() => {
-    const saved = localStorage.getItem('sim_paints');
-    return saved ? JSON.parse(saved) : { f16: 0, f22: 0, su57: 0, a10: 0, darkstar: 0, f14: 0, a350: 0, x15: 0 };
+    const defaults = { f16: 0, f22: 0, su57: 0, a10: 0, darkstar: 0, f14: 0, a350: 0, x15: 0 };
+    const parsed = safeParseJson<Record<string, number>>(
+      safeReadStorage('sim_paints'),
+      defaults
+    );
+    return { ...defaults, ...parsed };
   });
 
   const [customGlbName, setCustomGlbName] = useState<string | null>(null);
@@ -796,23 +831,23 @@ export default function App() {
   }, [applyMapPreferencesNow]);
 
   useEffect(() => {
-    localStorage.setItem('sim_credits', credits.toString());
+    safeWriteStorage('sim_credits', credits.toString());
   }, [credits]);
 
   useEffect(() => {
-    localStorage.setItem('sim_unlocked_jets', JSON.stringify(unlockedAircraftIds));
+    safeWriteStorage('sim_unlocked_jets', JSON.stringify(unlockedAircraftIds));
   }, [unlockedAircraftIds]);
 
   useEffect(() => {
-    localStorage.setItem('sim_current_jet', currentAircraftId);
+    safeWriteStorage('sim_current_jet', currentAircraftId);
   }, [currentAircraftId]);
 
   useEffect(() => {
-    localStorage.setItem('sim_upgrades', JSON.stringify(upgradesMap));
+    safeWriteStorage('sim_upgrades', JSON.stringify(upgradesMap));
   }, [upgradesMap]);
 
   useEffect(() => {
-    localStorage.setItem('sim_paints', JSON.stringify(selectedPaintMap));
+    safeWriteStorage('sim_paints', JSON.stringify(selectedPaintMap));
   }, [selectedPaintMap]);
 
   useEffect(() => {
@@ -1006,21 +1041,38 @@ export default function App() {
     scene.fog = sceneFog;
     sceneRef.current = scene;
 
+    const vw = Math.max(1, window.innerWidth || 390);
+    const vh = Math.max(1, window.innerHeight || 667);
+
     const camera = new THREE.PerspectiveCamera(
       65,
-      window.innerWidth / window.innerHeight,
+      vw / vh,
       0.5,
       25000000
     );
     camera.position.set(0, 7.5, 33);
     const chaseCamState = createChaseCameraState();
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      alpha: true,
-      logarithmicDepthBuffer: true,
-      powerPreference: 'high-performance',
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        alpha: true,
+        logarithmicDepthBuffer: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      try {
+        renderer = new THREE.WebGLRenderer({
+          antialias: false,
+          alpha: true,
+          powerPreference: 'default',
+        });
+      } catch {
+        showHudNotice('⚠️ 瀏覽器 WebGL 無法初始化，請啟用硬體加速後重新整理', 'amber', 6000);
+        return;
+      }
+    }
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1029,20 +1081,25 @@ export default function App() {
     renderer.shadowMap.type = THREE.PCFShadowMap ?? THREE.BasicShadowMap;
     setMaxAircraftTextureAnisotropy(renderer.capabilities.getMaxAnisotropy());
     const resScaler = new DynamicResolutionScaler(renderer, isSoftwareGl);
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setSize(vw, vh);
     renderer.domElement.style.touchAction = 'none';
 
     mountEl.innerHTML = '';
     mountEl.appendChild(renderer.domElement);
 
     // High Dynamic Range (HDR) RoomEnvironment + Outdoor PBR Reflections (active on both GPU & Software WebGL)
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envRT: THREE.WebGLRenderTarget | null = pmremGenerator.fromScene(roomEnv, 0.04);
-    scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.72;
-    roomEnv.dispose();
-    pmremGenerator.dispose();
+    let envRT: THREE.WebGLRenderTarget | null = null;
+    try {
+      const pmremGenerator = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+      scene.environment = envRT.texture;
+      scene.environmentIntensity = 0.72;
+      roomEnv.dispose();
+      pmremGenerator.dispose();
+    } catch {
+      envRT = null;
+    }
 
     // Lighting
     const sunLight = new THREE.DirectionalLight(0xfffaed, 2.2);

@@ -152,7 +152,7 @@ export const HangarModal: React.FC<HangarModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 [@media(max-height:520px)]:p-1.5 bg-black/85 backdrop-blur-md select-none touch-none">
-      <div className="relative w-full max-w-4xl max-h-[92vh] [@media(max-height:520px)]:max-h-[97vh] bg-zinc-950 border-2 border-emerald-500/60 rounded-xl overflow-hidden shadow-[0_0_35px_rgba(16,185,129,0.2)] flex flex-col font-mono text-zinc-200">
+      <div className="relative w-full max-w-4xl max-h-[92dvh] [@media(max-height:520px)]:max-h-[97dvh] bg-zinc-950 border-2 border-emerald-500/60 rounded-xl overflow-hidden shadow-[0_0_35px_rgba(16,185,129,0.2)] flex flex-col font-mono text-zinc-200">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3.5 [@media(max-height:520px)]:px-3 [@media(max-height:520px)]:py-2 border-b border-emerald-500/40 bg-zinc-900/80 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
