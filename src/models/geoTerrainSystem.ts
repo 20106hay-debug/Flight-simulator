@@ -10,6 +10,7 @@ import {
   getTileFallbackChain,
 } from '../data/openSourceMapCatalog';
 import { isClearedOfAirportCorridors } from '../utils/continuousSceneryStreamer';
+import { GlobalTerrariumDemManager } from '../utils/terrariumDemProvider';
 import { buildSurfaceHeadingQuaternion, latLonToVector3 } from './runwayModel';
 import {
   SlippyTileBounds,
@@ -57,6 +58,19 @@ interface QueuedSlotTask {
   y: number;
   isInner: boolean;
   priority: number;
+  forceRebuild?: boolean;
+}
+
+interface QueuedTileTextureRequest {
+  slot: TerrainTileSlot | null;
+  z: number;
+  x: number;
+  y: number;
+  slotKey: string;
+  cacheKey: string;
+  epoch: number;
+  priority: number;
+  onReady?: (tex: THREE.Texture, key: string) => void;
 }
 
 export interface GeoTerrainUpdateEnv {
@@ -170,6 +184,7 @@ export function computeBuildingLodTier(
 }
 
 interface DynamicBuildingRecord {
+  spec: DynamicBuildingSpec;
   matrix: THREE.Matrix4;
   color: THREE.Color;
   spireMatrix: THREE.Matrix4 | null;
@@ -193,15 +208,20 @@ interface AirportPropBucket {
   treeColors: THREE.Color[];
 }
 
-// ES6 Class: GeoTerrainSystem — Slippy Map Tiles (ArcGIS World Imagery + Offline Procedural Fallback),
-// Multi-LOD Curved Spherical Mesh, Incremental Non-Blocking Tile Queue & InstancedMesh Procedural Scenery
+// ES6 Class: GeoTerrainSystem — Slippy Map Tiles (ArcGIS World Imagery + Open-Source Maps + Offline Fallback),
+// Keyless AWS Terrarium DEM Elevation, Multi-LOD Curved Spherical Mesh & InstancedMesh Procedural Scenery
 export class GeoTerrainSystem {
   public readonly group = new THREE.Group();
   private readonly airports: AirportInfo[];
+  private readonly demManager: GlobalTerrariumDemManager;
+  private readonly ownsDemManager: boolean;
+  private readonly unsubDemListener: () => void;
   private readonly fallbackTexture: THREE.Texture;
   private readonly textureLoader = new THREE.TextureLoader();
   private readonly tileCache = new Map<string, CachedTileEntry>();
   private readonly pendingKeys = new Set<string>();
+  private readonly tileLoadQueue: QueuedTileTextureRequest[] = [];
+  private readonly queuedTileKeys = new Set<string>();
   private readonly maxCacheSize: number;
   private readonly maxAnisotropy: number;
 
@@ -226,6 +246,8 @@ export class GeoTerrainSystem {
   private activeBuildingSourceMode: OpenBuildingSourceId = 'auto_priority';
   private tileLoadErrors = 0;
   private lastFallbackTriggerSource: OpenMapSourceId | null = null;
+  private readonly blockedTileSources = new Set<OpenMapSourceId>();
+  private readonly probedTileSources = new Set<OpenMapSourceId>();
   private onMapFallbackCallback?: (info: {
     failedSource: OpenMapSourceId;
     fallbackSource: OpenMapSourceId;
@@ -253,6 +275,7 @@ export class GeoTerrainSystem {
   private readonly uOvercastFactor = { value: 0.0 };
   private readonly uPrecipFog = { value: 0.0 };
   private readonly uLightningFlash = { value: 0.0 };
+  private readonly uCartographicMode = { value: 0.0 };
   private readonly uCloudMap: { value: THREE.Texture };
   private readonly uCloudDetailMap: { value: THREE.Texture };
   private readonly uCloudWindOffset = { value: new THREE.Vector2(0, 0) };
@@ -289,6 +312,7 @@ export class GeoTerrainSystem {
   private lastInnerKey = '';
   private lastOuterKey = '';
   private lastInnerCoord: { x: number; y: number } | null = null;
+  private lastOuterCoord: { x: number; y: number } | null = null;
   private fastTeleportBoostFrames = 0;
   private teleportEpoch = 0;
   private hasInitialPopulate = false;
@@ -298,10 +322,16 @@ export class GeoTerrainSystem {
     airports: AirportInfo[],
     maxAnisotropy: number = 4,
     isSoftwareGl: boolean = false,
-    cloudTextures?: { cloudsTexture?: THREE.Texture; cloudDetailTexture?: THREE.Texture }
+    cloudTextures?: { cloudsTexture?: THREE.Texture; cloudDetailTexture?: THREE.Texture },
+    demManager?: GlobalTerrariumDemManager
   ) {
     this.group.name = 'geo_terrain_system';
     this.airports = airports;
+    this.ownsDemManager = !demManager;
+    this.demManager = demManager ?? new GlobalTerrariumDemManager();
+    this.unsubDemListener = this.demManager.onTileLoaded((tile) => {
+      this.handleDemTileLoaded(tile.z, tile.x, tile.y);
+    });
     this.isLowPower =
       isSoftwareGl ||
       (typeof navigator !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent));
@@ -387,7 +417,7 @@ export class GeoTerrainSystem {
     mat.userData.uTileOrigin = uTileOrigin;
     mat.userData.uTileModOrigin = uTileModOrigin;
     mat.userData.uSatLoaded = uSatLoaded;
-    mat.customProgramCacheKey = () => 'geo-terrain-biome-v16';
+    mat.customProgramCacheKey = () => 'geo-terrain-biome-v17';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTileOrigin = uTileOrigin;
       shader.uniforms.uTileModOrigin = uTileModOrigin;
@@ -403,6 +433,7 @@ export class GeoTerrainSystem {
       shader.uniforms.uOvercastFactor = this.uOvercastFactor;
       shader.uniforms.uPrecipFog = this.uPrecipFog;
       shader.uniforms.uLightningFlash = this.uLightningFlash;
+      shader.uniforms.uCartographicMode = this.uCartographicMode;
       shader.uniforms.uWindVec = this.uWindVec;
       shader.uniforms.uSkyReflectColor = this.uSkyReflectColor;
       shader.uniforms.uOceanDetailLevel = this.uOceanDetailLevel;
@@ -489,6 +520,7 @@ uniform float uSnowCover;
 uniform float uOvercastFactor;
 uniform float uPrecipFog;
 uniform float uLightningFlash;
+uniform float uCartographicMode;
 uniform vec2 uWindVec;
 uniform vec3 uSkyReflectColor;
 uniform float uOceanDetailLevel;
@@ -571,7 +603,7 @@ float geoShoreFoam = 0.0;
   // Seamless world-space bathymetry & ocean current variation (eliminates rectangular satellite tile exposure seams)
   float procDepth = 1.0 - smoothstep(0.0, 0.19, landMask);
   float maskDepth = smoothstep(0.18, 0.92, hybridWaterMask);
-  float depthFactor = clamp(mix(procDepth, maskDepth, 0.42), 0.0, 1.0);
+  float depthFactor = clamp(mix(procDepth, maskDepth, mix(0.42, 0.88, uSatLoaded)), 0.0, 1.0);
   float oceanCurrent = noiseTerrain2(worldXz * 0.0022 + vec2(detailCoarse * 0.65));
   vec3 deepOcean = mix(vec3(0.010, 0.058, 0.165), vec3(0.016, 0.088, 0.215), oceanCurrent);
   vec3 midOcean = mix(vec3(0.018, 0.148, 0.285), vec3(0.026, 0.185, 0.325), oceanCurrent);
@@ -586,7 +618,7 @@ float geoShoreFoam = 0.0;
   vec3 waveSampleColor = computeOceanWaveGradient3D(vTerrainContPos, vRadialUp, uTime, uWindVec, fragCamDist, uOceanDetailLevel);
   float procShoreBand = smoothstep(0.070, 0.142, landMask) * (1.0 - smoothstep(0.145, 0.245, landMask));
   float satShoreBand = smoothstep(0.12, 0.36, hybridWaterMask) * (1.0 - smoothstep(0.40, 0.68, hybridWaterMask));
-  float shoreLineBand = clamp(max(procShoreBand * (1.0 - 0.45 * uSatLoaded), satShoreBand), 0.0, 1.0);
+  float shoreLineBand = clamp(max(procShoreBand * (1.0 - 0.90 * uSatLoaded), satShoreBand * 0.65), 0.0, 1.0);
   float kUnit = 0.02454369260617026;
   float surfPhaseA = dot(vTerrainContPos, vec3(7.0, -5.0, 6.0) * kUnit) - uTime * 1.55;
   float surfPhaseB = dot(vTerrainContPos, vec3(-13.0, 9.0, -11.0) * kUnit) - uTime * 2.15;
@@ -641,7 +673,17 @@ float geoShoreFoam = 0.0;
   float lowAltAntiStretch = (1.0 - smoothstep(95.0, 1180.0, fragCamDist)) * smoothstep(0.24, 0.80, grazingRatio) * landBlend;
   vec3 antiStretchCol = mix(landCol, procColor, 0.36);
   satLandShaded = mix(satLandShaded, antiStretchCol, lowAltAntiStretch * 0.72);
-  vec3 satShaded = mix(oceanCol, satLandShaded, landBlend);
+  vec3 satWaterCol = mix(
+    clamp(rawSatRgb * (0.88 + 0.12 * reliefShade), vec3(0.01), vec3(0.55)),
+    oceanCol,
+    0.14
+  );
+  vec3 satShaded = mix(satWaterCol, satLandShaded, landBlend);
+  if (uCartographicMode > 0.5) {
+    // Preserve legible street/contour/dark cartographic map style with subtle topographic relief shading
+    vec3 cartoCol = rawSatRgb * clamp(0.84 + hillDot * 0.22 - steepRock * 0.10, 0.62, 1.15);
+    satShaded = mix(satShaded, cartoCol, clamp(uCartographicMode, 0.0, 1.0));
+  }
 
   vec3 blended = mix(fallbackShaded, satShaded, uSatLoaded);
   // Subtle AI-tuned regional terrain contrast & foliage/ocean richness (kept natural globally)
@@ -649,8 +691,10 @@ float geoShoreFoam = 0.0;
   float foliageBoost = uAiTerrainAdjust.y;
   float oceanBoost = uAiTerrainAdjust.z;
   blended = clamp((blended - 0.5) * contrastScale + 0.5, 0.0, 1.0);
-  blended.g *= mix(1.0, foliageBoost, smoothstep(0.18, 0.72, effectiveLandMask) * landBlend);
-  blended.b *= mix(1.0, oceanBoost, hybridWaterMask);
+  if (uCartographicMode <= 0.5) {
+    blended.g *= mix(1.0, foliageBoost, smoothstep(0.18, 0.72, effectiveLandMask) * landBlend);
+    blended.b *= mix(1.0, oceanBoost, hybridWaterMask);
+  }
 
   // Real-time weather surface state: rain wetness & snow cover accumulation (snow strictly on dry land)
   if (uWetness > 0.01) {
@@ -1204,6 +1248,89 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
     );
   }
 
+  private sampleTerrainBiome(latDeg: number, lonDeg: number): { elev: number; landFactor: number } {
+    return this.demManager.sampleBiomeAt(latDeg, lonDeg, this.airports);
+  }
+
+  private sampleTerrainElevation(latDeg: number, lonDeg: number): number {
+    return this.demManager.sampleBiomeAt(latDeg, lonDeg, this.airports).elev;
+  }
+
+  private handleDemTileLoaded(z: number, x: number, y: number): void {
+    if (this.disposed) return;
+    const demBounds = tileXYToBounds(z, x, y);
+
+    const scheduleIfOverlaps = (slots: TerrainTileSlot[], isInner: boolean) => {
+      for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i];
+        if (!slot.currentKey) continue;
+        const parts = slot.currentKey.split('/');
+        if (parts.length !== 3) continue;
+        const sz = Number(parts[0]);
+        const sx = Number(parts[1]);
+        const sy = Number(parts[2]);
+        if (!Number.isFinite(sz) || !Number.isFinite(sx) || !Number.isFinite(sy)) continue;
+        const sb = tileXYToBounds(sz, sx, sy);
+        const overlaps =
+          sb.west < demBounds.east &&
+          sb.east > demBounds.west &&
+          sb.south < demBounds.north &&
+          sb.north > demBounds.south;
+        if (!overlaps) continue;
+        const alreadyQueued = this.rebuildQueue.some(
+          (t) => t.slot === slot && t.z === sz && t.x === sx && t.y === sy
+        );
+        if (!alreadyQueued) {
+          this.rebuildQueue.push({
+            slot,
+            z: sz,
+            x: sx,
+            y: sy,
+            isInner,
+            priority: isInner ? 2.0 : 14.0,
+            forceRebuild: true,
+          });
+        }
+      }
+    };
+
+    scheduleIfOverlaps(this.innerSlots, true);
+    scheduleIfOverlaps(this.outerSlots, false);
+
+    // Re-anchor dynamic 3D buildings inside the newly loaded DEM tile onto true ground elevation
+    const dummy = new THREE.Object3D();
+    const up = new THREE.Vector3();
+    const worldPos = new THREE.Vector3();
+    const qRot = new THREE.Quaternion();
+    let anyBuildingMoved = false;
+    for (let b = 0; b < this.dynamicBuckets.length; b++) {
+      const bucket = this.dynamicBuckets[b];
+      for (let i = 0; i < bucket.records.length; i++) {
+        const rec = bucket.records[i];
+        const bLat = rec.spec.lat;
+        const bLon = rec.spec.lon;
+        if (
+          bLat >= demBounds.south &&
+          bLat <= demBounds.north &&
+          bLon >= demBounds.west &&
+          bLon <= demBounds.east
+        ) {
+          bucket.records[i] = this.buildDynamicBuildingRecord(
+            rec.spec,
+            dummy,
+            up,
+            worldPos,
+            qRot
+          ).record;
+          anyBuildingMoved = true;
+        }
+      }
+    }
+    if (anyBuildingMoved) {
+      this.lodDirty = true;
+    }
+  }
+
   private buildDynamicBuildingRecord(
     b: DynamicBuildingSpec,
     dummy: THREE.Object3D,
@@ -1217,7 +1344,7 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
     up.copy(surfacePos).normalize();
     qRot.copy(buildSurfaceHeadingQuaternion(up, b.yawDeg ?? 0));
 
-    const groundElev = sampleProceduralTerrainElevation(lat, lon, this.airports);
+    const groundElev = this.sampleTerrainElevation(lat, lon);
     const height = Math.max(14, Math.min(840, b.heightM));
     const width = Math.max(14, Math.min(240, b.widthM));
     const depth = Math.max(14, Math.min(240, b.depthM));
@@ -1250,6 +1377,7 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
 
     return {
       record: {
+        spec: b,
         matrix,
         color,
         spireMatrix,
@@ -1382,13 +1510,19 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
     fallbackChain?: OpenMapSourceId[],
     buildingSource?: OpenBuildingSourceId
   ) {
-    const resolvedChain =
-      fallbackChain && fallbackChain.length > 0
-        ? fallbackChain
-        : getTileFallbackChain(sourceId);
+    const resolvedChain = getTileFallbackChain(sourceId, fallbackChain);
     const mapChanged = this.activeMapSource !== sourceId;
     this.activeMapSource = sourceId;
     this.mapFallbackChain = resolvedChain;
+    this.uCartographicMode.value =
+      sourceId === 'osm_standard' ||
+      sourceId === 'opentopomap' ||
+      sourceId === 'carto_voyager' ||
+      sourceId === 'carto_dark' ||
+      sourceId === 'esri_street' ||
+      sourceId === 'esri_dark'
+        ? 1.0
+        : 0.0;
 
     if (buildingSource && buildingSource !== this.activeBuildingSourceMode) {
       this.activeBuildingSourceMode = buildingSource;
@@ -1401,9 +1535,22 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
     if (mapChanged) {
       this.teleportEpoch++;
       this.pendingKeys.clear();
+      this.tileLoadQueue.length = 0;
+      this.queuedTileKeys.clear();
       this.lastFallbackTriggerSource = null;
 
-      const refreshSlots = (slots: TerrainTileSlot[]) => {
+      const collectPrioritized = (
+        slots: TerrainTileSlot[],
+        centerCoord: { x: number; y: number } | null,
+        basePriority: number
+      ) => {
+        const items: {
+          slot: TerrainTileSlot;
+          z: number;
+          x: number;
+          y: number;
+          priority: number;
+        }[] = [];
         for (let i = 0; i < slots.length; i++) {
           const slot = slots[i];
           if (!slot.currentKey) continue;
@@ -1412,14 +1559,33 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
           const z = Number(parts[0]);
           const x = Number(parts[1]);
           const y = Number(parts[2]);
-          if (Number.isFinite(z) && Number.isFinite(x) && Number.isFinite(y)) {
-            this.requestTileTexture(slot, z, x, y);
+          if (!Number.isFinite(z) || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+          let dist = i * 0.1;
+          if (centerCoord) {
+            const n = 1 << z;
+            let dx = x - centerCoord.x;
+            if (dx > n / 2) dx -= n;
+            if (dx < -n / 2) dx += n;
+            const dy = y - centerCoord.y;
+            dist = Math.hypot(dx, dy);
           }
+          items.push({ slot, z, x, y, priority: basePriority + dist });
+        }
+        items.sort((a, b) => a.priority - b.priority);
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          this.requestTileTexture(item.slot, item.z, item.x, item.y, item.priority);
         }
       };
-      refreshSlots(this.innerSlots);
-      refreshSlots(this.outerSlots);
+
+      collectPrioritized(this.innerSlots, this.lastInnerCoord, 0);
+      collectPrioritized(this.outerSlots, this.lastOuterCoord, 20);
+      this.pumpTileLoadQueue();
     }
+  }
+
+  public getDemStats() {
+    return this.demManager.getStats();
   }
 
   public getMapTileStatus(): {
@@ -1428,6 +1594,8 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
     cachedTiles: number;
     tileLoadErrors: number;
     lastFallbackSource: OpenMapSourceId | null;
+    pendingTileLoads: number;
+    queuedTileLoads: number;
   } {
     return {
       activeMapSource: this.activeMapSource,
@@ -1435,6 +1603,8 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
       cachedTiles: this.tileCache.size,
       tileLoadErrors: this.tileLoadErrors,
       lastFallbackSource: this.lastFallbackTriggerSource,
+      pendingTileLoads: this.pendingKeys.size,
+      queuedTileLoads: this.tileLoadQueue.length,
     };
   }
 
@@ -2243,6 +2413,137 @@ varying vec3 vPuffLocalPos;`
     this.cloudAnchorLon = lonDeg;
   }
 
+  private getMaxPendingTiles(): number {
+    return this.isLowPower ? 8 : 16;
+  }
+
+  private enqueueTileLoad(
+    slot: TerrainTileSlot | null,
+    z: number,
+    x: number,
+    y: number,
+    reqEpoch: number,
+    slotKey: string,
+    cacheKey: string,
+    priority: number,
+    onReady?: (tex: THREE.Texture, key: string) => void
+  ) {
+    if (this.queuedTileKeys.has(cacheKey)) {
+      if (slot) {
+        for (let i = 0; i < this.tileLoadQueue.length; i++) {
+          const item = this.tileLoadQueue[i];
+          if (item.cacheKey === cacheKey && item.epoch === reqEpoch) {
+            item.slot = slot;
+            if (priority < item.priority) item.priority = priority;
+            if (onReady) item.onReady = onReady;
+            break;
+          }
+        }
+      }
+      return;
+    }
+    this.queuedTileKeys.add(cacheKey);
+    this.tileLoadQueue.push({
+      slot,
+      z,
+      x,
+      y,
+      slotKey,
+      cacheKey,
+      epoch: reqEpoch,
+      priority,
+      onReady,
+    });
+  }
+
+  private pumpTileLoadQueue() {
+    if (this.disposed || this.activeMapSource === 'procedural_terrain') return;
+    const maxPending = this.getMaxPendingTiles();
+    if (this.tileLoadQueue.length === 0 || this.pendingKeys.size >= maxPending) return;
+
+    this.tileLoadQueue.sort((a, b) => a.priority - b.priority);
+    while (this.tileLoadQueue.length > 0 && this.pendingKeys.size < maxPending) {
+      const next = this.tileLoadQueue.shift()!;
+      this.queuedTileKeys.delete(next.cacheKey);
+      if (next.epoch !== this.teleportEpoch) continue;
+      if (next.slot && next.slot.currentKey !== next.slotKey) continue;
+      this.attemptTileLoadWithFallback(
+        0,
+        next.z,
+        next.x,
+        next.y,
+        next.slot,
+        next.epoch,
+        next.slotKey,
+        next.onReady,
+        next.priority
+      );
+    }
+  }
+
+  private probeWatermarkOrBlockedSource(
+    sourceId: OpenMapSourceId,
+    url: string,
+    epoch: number
+  ) {
+    if (
+      typeof document === 'undefined' ||
+      typeof fetch !== 'function' ||
+      this.probedTileSources.has(sourceId)
+    ) {
+      return;
+    }
+    this.probedTileSources.add(sourceId);
+    void (async () => {
+      try {
+        const res = await fetch(url, { mode: 'cors' });
+        if (this.disposed || epoch !== this.teleportEpoch) return;
+        const etag = res.headers.get('etag') || '';
+        const xBlocked = res.headers.get('x-blocked') || '';
+        const blob = await res.blob();
+        const isStaticBlockTile =
+          !res.ok ||
+          etag.includes('wm-') ||
+          xBlocked.length > 0 ||
+          (sourceId === 'carto_dark' && blob.size === 2513) ||
+          (sourceId === 'carto_voyager' && blob.size === 2049) ||
+          (sourceId === 'osm_standard' && blob.size === 6725);
+        if (!isStaticBlockTile) return;
+
+        this.blockedTileSources.add(sourceId);
+        // Evict any cached watermark/blocked tiles from this provider
+        for (const [k, entry] of this.tileCache.entries()) {
+          if (k.startsWith(`${sourceId}:`)) {
+            entry.texture.dispose();
+            this.tileCache.delete(k);
+          }
+        }
+        if (this.activeMapSource === sourceId) {
+          this.teleportEpoch++;
+          this.pendingKeys.clear();
+          this.tileLoadQueue.length = 0;
+          this.queuedTileKeys.clear();
+          const allSlots = [...this.innerSlots, ...this.outerSlots];
+          for (let i = 0; i < allSlots.length; i++) {
+            const s = allSlots[i];
+            if (!s.currentKey) continue;
+            const parts = s.currentKey.split('/');
+            if (parts.length !== 3) continue;
+            const sz = Number(parts[0]);
+            const sx = Number(parts[1]);
+            const sy = Number(parts[2]);
+            if (Number.isFinite(sz) && Number.isFinite(sx) && Number.isFinite(sy)) {
+              this.requestTileTexture(s, sz, sx, sy, i < 25 ? i * 0.2 : 20 + (i - 25) * 0.2);
+            }
+          }
+          this.pumpTileLoadQueue();
+        }
+      } catch {
+        // Ignore network/CORS errors during optional watermark probe; TextureLoader handles normal retry
+      }
+    })();
+  }
+
   private attemptTileLoadWithFallback(
     chainIndex: number,
     z: number,
@@ -2251,11 +2552,30 @@ varying vec3 vPuffLocalPos;`
     slot: TerrainTileSlot | null,
     reqEpoch: number,
     slotKey: string,
-    onReady?: (tex: THREE.Texture, key: string) => void
+    onReady?: (tex: THREE.Texture, key: string) => void,
+    priority: number = 50
   ) {
     if (this.disposed || reqEpoch !== this.teleportEpoch) return;
     const sourceId = this.mapFallbackChain[chainIndex];
-    if (!sourceId || sourceId === 'procedural_terrain') return;
+    if (!sourceId || sourceId === 'procedural_terrain') {
+      this.pumpTileLoadQueue();
+      return;
+    }
+
+    if (this.blockedTileSources.has(sourceId)) {
+      this.attemptTileLoadWithFallback(
+        chainIndex + 1,
+        z,
+        x,
+        y,
+        slot,
+        reqEpoch,
+        slotKey,
+        onReady,
+        priority
+      );
+      return;
+    }
 
     const url = getMapSourceUrl(sourceId, z, x, y);
     if (!url) {
@@ -2267,7 +2587,8 @@ varying vec3 vPuffLocalPos;`
         slot,
         reqEpoch,
         slotKey,
-        onReady
+        onReady,
+        priority
       );
       return;
     }
@@ -2288,9 +2609,22 @@ varying vec3 vPuffLocalPos;`
     }
 
     if (this.pendingKeys.has(cacheKey)) return;
-    const maxPending = this.isLowPower ? 7 : 14;
-    if (this.pendingKeys.size >= maxPending) return;
+    const maxPending = this.getMaxPendingTiles();
+    const skippedBlockedPrev =
+      chainIndex > 0 && this.blockedTileSources.has(this.mapFallbackChain[chainIndex - 1]);
+    if ((chainIndex === 0 || skippedBlockedPrev) && this.pendingKeys.size >= maxPending) {
+      this.enqueueTileLoad(slot, z, x, y, reqEpoch, slotKey, cacheKey, priority, onReady);
+      return;
+    }
     this.pendingKeys.add(cacheKey);
+
+    if (
+      sourceId === 'carto_dark' ||
+      sourceId === 'carto_voyager' ||
+      sourceId === 'osm_standard'
+    ) {
+      this.probeWatermarkOrBlockedSource(sourceId, url, reqEpoch);
+    }
 
     this.textureLoader.load(
       url,
@@ -2298,6 +2632,22 @@ varying vec3 vPuffLocalPos;`
         this.pendingKeys.delete(cacheKey);
         if (this.disposed || reqEpoch !== this.teleportEpoch) {
           tex.dispose();
+          this.pumpTileLoadQueue();
+          return;
+        }
+        if (this.blockedTileSources.has(sourceId)) {
+          tex.dispose();
+          this.attemptTileLoadWithFallback(
+            chainIndex + 1,
+            z,
+            x,
+            y,
+            slot,
+            reqEpoch,
+            slotKey,
+            onReady,
+            priority
+          );
           return;
         }
         tex.colorSpace = THREE.SRGBColorSpace;
@@ -2325,6 +2675,7 @@ varying vec3 vPuffLocalPos;`
           slot.mesh.material.needsUpdate = true;
         }
         onReady?.(tex, cacheKey);
+        this.pumpTileLoadQueue();
       },
       undefined,
       () => {
@@ -2338,7 +2689,8 @@ varying vec3 vPuffLocalPos;`
           slot,
           reqEpoch,
           slotKey,
-          onReady
+          onReady,
+          priority
         );
       }
     );
@@ -2354,7 +2706,7 @@ varying vec3 vPuffLocalPos;`
     const slotKey = `${z}/${x}/${y}`;
     const cacheKey = `${this.activeMapSource}:${slotKey}`;
     if (this.tileCache.has(cacheKey) || this.pendingKeys.has(cacheKey)) return;
-    this.attemptTileLoadWithFallback(0, z, x, y, null, this.teleportEpoch, slotKey, onReady);
+    this.attemptTileLoadWithFallback(0, z, x, y, null, this.teleportEpoch, slotKey, onReady, 40);
   }
 
   private prefetchForwardTiles(
@@ -2378,7 +2730,13 @@ varying vec3 vPuffLocalPos;`
     }
   }
 
-  private requestTileTexture(slot: TerrainTileSlot, z: number, x: number, y: number) {
+  private requestTileTexture(
+    slot: TerrainTileSlot,
+    z: number,
+    x: number,
+    y: number,
+    priority: number = 10
+  ) {
     const slotKey = `${z}/${x}/${y}`;
     if (this.activeMapSource === 'procedural_terrain') {
       slot.targetSatLoaded = 0.0;
@@ -2413,7 +2771,7 @@ varying vec3 vPuffLocalPos;`
       slot.mesh.material.needsUpdate = true;
     }
 
-    this.attemptTileLoadWithFallback(0, z, x, y, slot, this.teleportEpoch, slotKey);
+    this.attemptTileLoadWithFallback(0, z, x, y, slot, this.teleportEpoch, slotKey, undefined, priority);
   }
 
   private evictOldestIfNeeded() {
@@ -2446,12 +2804,21 @@ varying vec3 vPuffLocalPos;`
     }
   }
 
-  private rebuildSlotGeometry(slot: TerrainTileSlot, z: number, x: number, y: number, isInner: boolean) {
+  private rebuildSlotGeometry(
+    slot: TerrainTileSlot,
+    z: number,
+    x: number,
+    y: number,
+    isInner: boolean,
+    forceRebuild: boolean = false,
+    priority: number = 10
+  ) {
     const n = 1 << z;
     const wrappedX = ((x % n) + n) % n;
     const clampedY = Math.max(0, Math.min(n - 1, y));
     const key = `${z}/${wrappedX}/${clampedY}`;
-    if (slot.currentKey === key) return;
+    const sameTileKey = slot.currentKey === key;
+    if (sameTileKey && !forceRebuild) return;
 
     const bounds = tileXYToBounds(z, wrappedX, clampedY);
     const centerLat = (bounds.north + bounds.south) * 0.5;
@@ -2493,7 +2860,7 @@ varying vec3 vPuffLocalPos;`
         const nz = sinPhi * Math.sin(theta);
 
         // LOD 0 follows exact elevation; LOD 1 sits slightly lower (-1.2m) with polygonOffset for seamless horizon continuity
-        const biome = sampleProceduralTerrainBiome(lat, lon, this.airports);
+        const biome = this.sampleTerrainBiome(lat, lon);
         const elev = isInner ? biome.elev : biome.elev - 1.2;
 
         const r = EARTH_RADIUS + elev;
@@ -2537,10 +2904,10 @@ varying vec3 vPuffLocalPos;`
         tmpEast.crossVectors(tmpNorth, tmpUp).normalize();
 
         const lonStepM = Math.max(5.0, dLon * THREE.MathUtils.DEG2RAD * EARTH_RADIUS * Math.max(0.2, sinPhi));
-        const hE = sampleProceduralTerrainElevation(lat, lon + dLon, this.airports);
-        const hW = sampleProceduralTerrainElevation(lat, lon - dLon, this.airports);
-        const hN = sampleProceduralTerrainElevation(lat + dLat, lon, this.airports);
-        const hS = sampleProceduralTerrainElevation(lat - dLat, lon, this.airports);
+        const hE = this.sampleTerrainElevation(lat, lon + dLon);
+        const hW = this.sampleTerrainElevation(lat, lon - dLon);
+        const hN = this.sampleTerrainElevation(lat + dLat, lon);
+        const hS = this.sampleTerrainElevation(lat - dLat, lon);
         const dhde = (hE - hW) / (2 * lonStepM);
         const dhdn = (hN - hS) / (2 * Math.max(5.0, latStepM));
 
@@ -2552,7 +2919,9 @@ varying vec3 vPuffLocalPos;`
     normAttr.needsUpdate = true;
     geo.computeBoundingSphere();
     slot.currentKey = key;
-    this.requestTileTexture(slot, z, wrappedX, clampedY);
+    if (!sameTileKey) {
+      this.requestTileTexture(slot, z, wrappedX, clampedY, priority);
+    }
   }
 
   private scheduleSlotGrid(
@@ -2716,9 +3085,13 @@ varying vec3 vPuffLocalPos;`
       ) {
         this.fastTeleportBoostFrames = 4;
         this.teleportEpoch++;
+        this.pendingKeys.clear();
+        this.tileLoadQueue.length = 0;
+        this.queuedTileKeys.clear();
       }
       this.lastInnerCoord = innerCenter;
       this.lastInnerKey = innerCenterKey;
+      this.demManager.prefetchAround(latDeg, lonDeg, 1);
       this.scheduleSlotGrid(
         this.innerSlots,
         13,
@@ -2730,13 +3103,17 @@ varying vec3 vPuffLocalPos;`
         speedMs
       );
       this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
-    } else if ((this.frameStamp & 31) === 0 && speedMs >= 42) {
-      this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
+    } else if ((this.frameStamp & 31) === 0) {
+      this.demManager.prefetchAround(latDeg, lonDeg, 1);
+      if (speedMs >= 42) {
+        this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
+      }
     }
 
     const outerCenter = latLonToTileXY(latDeg, lonDeg, 11);
     const outerCenterKey = `11/${outerCenter.x}/${outerCenter.y}`;
     if (outerCenterKey !== this.lastOuterKey) {
+      this.lastOuterCoord = outerCenter;
       this.lastOuterKey = outerCenterKey;
       this.scheduleSlotGrid(
         this.outerSlots,
@@ -2755,21 +3132,46 @@ varying vec3 vPuffLocalPos;`
       if (!this.hasInitialPopulate || this.fastTeleportBoostFrames > 0) {
         while (this.rebuildQueue.length > 0) {
           const task = this.rebuildQueue.shift()!;
-          this.rebuildSlotGeometry(task.slot, task.z, task.x, task.y, task.isInner);
+          this.rebuildSlotGeometry(
+            task.slot,
+            task.z,
+            task.x,
+            task.y,
+            task.isInner,
+            Boolean(task.forceRebuild),
+            task.priority
+          );
         }
         this.hasInitialPopulate = true;
         this.fastTeleportBoostFrames = 0;
       } else {
         while (this.rebuildQueue.length > 0 && this.rebuildQueue[0].priority <= 1.25) {
           const task = this.rebuildQueue.shift()!;
-          this.rebuildSlotGeometry(task.slot, task.z, task.x, task.y, task.isInner);
+          this.rebuildSlotGeometry(
+            task.slot,
+            task.z,
+            task.x,
+            task.y,
+            task.isInner,
+            Boolean(task.forceRebuild),
+            task.priority
+          );
         }
-        for (let i = 0; i < 6 && this.rebuildQueue.length > 0; i++) {
+        for (let i = 0; i < 4 && this.rebuildQueue.length > 0; i++) {
           const task = this.rebuildQueue.shift()!;
-          this.rebuildSlotGeometry(task.slot, task.z, task.x, task.y, task.isInner);
+          this.rebuildSlotGeometry(
+            task.slot,
+            task.z,
+            task.x,
+            task.y,
+            task.isInner,
+            Boolean(task.forceRebuild),
+            task.priority
+          );
         }
       }
     }
+    this.pumpTileLoadQueue();
 
     // Double-precision per-tile floating origin offset (eliminates Float32 quantization at 6,371,000m!)
     const originChanged =
@@ -2829,7 +3231,14 @@ varying vec3 vPuffLocalPos;`
 
   public dispose() {
     this.disposed = true;
+    this.unsubDemListener();
+    if (this.ownsDemManager) {
+      this.demManager.dispose();
+    }
     this.rebuildQueue.length = 0;
+    this.tileLoadQueue.length = 0;
+    this.queuedTileKeys.clear();
+    this.pendingKeys.clear();
     for (const slot of [...this.innerSlots, ...this.outerSlots]) {
       slot.mesh.geometry.dispose();
       slot.mesh.material.dispose();

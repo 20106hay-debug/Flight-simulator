@@ -64,12 +64,28 @@ export function wrapSlippyTileX(tileX: number, zoom: number): number {
 }
 
 export function getOpenMapTileUrl(
-  sourceId: 'arcgis_imagery' | 'osm_standard' | 'opentopomap' | 'carto_voyager' | 'procedural_terrain',
+  sourceId:
+    | 'arcgis_imagery'
+    | 'eox_s2'
+    | 'esri_street'
+    | 'esri_dark'
+    | 'osm_standard'
+    | 'opentopomap'
+    | 'carto_voyager'
+    | 'carto_dark'
+    | 'procedural_terrain',
   z: number,
   x: number,
   y: number
 ): string | null {
-  const maxZ = sourceId === 'opentopomap' ? 16 : 17;
+  const maxZ =
+    sourceId === 'opentopomap'
+      ? 16
+      : sourceId === 'eox_s2'
+      ? 14
+      : sourceId === 'esri_dark'
+      ? 16
+      : 17;
   const clampedZ = Math.max(0, Math.min(maxZ, Math.floor(z)));
   const n = Math.pow(2, clampedZ);
   const wx = wrapSlippyTileX(Math.floor(x), clampedZ);
@@ -77,12 +93,20 @@ export function getOpenMapTileUrl(
   switch (sourceId) {
     case 'arcgis_imagery':
       return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${clampedZ}/${cy}/${wx}`;
+    case 'eox_s2':
+      return `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/${clampedZ}/${cy}/${wx}.jpg`;
+    case 'esri_street':
+      return `https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${clampedZ}/${cy}/${wx}`;
+    case 'esri_dark':
+      return `https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${clampedZ}/${cy}/${wx}`;
     case 'osm_standard':
       return `https://tile.openstreetmap.org/${clampedZ}/${wx}/${cy}.png`;
     case 'opentopomap':
       return `https://tile.opentopomap.org/${clampedZ}/${wx}/${cy}.png`;
     case 'carto_voyager':
       return `https://basemaps.cartocdn.com/rastertiles/voyager/${clampedZ}/${wx}/${cy}.png`;
+    case 'carto_dark':
+      return `https://basemaps.cartocdn.com/rastertiles/dark_all/${clampedZ}/${wx}/${cy}.png`;
     case 'procedural_terrain':
       return null;
   }

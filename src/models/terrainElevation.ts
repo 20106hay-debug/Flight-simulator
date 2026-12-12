@@ -186,7 +186,12 @@ export function sampleRenderedTileSurface(
   lonDeg: number,
   zoom: number,
   segs: number,
-  airports: AirportInfo[]
+  airports: AirportInfo[],
+  customBiomeSampler?: (
+    latDeg: number,
+    lonDeg: number,
+    airports: AirportInfo[]
+  ) => { elev: number; landFactor: number }
 ): { elevationMeters: number; dhNorth: number; dhEast: number } {
   const { x, y } = latLonToTileXY(latDeg, lonDeg, zoom);
   const bounds = tileXYToBounds(zoom, x, y);
@@ -208,10 +213,15 @@ export function sampleRenderedTileSurface(
   const latN = bounds.north - (gy / segs) * latSpan;
   const latS = bounds.north - ((gy + 1) / segs) * latSpan;
 
-  const hNW = sampleProceduralTerrainElevation(latN, lon0, airports);
-  const hNE = sampleProceduralTerrainElevation(latN, lon1, airports);
-  const hSW = sampleProceduralTerrainElevation(latS, lon0, airports);
-  const hSE = sampleProceduralTerrainElevation(latS, lon1, airports);
+  const sampleElev = (la: number, lo: number) =>
+    customBiomeSampler
+      ? customBiomeSampler(la, lo, airports).elev
+      : sampleProceduralTerrainElevation(la, lo, airports);
+
+  const hNW = sampleElev(latN, lon0);
+  const hNE = sampleElev(latN, lon1);
+  const hSW = sampleElev(latS, lon0);
+  const hSE = sampleElev(latS, lon1);
 
   const cosLat = Math.max(0.2, Math.cos(latDeg * THREE.MathUtils.DEG2RAD));
   const cellWidthM = (lonSpan / segs) * 111320 * cosLat;

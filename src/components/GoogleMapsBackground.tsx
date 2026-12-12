@@ -109,8 +109,12 @@ const Map3DCameraFollower: React.FC<{
   const lastSyncedRef = useRef<Map3DCameraPose | null>(null);
 
   useEffect(() => {
-    if (!map3d) return;
-    map3d.mode = mapLayer === '3d_satellite' ? MapMode.SATELLITE : MapMode.HYBRID;
+    if (!map3d || !map3d.isConnected) return;
+    try {
+      map3d.mode = mapLayer === '3d_satellite' ? MapMode.SATELLITE : MapMode.HYBRID;
+    } catch {
+      // Ignore transient Map3DElement mode assignment errors during initialization/teardown
+    }
   }, [map3d, mapLayer]);
 
   useEffect(() => {
@@ -120,6 +124,7 @@ const Map3DCameraFollower: React.FC<{
     }
 
     const syncNow = () => {
+      if (!map3d.isConnected) return;
       const p = cameraPoseRef.current;
       if (
         !Number.isFinite(p.lat) ||
@@ -204,6 +209,7 @@ export const GoogleMapsBackground: React.FC<GoogleMapsBackgroundProps> = ({
   cameraSyncTickRef,
   onMap3DError,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const visual = computeGoogleMapsVisualStyle({
     timeOfDay,
     altitudeMeters,
@@ -213,6 +219,19 @@ export const GoogleMapsBackground: React.FC<GoogleMapsBackgroundProps> = ({
     weatherAtmosphere,
     terrainContext,
   });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || mapLayer === '2d_hybrid') return;
+    const handleContextLost = (ev: Event) => {
+      ev.preventDefault();
+      onMap3DError?.();
+    };
+    el.addEventListener('webglcontextlost', handleContextLost, true);
+    return () => {
+      el.removeEventListener('webglcontextlost', handleContextLost, true);
+    };
+  }, [mapLayer, onMap3DError]);
 
   const renderAtmosphereOverlays = () => (
     <>
@@ -319,7 +338,10 @@ export const GoogleMapsBackground: React.FC<GoogleMapsBackgroundProps> = ({
   }
 
   return (
-    <div className="absolute inset-0 z-0 w-full h-full pointer-events-none select-none overflow-hidden bg-slate-950">
+    <div
+      ref={containerRef}
+      className="absolute inset-0 z-0 w-full h-full pointer-events-none select-none overflow-hidden bg-slate-950"
+    >
       <div className="w-full h-full transition-all duration-500" style={{ filter: visual.filterCss }}>
         <Map3D
           id="flight-bg-map-3d"

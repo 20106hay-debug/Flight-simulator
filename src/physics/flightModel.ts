@@ -877,6 +877,9 @@ export class FlightPhysics {
   private customTerrainActive: boolean = false;
   private renderedTileSegs: number = 36;
   private externalSurfaceProvider: ExternalSurfaceProvider | null = null;
+  private terrainBiomeSampler:
+    | ((latDeg: number, lonDeg: number, airports: AirportInfo[]) => { elev: number; landFactor: number })
+    | null = null;
   private proceduralTerrainEnabled: boolean = true;
 
   // Smoothed actuator & turbine states (for realistic response & non-twitchy controls)
@@ -945,6 +948,14 @@ export class FlightPhysics {
     this.externalSurfaceProvider = provider;
   }
 
+  public setTerrainBiomeSampler(
+    sampler:
+      | ((latDeg: number, lonDeg: number, airports: AirportInfo[]) => { elev: number; landFactor: number })
+      | null
+  ) {
+    this.terrainBiomeSampler = sampler;
+  }
+
   public setProceduralTerrainEnabled(enabled: boolean) {
     this.proceduralTerrainEnabled = enabled;
   }
@@ -965,8 +976,14 @@ export class FlightPhysics {
       return this.externalSurfaceProvider?.(latDeg, lonDeg)?.elevationMeters ?? 0;
     }
     if (!this.customTerrainActive) {
-      return sampleRenderedTileSurface(latDeg, lonDeg, 13, this.renderedTileSegs, GLOBAL_AIRPORTS)
-        .elevationMeters;
+      return sampleRenderedTileSurface(
+        latDeg,
+        lonDeg,
+        13,
+        this.renderedTileSegs,
+        GLOBAL_AIRPORTS,
+        this.terrainBiomeSampler ?? undefined
+      ).elevationMeters;
     }
     return this.terrainHeightFn(latDeg, lonDeg);
   }
@@ -1015,7 +1032,14 @@ export class FlightPhysics {
 
     if (!this.customTerrainActive) {
       // Match the exact zoom-13 PlaneGeometry triangle plane rendered by GeoTerrainSystem
-      const tri = sampleRenderedTileSurface(latDeg, lonDeg, 13, this.renderedTileSegs, GLOBAL_AIRPORTS);
+      const tri = sampleRenderedTileSurface(
+        latDeg,
+        lonDeg,
+        13,
+        this.renderedTileSegs,
+        GLOBAL_AIRPORTS,
+        this.terrainBiomeSampler ?? undefined
+      );
       elev = tri.elevationMeters;
       dhNorth = tri.dhNorth;
       dhEast = tri.dhEast;

@@ -2,9 +2,13 @@ import { wrapSlippyTileX } from '../utils/satelliteProjection.ts';
 
 export type OpenMapSourceId =
   | 'arcgis_imagery'
+  | 'eox_s2'
+  | 'esri_street'
+  | 'esri_dark'
   | 'osm_standard'
   | 'opentopomap'
   | 'carto_voyager'
+  | 'carto_dark'
   | 'procedural_terrain';
 
 export type OpenBuildingSourceId =
@@ -90,7 +94,7 @@ export const OPEN_MAP_SOURCES: Record<OpenMapSourceId, OpenMapSourceMeta> = {
     attribution: 'Esri / Maxar / Earthstar Geographics',
     maxZoom: 17,
     isOfflineProcedural: false,
-    fallbackOrder: ['osm_standard', 'carto_voyager', 'procedural_terrain'],
+    fallbackOrder: ['eox_s2', 'opentopomap', 'esri_street', 'procedural_terrain'],
     buildTileUrl: (z, x, y) => {
       const clampedZ = Math.max(0, Math.min(17, Math.floor(z)));
       const n = Math.pow(2, clampedZ);
@@ -99,15 +103,66 @@ export const OPEN_MAP_SOURCES: Record<OpenMapSourceId, OpenMapSourceMeta> = {
       return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${clampedZ}/${cy}/${wx}`;
     },
   },
+  eox_s2: {
+    id: 'eox_s2',
+    label: 'Sentinel-2 Cloudless（全球無雲衛星）',
+    shortLabel: 'S2 無雲衛星',
+    description: 'EOX 維護的免費開源全球 Sentinel-2 無雲衛星影像底圖（CORS 友善）。',
+    attribution: 'Sentinel-2 cloudless by EOX IT Services GmbH',
+    maxZoom: 14,
+    isOfflineProcedural: false,
+    fallbackOrder: ['arcgis_imagery', 'opentopomap', 'esri_street', 'procedural_terrain'],
+    buildTileUrl: (z, x, y) => {
+      const clampedZ = Math.max(0, Math.min(14, Math.floor(z)));
+      const n = Math.pow(2, clampedZ);
+      const wx = wrapSlippyTileX(Math.floor(x), clampedZ);
+      const cy = Math.max(0, Math.min(n - 1, Math.floor(y)));
+      return `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/${clampedZ}/${cy}/${wx}.jpg`;
+    },
+  },
+  esri_street: {
+    id: 'esri_street',
+    label: 'Esri World Street（全球免金鑰街道航圖）',
+    shortLabel: 'Esri 街道',
+    description: '涵蓋全球道路、海岸線、機場與都市紋理的免金鑰航圖底圖。',
+    attribution: 'Esri / OpenStreetMap / GIS User Community',
+    maxZoom: 17,
+    isOfflineProcedural: false,
+    fallbackOrder: ['opentopomap', 'arcgis_imagery', 'procedural_terrain'],
+    buildTileUrl: (z, x, y) => {
+      const clampedZ = Math.max(0, Math.min(17, Math.floor(z)));
+      const n = Math.pow(2, clampedZ);
+      const wx = wrapSlippyTileX(Math.floor(x), clampedZ);
+      const cy = Math.max(0, Math.min(n - 1, Math.floor(y)));
+      return `https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${clampedZ}/${cy}/${wx}`;
+    },
+  },
+  esri_dark: {
+    id: 'esri_dark',
+    label: 'Esri Dark Gray（免金鑰深色夜間航圖）',
+    shortLabel: 'Esri 暗色',
+    description: '低反光深灰夜航圖層，凸顯跑道燈光、地形輪廓與都會夜燈。',
+    attribution: 'Esri / HERE / Garmin / OpenStreetMap',
+    maxZoom: 16,
+    isOfflineProcedural: false,
+    fallbackOrder: ['esri_street', 'opentopomap', 'procedural_terrain'],
+    buildTileUrl: (z, x, y) => {
+      const clampedZ = Math.max(0, Math.min(16, Math.floor(z)));
+      const n = Math.pow(2, clampedZ);
+      const wx = wrapSlippyTileX(Math.floor(x), clampedZ);
+      const cy = Math.max(0, Math.min(n - 1, Math.floor(y)));
+      return `https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${clampedZ}/${cy}/${wx}`;
+    },
+  },
   osm_standard: {
     id: 'osm_standard',
     label: 'OpenStreetMap Standard（OSM 開源地圖）',
     shortLabel: 'OSM 街道圖',
-    description: '全球社群維護的開源道路、海岸線、跑道與城區圖磚。',
+    description: '全球社群維護的開源道路、海岸線、跑道與城區圖磚（限流時自動切至 Esri 街道）。',
     attribution: 'OpenStreetMap contributors',
     maxZoom: 17,
     isOfflineProcedural: false,
-    fallbackOrder: ['carto_voyager', 'arcgis_imagery', 'procedural_terrain'],
+    fallbackOrder: ['esri_street', 'opentopomap', 'arcgis_imagery', 'procedural_terrain'],
     buildTileUrl: (z, x, y) => {
       const clampedZ = Math.max(0, Math.min(17, Math.floor(z)));
       const n = Math.pow(2, clampedZ);
@@ -124,7 +179,7 @@ export const OPEN_MAP_SOURCES: Record<OpenMapSourceId, OpenMapSourceMeta> = {
     attribution: 'OpenTopoMap (CC-BY-SA)',
     maxZoom: 16,
     isOfflineProcedural: false,
-    fallbackOrder: ['osm_standard', 'arcgis_imagery', 'procedural_terrain'],
+    fallbackOrder: ['esri_street', 'arcgis_imagery', 'procedural_terrain'],
     buildTileUrl: (z, x, y) => {
       const clampedZ = Math.max(0, Math.min(16, Math.floor(z)));
       const n = Math.pow(2, clampedZ);
@@ -137,17 +192,34 @@ export const OPEN_MAP_SOURCES: Record<OpenMapSourceId, OpenMapSourceMeta> = {
     id: 'carto_voyager',
     label: 'CARTO Voyager（開源清晰導航）',
     shortLabel: 'CARTO 導航',
-    description: '高對比水陸邊界與道路網格，夜間與儀表飛行極易辨識。',
+    description: '高對比水陸邊界與道路網格，夜間與儀表飛行極易辨識（限流時自動備援 Esri 街道）。',
     attribution: 'CARTO / OpenStreetMap',
     maxZoom: 17,
     isOfflineProcedural: false,
-    fallbackOrder: ['osm_standard', 'arcgis_imagery', 'procedural_terrain'],
+    fallbackOrder: ['esri_street', 'opentopomap', 'arcgis_imagery', 'procedural_terrain'],
     buildTileUrl: (z, x, y) => {
       const clampedZ = Math.max(0, Math.min(17, Math.floor(z)));
       const n = Math.pow(2, clampedZ);
       const wx = wrapSlippyTileX(Math.floor(x), clampedZ);
       const cy = Math.max(0, Math.min(n - 1, Math.floor(y)));
       return `https://basemaps.cartocdn.com/rastertiles/voyager/${clampedZ}/${wx}/${cy}.png`;
+    },
+  },
+  carto_dark: {
+    id: 'carto_dark',
+    label: 'CARTO Dark（深色夜間航圖）',
+    shortLabel: 'CARTO 暗色',
+    description: '高反差深色航圖底圖，凸顯都會燈火與夜間 IFR 航路（限流時自動備援 Esri 暗色）。',
+    attribution: 'CARTO Dark Matter / OpenStreetMap',
+    maxZoom: 17,
+    isOfflineProcedural: false,
+    fallbackOrder: ['esri_dark', 'esri_street', 'opentopomap', 'procedural_terrain'],
+    buildTileUrl: (z, x, y) => {
+      const clampedZ = Math.max(0, Math.min(17, Math.floor(z)));
+      const n = Math.pow(2, clampedZ);
+      const wx = wrapSlippyTileX(Math.floor(x), clampedZ);
+      const cy = Math.max(0, Math.min(n - 1, Math.floor(y)));
+      return `https://basemaps.cartocdn.com/rastertiles/dark_all/${clampedZ}/${wx}/${cy}.png`;
     },
   },
   procedural_terrain: {
@@ -230,7 +302,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 114.52,
     priority: 100,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['osm_standard', 'carto_voyager', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2', 'esri_street', 'opentopomap', 'procedural_terrain'],
     primaryBuildingSource: 'open3dhk_osm',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -246,7 +318,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 122.1,
     priority: 90,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['osm_standard', 'opentopomap', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2', 'opentopomap', 'esri_street', 'procedural_terrain'],
     primaryBuildingSource: 'auto_priority',
     fallbackBuildingSource: 'procedural_3d',
     hasLive3dPriority: true,
@@ -262,7 +334,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 146.0,
     priority: 80,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['osm_standard', 'carto_voyager', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2', 'esri_street', 'opentopomap', 'procedural_terrain'],
     primaryBuildingSource: 'osm_overpass_3d',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -278,7 +350,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 128.0,
     priority: 70,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['osm_standard', 'carto_voyager', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2', 'esri_street', 'opentopomap', 'procedural_terrain'],
     primaryBuildingSource: 'auto_priority',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -294,7 +366,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 40.0,
     priority: 75,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['osm_standard', 'opentopomap', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2', 'opentopomap', 'esri_street', 'procedural_terrain'],
     primaryBuildingSource: 'osm_overpass_3d',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -310,7 +382,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: -52.0,
     priority: 75,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['osm_standard', 'opentopomap', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2', 'opentopomap', 'esri_street', 'procedural_terrain'],
     primaryBuildingSource: 'osm_overpass_3d',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -326,7 +398,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 62.0,
     priority: 65,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['carto_voyager', 'osm_standard', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2', 'esri_street', 'opentopomap', 'procedural_terrain'],
     primaryBuildingSource: 'auto_priority',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -342,7 +414,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 180.0,
     priority: 65,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['osm_standard', 'opentopomap', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2', 'opentopomap', 'esri_street', 'procedural_terrain'],
     primaryBuildingSource: 'auto_priority',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -358,7 +430,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 180,
     priority: 0,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['osm_standard', 'carto_voyager', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2', 'esri_street', 'opentopomap', 'procedural_terrain'],
     primaryBuildingSource: 'auto_priority',
     fallbackBuildingSource: 'procedural_3d',
     hasLive3dPriority: true,

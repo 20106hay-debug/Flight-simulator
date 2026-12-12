@@ -103,6 +103,7 @@ import {
   GoogleMapBgLayer,
   Map3DCameraPose,
 } from './components/GoogleMapsBackground';
+import { MapErrorBoundary } from './components/MapErrorBoundary';
 import { GoogleElevationTerrainTracker } from './utils/googleElevationTerrain';
 import {
   AiFlightPlan,
@@ -119,6 +120,11 @@ import {
 } from './physics/aiAutopilot';
 import { getCuratedOpen3dHkBuildings, isNearHongKongRegion } from './data/open3dHkBuildings';
 import { buildGlobalAirportCityBuildings } from './data/globalCityBuildings';
+import { GlobalTerrariumDemManager } from './utils/terrariumDemProvider';
+import {
+  OpenOsmBuildingsClient,
+  isStaticOnlyHostingEnv,
+} from './utils/openOsmBuildingsClient';
 import {
   DEFAULT_MAP_SOURCE_PREFS,
   EffectiveMapSourceConfig,
@@ -299,12 +305,14 @@ export default function App() {
   const lastResolvedRegionIdRef = useRef<string>(effectiveMapConfig.region.id);
   const [mapFallbackNotice, setMapFallbackNotice] = useState<string | null>(null);
   const openBuildingsFetchInFlightRef = useRef<boolean>(false);
+  const osmBuildingsClientRef = useRef<OpenOsmBuildingsClient>(new OpenOsmBuildingsClient());
 
   const [timeOfDay, setTimeOfDay] = useState<'noon' | 'sunset' | 'night'>('noon');
   const [isMuted, setIsMuted] = useState(false);
-  const [bgMode, setBgMode] = useState<'google_maps' | 'globe_3d'>(() =>
-    GOOGLE_MAPS_API_KEY ? 'google_maps' : 'globe_3d'
-  );
+  const [bgMode, setBgMode] = useState<'google_maps' | 'globe_3d'>(() => {
+    if (!GOOGLE_MAPS_API_KEY) return 'globe_3d';
+    return loadMapSourcePreferences().mode === 'manual' ? 'globe_3d' : 'google_maps';
+  });
   const [mapLayer, setMapLayer] = useState<GoogleMapBgLayer>('3d_satellite');
   const [cameraMode, setCameraMode] = useState<CameraViewMode>('chase');
   const [weaponMode, setWeaponMode] = useState<WeaponMode>('aim9');
@@ -610,38 +618,22 @@ export default function App() {
     async (lat: number, lon: number) => {
       if (open3dHkFetchingRef.current) return;
       open3dHkFetchingRef.current = true;
-      const applyCuratedFallback = () => {
+      try {
+        const res = await osmBuildingsClientRef.current.fetchOpen3dHkBuildings(
+          lat,
+          lon,
+          GLOBAL_AIRPORTS
+        );
+        if (res.buildings.length > 0) {
+          mergeDynamicBuildings(res.buildings);
+          open3dHkLoadedRef.current = true;
+          setOpen3dHkStatus(res.label);
+        }
+      } catch {
         const curated = getCuratedOpen3dHkBuildings();
         mergeDynamicBuildings(curated);
         open3dHkLoadedRef.current = true;
         setOpen3dHkStatus(`Open3DHK 精調 (${curated.length}棟)`);
-      };
-      try {
-        const res = await fetch(
-          `/api/open3dhk/buildings?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}`
-        );
-        const contentType = res.headers.get('content-type') || '';
-        if (!res.ok || !contentType.includes('application/json')) {
-          applyCuratedFallback();
-          return;
-        }
-        const data = (await res.json()) as {
-          source?: string;
-          buildings?: DynamicBuildingSpec[];
-        };
-        if (Array.isArray(data.buildings) && data.buildings.length > 0) {
-          mergeDynamicBuildings(data.buildings);
-          open3dHkLoadedRef.current = true;
-          setOpen3dHkStatus(
-            data.source === 'open3dhk_live_and_curated'
-              ? `Open3DHK 即時 (${data.buildings.length}棟)`
-              : `Open3DHK 精調 (${data.buildings.length}棟)`
-          );
-        } else {
-          applyCuratedFallback();
-        }
-      } catch {
-        applyCuratedFallback();
       } finally {
         open3dHkFetchingRef.current = false;
       }
@@ -662,19 +654,12 @@ export default function App() {
       }
       openBuildingsFetchInFlightRef.current = true;
       try {
-        const res = await fetch(
-          `/api/open-buildings?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&source=${encodeURIComponent(
-            buildingSource
-          )}`
+        const data = await osmBuildingsClientRef.current.fetchSectorBuildings(
+          lat,
+          lon,
+          buildingSource,
+          GLOBAL_AIRPORTS
         );
-        const contentType = res.headers.get('content-type') || '';
-        if (!res.ok || !contentType.includes('application/json')) return;
-        const data = (await res.json()) as {
-          ok?: boolean;
-          source?: string;
-          fallbackUsed?: boolean;
-          buildings?: DynamicBuildingSpec[];
-        };
         if (Array.isArray(data.buildings) && data.buildings.length > 0) {
           sceneryStreamerRef.current.replaceSectorWithLiveBuildings(
             sectorKey,
@@ -832,9 +817,22 @@ export default function App() {
 
   useEffect(() => {
     const handleQuota = () => setQuotaExceeded(true);
+    const handleExternalMapScriptError = () => {
+      setBgMode((prev) => {
+        if (prev === 'google_maps') {
+          showHudNotice('⚠️ Google 3D 地圖發生瀏覽器相容性錯誤，已自動切換為高解析 3D 衛星地球圖層', 'amber', 4200);
+          return 'globe_3d';
+        }
+        return prev;
+      });
+    };
     window.addEventListener('gmp-quota-exceeded', handleQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
-  }, []);
+    window.addEventListener('external-map-script-error', handleExternalMapScriptError);
+    return () => {
+      window.removeEventListener('gmp-quota-exceeded', handleQuota);
+      window.removeEventListener('external-map-script-error', handleExternalMapScriptError);
+    };
+  }, [showHudNotice]);
 
   const switchAircraftInScene = useCallback((jetId: string, paintIdx: number) => {
     if (!sceneRef.current || !physicsRef.current) return;
@@ -1100,12 +1098,14 @@ export default function App() {
     earthMesh.frustumCulled = false;
     scene.add(earthMesh);
 
-    // 1b. GeoTerrainSystem: Slippy Map Tiles (ArcGIS Satellite + Offline Fallback), Multi-LOD & InstancedMesh City Scenery
+    // 1b. GeoTerrainSystem + Keyless Global Terrarium DEM: Slippy Map Tiles, Real Elevation & InstancedMesh City Scenery
+    const demManager = new GlobalTerrariumDemManager();
     const geoTerrain = new GeoTerrainSystem(
       GLOBAL_AIRPORTS,
       renderer.capabilities.getMaxAnisotropy(),
       isSoftwareGl,
-      { cloudsTexture, cloudDetailTexture }
+      { cloudsTexture, cloudDetailTexture },
+      demManager
     );
     geoTerrainRef.current = geoTerrain;
     const initCfg = resolveEffectiveMapConfig(25.08, 121.23, mapSourcePrefsRef.current);
@@ -1174,6 +1174,9 @@ export default function App() {
     );
     elevTrackerRef.current = elevTracker;
     physics.setRenderedTileSegs(isSoftwareGl ? 24 : 48);
+    physics.setTerrainBiomeSampler((lat, lon, airports) =>
+      demManager.sampleBiomeAt(lat, lon, airports)
+    );
     physics.setExternalSurfaceProvider((lat, lon) => elevTracker.sampleAt(lat, lon));
     physicsRef.current = physics;
 
@@ -3504,6 +3507,7 @@ export default function App() {
       domEl.removeEventListener('touchend', onTouchEnd);
       geoTerrainRef.current = null;
       geoTerrain.dispose();
+      demManager.dispose();
       cloudLayer.dispose();
       volumetricClouds360.dispose();
       cloudsTexture.dispose();
@@ -3832,38 +3836,40 @@ export default function App() {
         const apEnv = getAutopilotEnvelope(currentAircraftId);
         const cruiseSpd = apEnv.vCruiseTasKnots;
         let data: AiFlightPlan | null = null;
-        try {
-          const ctrl = new AbortController();
-          const timer = window.setTimeout(() => ctrl.abort(), 6500);
+        if (!isStaticOnlyHostingEnv()) {
           try {
-            const res = await fetch('/api/ai/flight-plan', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              signal: ctrl.signal,
-              body: JSON.stringify({
-                originQuery: params.originQuery,
-                originCoords: {
-                  lat: flightState.latitude,
-                  lon: flightState.longitude,
-                  altitudeMeters: flightState.altitudeMeters,
-                },
-                destQuery: params.destQuery,
-                aircraftId: currentAircraftId,
-                aircraftName: curJet?.name || 'F-16C',
-                aircraftCategory: apEnv.category,
-                maxCruiseAltMeters: apEnv.cruiseAltMeters,
-                cruiseSpeedKnots: cruiseSpd,
-              }),
-            });
-            const contentType = res.headers.get('content-type') || '';
-            if (res.ok && contentType.includes('application/json')) {
-              data = (await res.json()) as AiFlightPlan;
+            const ctrl = new AbortController();
+            const timer = window.setTimeout(() => ctrl.abort(), 6500);
+            try {
+              const res = await fetch('/api/ai/flight-plan', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: ctrl.signal,
+                body: JSON.stringify({
+                  originQuery: params.originQuery,
+                  originCoords: {
+                    lat: flightState.latitude,
+                    lon: flightState.longitude,
+                    altitudeMeters: flightState.altitudeMeters,
+                  },
+                  destQuery: params.destQuery,
+                  aircraftId: currentAircraftId,
+                  aircraftName: curJet?.name || 'F-16C',
+                  aircraftCategory: apEnv.category,
+                  maxCruiseAltMeters: apEnv.cruiseAltMeters,
+                  cruiseSpeedKnots: cruiseSpd,
+                }),
+              });
+              const contentType = res.headers.get('content-type') || '';
+              if (res.ok && contentType.includes('application/json')) {
+                data = (await res.json()) as AiFlightPlan;
+              }
+            } finally {
+              window.clearTimeout(timer);
             }
-          } finally {
-            window.clearTimeout(timer);
+          } catch {
+            // Static GitHub Pages or offline mode: seamless local great-circle route fallback
           }
-        } catch {
-          // Static GitHub Pages or offline mode: seamless local great-circle route fallback
         }
 
         if (!data) {
@@ -4042,22 +4048,24 @@ export default function App() {
       setAiError(null);
       try {
         let data: AiMapOptimization | null = null;
-        try {
-          const res = await fetch('/api/ai/map-enhance', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              lat: flightState.latitude,
-              lon: flightState.longitude,
-              themePrompt,
-            }),
-          });
-          const contentType = res.headers.get('content-type') || '';
-          if (res.ok && contentType.includes('application/json')) {
-            data = (await res.json()) as AiMapOptimization;
+        if (!isStaticOnlyHostingEnv()) {
+          try {
+            const res = await fetch('/api/ai/map-enhance', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                lat: flightState.latitude,
+                lon: flightState.longitude,
+                themePrompt,
+              }),
+            });
+            const contentType = res.headers.get('content-type') || '';
+            if (res.ok && contentType.includes('application/json')) {
+              data = (await res.json()) as AiMapOptimization;
+            }
+          } catch {
+            // Static GitHub Pages or offline mode: local scenery optimizer fallback
           }
-        } catch {
-          // Static GitHub Pages or offline mode: local scenery optimizer fallback
         }
 
         if (!data) {
@@ -4287,7 +4295,12 @@ export default function App() {
   const handleCycleBackground = useCallback(() => {
     if (!hasActiveMaps) {
       setBgMode('globe_3d');
-      showHudNotice('🛰️ 全球 ArcGIS 真實衛星 3D 地形圖層啟用中（免金鑰高解析）', 'sky', 2600);
+      const activeMeta = effectiveMapConfigRef.current.activeMapMeta;
+      showHudNotice(
+        `🛰️ 全球開源衛星＋真實高程 3D 地形啟用中：${activeMeta.shortLabel}（免金鑰）`,
+        'sky',
+        2600
+      );
       return;
     }
     if (bgMode === 'google_maps') {
@@ -4397,26 +4410,33 @@ export default function App() {
             }
           : undefined;
         return (
-          <GoogleMapsBackground
-            latitude={flightState.latitude}
-            longitude={flightState.longitude}
-            altitudeMeters={flightState.altitudeMeters}
-            headingDeg={flightState.headingDeg}
-            pitchDeg={flightState.pitchDeg}
-            rollDeg={flightState.rollDeg}
-            speedMs={flightState.speedKmh / 3.6}
-            mapLayer={mapLayer}
-            timeOfDay={timeOfDay}
-            weatherAtmosphere={{
-              ...bgWx,
-              wetness: bgWx.wetness,
-              hazeColorHex: bgAtmo.hazeColorHex,
+          <MapErrorBoundary
+            onError={() => {
+              setBgMode('globe_3d');
+              showHudNotice('⚠️ 衛星背景切換至 3D 地球圖層', 'amber', 3200);
             }}
-            terrainContext={terrainContext}
-            cameraPoseRef={map3dPoseRef}
-            cameraSyncTickRef={map3dSyncTickRef}
-            onMap3DError={handleMap3DError}
-          />
+          >
+            <GoogleMapsBackground
+              latitude={flightState.latitude}
+              longitude={flightState.longitude}
+              altitudeMeters={flightState.altitudeMeters}
+              headingDeg={flightState.headingDeg}
+              pitchDeg={flightState.pitchDeg}
+              rollDeg={flightState.rollDeg}
+              speedMs={flightState.speedKmh / 3.6}
+              mapLayer={mapLayer}
+              timeOfDay={timeOfDay}
+              weatherAtmosphere={{
+                ...bgWx,
+                wetness: bgWx.wetness,
+                hazeColorHex: bgAtmo.hazeColorHex,
+              }}
+              terrainContext={terrainContext}
+              cameraPoseRef={map3dPoseRef}
+              cameraSyncTickRef={map3dSyncTickRef}
+              onMap3DError={handleMap3DError}
+            />
+          </MapErrorBoundary>
         );
       })()}
 
@@ -4848,6 +4868,9 @@ export default function App() {
       libraries={['maps3d', 'marker', 'elevation']}
       language="zh-TW"
       region="TW"
+      onError={() => {
+        setBgMode('globe_3d');
+      }}
     >
       {appTree}
     </APIProvider>

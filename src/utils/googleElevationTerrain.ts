@@ -298,13 +298,18 @@ export class GoogleElevationTerrainTracker {
       svc.getElevationForLocations(
         { locations: [{ lat: airport.lat, lng: airport.lon }] },
         (results, status) => {
-          this.pendingAirportIcaos.delete(airport.icao);
-          if (status === 'OVER_QUERY_LIMIT' || status === 'REQUEST_DENIED') {
+          try {
+            this.pendingAirportIcaos.delete(airport.icao);
+            if (status === 'OVER_QUERY_LIMIT' || status === 'REQUEST_DENIED') {
+              this.disabledDueToError = true;
+              return;
+            }
+            if (status === 'OK' && results && results.length > 0 && Number.isFinite(results[0].elevation)) {
+              this.airportGroundCache.set(airport.icao, results[0].elevation);
+            }
+          } catch {
+            this.pendingAirportIcaos.delete(airport.icao);
             this.disabledDueToError = true;
-            return;
-          }
-          if (status === 'OK' && results && results.length > 0 && Number.isFinite(results[0].elevation)) {
-            this.airportGroundCache.set(airport.icao, results[0].elevation);
           }
         }
       );
@@ -384,53 +389,58 @@ export class GoogleElevationTerrainTracker {
 
     try {
       svc.getElevationForLocations({ locations }, (results, status) => {
-        this.inFlight = false;
-        if (status === 'OVER_QUERY_LIMIT' || status === 'REQUEST_DENIED') {
+        try {
+          if (status === 'OVER_QUERY_LIMIT' || status === 'REQUEST_DENIED') {
+            this.disabledDueToError = true;
+            return;
+          }
+          if (status !== 'OK' || !results || results.length < 5) return;
+
+          const hC = results[0].elevation;
+          const hN = results[1].elevation;
+          const hS = results[2].elevation;
+          const hE = results[3].elevation;
+          const hW = results[4].elevation;
+          if (
+            !Number.isFinite(hC) ||
+            !Number.isFinite(hN) ||
+            !Number.isFinite(hS) ||
+            !Number.isFinite(hE) ||
+            !Number.isFinite(hW)
+          ) {
+            return;
+          }
+
+          const dhNorth = (hN - hS) / (2 * stepMeters);
+          const dhEast = (hE - hW) / (2 * stepMeters);
+          const slopeCos = Math.max(0.25, Math.min(1, 1 / Math.sqrt(1 + dhNorth * dhNorth + dhEast * dhEast)));
+          const elevationBand = classifyElevationZone(hC, slopeCos);
+
+          const nextPatch: ElevationSamplePatch = {
+            cacheKey,
+            centerLat: target.lat,
+            centerLon: target.lon,
+            stepDegLat: dLat,
+            stepDegLon: dLon,
+            stepMeters,
+            hCenter: hC,
+            hNorth: hN,
+            hSouth: hS,
+            hEast: hE,
+            hWest: hW,
+            dhNorth,
+            dhEast,
+            slopeCos,
+            elevationBand,
+            timestamp: nowMs(),
+          };
+          this.patch = nextPatch;
+          this.putCachedPatch(nextPatch);
+        } catch {
           this.disabledDueToError = true;
-          return;
+        } finally {
+          this.inFlight = false;
         }
-        if (status !== 'OK' || !results || results.length < 5) return;
-
-        const hC = results[0].elevation;
-        const hN = results[1].elevation;
-        const hS = results[2].elevation;
-        const hE = results[3].elevation;
-        const hW = results[4].elevation;
-        if (
-          !Number.isFinite(hC) ||
-          !Number.isFinite(hN) ||
-          !Number.isFinite(hS) ||
-          !Number.isFinite(hE) ||
-          !Number.isFinite(hW)
-        ) {
-          return;
-        }
-
-        const dhNorth = (hN - hS) / (2 * stepMeters);
-        const dhEast = (hE - hW) / (2 * stepMeters);
-        const slopeCos = Math.max(0.25, Math.min(1, 1 / Math.sqrt(1 + dhNorth * dhNorth + dhEast * dhEast)));
-        const elevationBand = classifyElevationZone(hC, slopeCos);
-
-        const nextPatch: ElevationSamplePatch = {
-          cacheKey,
-          centerLat: target.lat,
-          centerLon: target.lon,
-          stepDegLat: dLat,
-          stepDegLon: dLon,
-          stepMeters,
-          hCenter: hC,
-          hNorth: hN,
-          hSouth: hS,
-          hEast: hE,
-          hWest: hW,
-          dhNorth,
-          dhEast,
-          slopeCos,
-          elevationBand,
-          timestamp: nowMs(),
-        };
-        this.patch = nextPatch;
-        this.putCachedPatch(nextPatch);
       });
     } catch {
       this.inFlight = false;

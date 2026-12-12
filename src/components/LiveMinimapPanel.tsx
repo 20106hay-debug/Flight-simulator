@@ -188,6 +188,13 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
   const activePrefs = mapPrefs ?? localPrefs;
   const activeConfig =
     effectiveMapConfig ?? resolveEffectiveMapConfig(flight.latitude, flight.longitude, activePrefs);
+
+  useEffect(() => {
+    if (activePrefs.mode === 'manual') {
+      setBaseStyle(activePrefs.manualMapSource === 'procedural_terrain' ? 'terrain' : 'satellite');
+    }
+  }, [activePrefs.mode, activePrefs.manualMapSource]);
+
   const handlePrefsChange = (next: MapSourcePreferences) => {
     if (onChangeMapPrefs) onChangeMapPrefs(next);
     else setLocalPrefs(next);
@@ -482,7 +489,11 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
           }
         }
       }
-      ctx.fillStyle = 'rgba(2, 10, 18, 0.20)';
+      ctx.fillStyle =
+        activeConfig.activeMapSource === 'carto_dark' ||
+        activeConfig.activeMapSource === 'esri_dark'
+          ? 'rgba(2, 10, 18, 0.04)'
+          : 'rgba(2, 10, 18, 0.20)';
       ctx.fillRect(-cssW, -cssH, cssW * 2, cssH * 2);
     }
     ctx.restore();

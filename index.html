@@ -61,6 +61,22 @@
           function (event) {
             var msg = event && (event.message || (event.error && event.error.message) || '');
             var src = event && event.filename ? event.filename : '';
+            var isOpaqueCrossOriginScriptError =
+              (msg === 'Script error.' || msg === 'Script error') &&
+              !src &&
+              !event.lineno &&
+              !event.colno &&
+              !event.error;
+            if (isOpaqueCrossOriginScriptError) {
+              try {
+                window.dispatchEvent(new CustomEvent('external-map-script-error'));
+              } catch {}
+              event.preventDefault();
+              if (typeof event.stopImmediatePropagation === 'function') {
+                event.stopImmediatePropagation();
+              }
+              return;
+            }
             if (isViteHmrNoise(msg) || (src.indexOf('@vite/client') !== -1 && String(msg).toLowerCase().indexOf('websocket') !== -1)) {
               event.preventDefault();
               if (typeof event.stopImmediatePropagation === 'function') {

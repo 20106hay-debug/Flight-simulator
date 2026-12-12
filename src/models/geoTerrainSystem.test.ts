@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 import {
   GeoTerrainSystem,
   computeBuildingLodTier,
@@ -175,7 +176,136 @@ test('GeoTerrainSystem supports dynamic open-source map switching, 3D building o
   terrain.updateLodVisibility(latLonToVector3(25.033, 121.565, 500), true);
   assert.ok(terrain.getLodVisibleCounts().dynamicBuildings > 0);
 
+  // Switch to carto_dark cartographic dark layer cleanly
+  terrain.setMapSourceConfig('carto_dark', ['carto_voyager', 'osm_standard'], 'auto_priority');
+  assert.equal(terrain.getMapTileStatus().activeMapSource, 'carto_dark');
+
   terrain.dispose();
 });
+
+import { GlobalTerrariumDemManager } from '../utils/terrariumDemProvider';
+import { latLonToSlippyFloat } from '../utils/satelliteProjection';
+
+test('GeoTerrainSystem uses shared GlobalTerrariumDemManager relief while keeping airports flat and re-grounding buildings', () => {
+  const demManager = new GlobalTerrariumDemManager();
+  const terrain = new GeoTerrainSystem(GLOBAL_AIRPORTS, 4, false, undefined, demManager);
+
+  const rctp = GLOBAL_AIRPORTS.find((a) => a.icao === 'RCTP')!;
+  const inlandLat = 24.45;
+  const inlandLon = 121.35;
+  const demTile = latLonToSlippyFloat(inlandLat, inlandLon, 11);
+  const tx = Math.floor(demTile.x);
+  const ty = Math.floor(demTile.y);
+  const grid = new Float32Array(256 * 256);
+  grid.fill(2450);
+  demManager.seedTile(11, tx, ty, grid);
+
+  // Seed DEM tile covering RCTP as well to ensure runway stays strictly 0m
+  const rctpDem = latLonToSlippyFloat(rctp.lat, rctp.lon, 11);
+  const rctpGrid = new Float32Array(256 * 256);
+  rctpGrid.fill(180);
+  demManager.seedTile(11, Math.floor(rctpDem.x), Math.floor(rctpDem.y), rctpGrid);
+
+  const onRunway = demManager.sampleBiomeAt(rctp.lat, rctp.lon, GLOBAL_AIRPORTS);
+  assert.equal(onRunway.elev, 0, 'RCTP runway plateau must remain at 0m even with active DEM');
+
+  const inland = demManager.sampleBiomeAt(inlandLat, inlandLon, GLOBAL_AIRPORTS);
+  assert.ok(inland.elev > 2200, `Expected inland DEM elevation near 2450m, got ${inland.elev}`);
+
+  // Upsert a dynamic building in the inland DEM sector and verify terrain accepts it without error
+  terrain.upsertDynamicBuildingSector('978:4854', [
+    {
+      id: 'dem-ridge-tower',
+      name: 'Ridge Beacon',
+      lat: inlandLat,
+      lon: inlandLon,
+      widthM: 28,
+      depthM: 28,
+      heightM: 80,
+      source: 'osm_3d',
+    },
+  ]);
+  terrain.updateLodVisibility(latLonToVector3(inlandLat, inlandLon, 2900), true);
+  assert.ok(terrain.getLodVisibleCounts().dynamicBuildings >= 1);
+  assert.equal(terrain.getDemStats().cachedTiles, 2);
+
+  terrain.dispose();
+  demManager.dispose();
+});
+
+test('GeoTerrainSystem queues all 50 terrain tile slots center-outward without dropping and drains on load/fallback', () => {
+  const terrain = new GeoTerrainSystem(GLOBAL_AIRPORTS, 4, false);
+  const rctp = GLOBAL_AIRPORTS.find((a) => a.icao === 'RCTP')!;
+  const origin = latLonToVector3(rctp.lat, rctp.lon, 50);
+
+  interface PendingReq {
+    url: string;
+    onLoad?: (tex: THREE.Texture) => void;
+    onError?: (err: unknown) => void;
+  }
+  const inFlight: PendingReq[] = [];
+
+  // Stub TextureLoader.load for deterministic Node testing without DOM Image
+  (terrain as unknown as {
+    textureLoader: {
+      load: (
+        url: string,
+        onLoad?: (tex: THREE.Texture) => void,
+        _onProgress?: unknown,
+        onError?: (err: unknown) => void
+      ) => void;
+    };
+  }).textureLoader.load = (url, onLoad, _onProgress, onError) => {
+    inFlight.push({ url, onLoad, onError });
+  };
+
+  // First visibility populates 25 inner (z13) + 25 outer (z11) = 50 tile slots
+  terrain.update(rctp.lat, rctp.lon, origin, true);
+  const initStatus = terrain.getMapTileStatus();
+  assert.equal(initStatus.pendingTileLoads, 16, 'Desktop concurrency cap should start 16 pending loads');
+  assert.equal(initStatus.queuedTileLoads, 34, 'Remaining 34 tiles must stay queued rather than being dropped');
+  assert.equal(inFlight.length, 16);
+
+  // Switch to carto_dark: stale requests must clear and all 50 tiles re-queue center-outward (z13 before z11)
+  inFlight.length = 0;
+  terrain.setMapSourceConfig('carto_dark', ['carto_voyager', 'osm_standard'], 'auto_priority');
+  const switchStatus = terrain.getMapTileStatus();
+  assert.equal(switchStatus.activeMapSource, 'carto_dark');
+  assert.equal(switchStatus.pendingTileLoads, 16);
+  assert.equal(switchStatus.queuedTileLoads, 34);
+  assert.equal(inFlight.length, 16);
+  assert.ok(
+    inFlight.every((r) => r.url.includes('/13/')),
+    'All initial 16 concurrent slots must prioritize inner zoom-13 tiles ahead of zoom-11 skirt'
+  );
+
+  // Simulate primary failure on first tile -> triggers fallback chain (carto_voyager)
+  const failedFirst = inFlight.shift()!;
+  failedFirst.onError?.(new Error('502 simulated'));
+  assert.ok(
+    inFlight.some((r) => r.url.includes('basemaps.cartocdn.com/rastertiles/voyager')),
+    'Failed primary tile should seamlessly fall back to carto_voyager'
+  );
+
+  // Drain every in-flight tile until queue and pending counts reach 0
+  let safetyCounter = 0;
+  while (inFlight.length > 0 && safetyCounter < 200) {
+    safetyCounter++;
+    const req = inFlight.shift()!;
+    const tex = new THREE.DataTexture(new Uint8Array([32, 48, 64, 255]), 1, 1);
+    tex.needsUpdate = true;
+    req.onLoad?.(tex);
+  }
+
+  const finalStatus = terrain.getMapTileStatus();
+  assert.equal(finalStatus.pendingTileLoads, 0, 'All pending tile loads must drain to 0');
+  assert.equal(finalStatus.queuedTileLoads, 0, 'All queued tile loads must drain to 0');
+  assert.equal(finalStatus.cachedTiles, 50, 'All 50 unique tiles (25 inner + 25 outer) must be cached');
+  assert.equal(finalStatus.tileLoadErrors, 1);
+  assert.equal(finalStatus.lastFallbackSource, 'carto_voyager');
+
+  terrain.dispose();
+});
+
 
 

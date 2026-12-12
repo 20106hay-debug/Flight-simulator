@@ -22,6 +22,7 @@ import {
 } from '../data/openSourceMapCatalog';
 import { latLonToSlippyFloat } from '../utils/satelliteProjection';
 import { OpenMapSourceControl } from './OpenMapSourceControl';
+import { MapErrorBoundary } from './MapErrorBoundary';
 
 interface GeoFSNavMapModalProps {
   currentLat: number;
@@ -58,6 +59,7 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
   const [selectedIcao, setSelectedIcao] = useState<string>(initialSelectedIcao || 'RCTP');
   const [localPrefs, setLocalPrefs] = useState<MapSourcePreferences>(DEFAULT_MAP_SOURCE_PREFS);
   const [failedTileFallbackIdx, setFailedTileFallbackIdx] = useState<Record<string, number>>({});
+  const [mapsModalFailed, setMapsModalFailed] = useState(false);
 
   const activePrefs = mapPrefs ?? localPrefs;
   const activeConfig =
@@ -239,37 +241,39 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
                 onResetToAuto={handleResetAuto}
               />
 
-              {hasMapsKey && activePrefs.mode === 'auto' ? (
+              {hasMapsKey && activePrefs.mode === 'auto' && !mapsModalFailed ? (
                 <div className="w-full h-44 sm:h-52 rounded-xl overflow-hidden border border-emerald-500/40 bg-zinc-900">
-                  <GoogleMap
-                    internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-                    mapId="DEMO_MAP_ID"
-                    center={{ lat: selectedAirport.lat, lng: selectedAirport.lon }}
-                    zoom={10}
-                    mapTypeId="hybrid"
-                    disableDefaultUI
-                    gestureHandling="greedy"
-                    style={{ width: '100%', height: '100%' }}
-                  >
-                    <AdvancedMarker position={{ lat: currentLat, lng: currentLon }} title="目前戰機位置">
-                      <Pin background="#38bdf8" borderColor="#0284c7" glyphColor="#000" scale={0.9} />
-                    </AdvancedMarker>
-                    {GLOBAL_AIRPORTS.map((apt) => (
-                      <AdvancedMarker
-                        key={apt.icao}
-                        position={{ lat: apt.lat, lng: apt.lon }}
-                        title={`${apt.icao} ${apt.name}`}
-                        onClick={() => setSelectedIcao(apt.icao)}
-                      >
-                        <Pin
-                          background={apt.icao === selectedAirport.icao ? '#10b981' : '#f59e0b'}
-                          borderColor="#064e3b"
-                          glyphColor="#000"
-                          scale={apt.icao === selectedAirport.icao ? 1.05 : 0.8}
-                        />
+                  <MapErrorBoundary onError={() => setMapsModalFailed(true)}>
+                    <GoogleMap
+                      internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+                      mapId="DEMO_MAP_ID"
+                      center={{ lat: selectedAirport.lat, lng: selectedAirport.lon }}
+                      zoom={10}
+                      mapTypeId="hybrid"
+                      disableDefaultUI
+                      gestureHandling="greedy"
+                      style={{ width: '100%', height: '100%' }}
+                    >
+                      <AdvancedMarker position={{ lat: currentLat, lng: currentLon }} title="目前戰機位置">
+                        <Pin background="#38bdf8" borderColor="#0284c7" glyphColor="#000" scale={0.9} />
                       </AdvancedMarker>
-                    ))}
-                  </GoogleMap>
+                      {GLOBAL_AIRPORTS.map((apt) => (
+                        <AdvancedMarker
+                          key={apt.icao}
+                          position={{ lat: apt.lat, lng: apt.lon }}
+                          title={`${apt.icao} ${apt.name}`}
+                          onClick={() => setSelectedIcao(apt.icao)}
+                        >
+                          <Pin
+                            background={apt.icao === selectedAirport.icao ? '#10b981' : '#f59e0b'}
+                            borderColor="#064e3b"
+                            glyphColor="#000"
+                            scale={apt.icao === selectedAirport.icao ? 1.05 : 0.8}
+                          />
+                        </AdvancedMarker>
+                      ))}
+                    </GoogleMap>
+                  </MapErrorBoundary>
                 </div>
               ) : (
                 (() => {

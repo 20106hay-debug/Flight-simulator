@@ -70,6 +70,8 @@ test('resolveEffectiveMapConfig handles Auto mode vs Manual override and keeps f
   // Tile URLs wrap properly & procedural_terrain yields null
   const osmUrl = getMapSourceUrl('osm_standard', 12, -1, 1750);
   assert.ok(osmUrl && osmUrl.includes('tile.openstreetmap.org/12/4095/1750.png'));
+  const darkUrl = getMapSourceUrl('carto_dark', 12, 3420, 1750);
+  assert.ok(darkUrl && darkUrl.includes('basemaps.cartocdn.com/rastertiles/dark_all/12/3420/1750.png'));
   assert.equal(getMapSourceUrl('procedural_terrain', 12, 100, 100), null);
 
   const chain = getTileFallbackChain('opentopomap');
