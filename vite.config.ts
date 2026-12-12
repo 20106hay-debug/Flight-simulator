@@ -1,10 +1,14 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import path from 'path';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {defineConfig, loadEnv} from 'vite';
 
+const rootDir =
+  import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));
+
 export default defineConfig(({command, mode}) => {
-  const env = loadEnv(mode, '.', '');
+  const env = loadEnv(mode, rootDir, '');
   const mapsApiKey =
     env.VITE_GOOGLE_MAPS_API_KEY ||
     env.GOOGLE_MAPS_API_KEY ||
@@ -20,8 +24,12 @@ export default defineConfig(({command, mode}) => {
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': rootDir,
       },
+    },
+    build: {
+      outDir: 'dist',
+      emptyOutDir: true,
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

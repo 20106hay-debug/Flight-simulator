@@ -2,7 +2,7 @@ name: Deploy 3D Earth Flight Simulator to GitHub Pages
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "master"]
   workflow_dispatch:
 
 permissions:
@@ -24,15 +24,21 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
       - name: Install dependencies
-        run: npm ci
-      - name: Build single-file website
-        run: npm run build:single
+        run: npm install
+      - name: Typecheck
+        run: npm run lint
+      - name: Build static site for GitHub Pages
+        env:
+          VITE_GOOGLE_MAPS_API_KEY: ""
+          GOOGLE_MAPS_API_KEY: ""
+        run: |
+          npm run build
+          touch dist/.nojekyll
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: ./dist-single
+          path: ./dist
 
   deploy:
     environment:
