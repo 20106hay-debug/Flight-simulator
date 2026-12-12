@@ -94,11 +94,13 @@ export function wrapCloudLocalOffset(
  */
 export function generate360CloudSeaInstances(
   seed: number = 2026,
-  isSoftwareGl: boolean = false
+  isSoftwareGl: boolean = false,
+  isLowPower: boolean = false
 ): VolumetricCloudInstance[] {
   const instances: VolumetricCloudInstance[] = [];
   let idx = 0;
   let clusterId = 0;
+  const useCompact = isSoftwareGl || isLowPower;
 
   const pushCluster = (
     band: CloudLayerBand,
@@ -195,8 +197,8 @@ export function generate360CloudSeaInstances(
   // Band 1: Low-Altitude Fair-Weather / Broken Cumulus (1,150 m – 2,650 m)
   pushCluster(
     'low-cumulus',
-    isSoftwareGl ? 32 : 46,
-    isSoftwareGl ? 4 : 5,
+    useCompact ? 32 : 46,
+    useCompact ? 4 : 5,
     1200,
     38500,
     1150,
@@ -212,8 +214,8 @@ export function generate360CloudSeaInstances(
   // Band 2: Mid-Altitude Altocumulus Decks (3,100 m – 4,900 m)
   pushCluster(
     'mid-altocumulus',
-    isSoftwareGl ? 22 : 30,
-    isSoftwareGl ? 3 : 4,
+    useCompact ? 22 : 30,
+    useCompact ? 3 : 4,
     1800,
     39500,
     3100,
@@ -229,7 +231,7 @@ export function generate360CloudSeaInstances(
   // Band 3: High-Altitude Wind-Sheared Cirrus Wisps (7,600 m – 10,400 m)
   pushCluster(
     'high-cirrus',
-    isSoftwareGl ? 16 : 24,
+    useCompact ? 16 : 24,
     3,
     2800,
     40200,
@@ -246,8 +248,8 @@ export function generate360CloudSeaInstances(
   // Band 4: Towering Storm Cumulonimbus Cells (1,450 m – 8,700 m)
   pushCluster(
     'storm-cumulonimbus',
-    isSoftwareGl ? 10 : 16,
-    isSoftwareGl ? 5 : 6,
+    useCompact ? 10 : 16,
+    useCompact ? 5 : 6,
     2400,
     37500,
     1450,
@@ -361,12 +363,14 @@ function bandToId(band: CloudLayerBand): number {
  * directional sun scattering, silver-lining edges, lightning flashes, and zero-pop fly-through dissolve.
  */
 export function createVolumetricClouds360System(
-  isSoftwareGl: boolean = false
+  isSoftwareGl: boolean = false,
+  isLowPower: boolean = false
 ): VolumetricClouds360Handle {
-  const instances = generate360CloudSeaInstances(2026, isSoftwareGl);
+  const isThrottleMode = isSoftwareGl || isLowPower;
+  const instances = generate360CloudSeaInstances(2026, isSoftwareGl, isLowPower);
   const totalCount = instances.length;
 
-  const baseGeo = new THREE.IcosahedronGeometry(1, isSoftwareGl ? 2 : 3);
+  const baseGeo = new THREE.IcosahedronGeometry(1, isThrottleMode ? 2 : 3);
 
   // Per-instance attributes: (bandId, shadeBias, puffSeed, activeAlpha)
   const metaArray = new Float32Array(totalCount * 4);
@@ -429,11 +433,14 @@ export function createVolumetricClouds360System(
           p.y *= 0.70;
         }
 
-        // Multi-octave organic cauliflower turbulence displacement
+        // Organic cauliflower turbulence displacement
         float lobe1 = sin(p.x * 3.1 + puffSeed + uTime * 0.025) * cos(p.z * 2.9 - puffSeed * 0.65);
         float lobe2 = sin(p.y * 4.7 + p.x * 3.6 - puffSeed * 1.1) * cos(p.z * 4.3 + puffSeed * 0.8);
-        float lobe3 = sin((p.x + p.z) * 6.8 + puffSeed * 2.1) * 0.5;
-        float ripple = lobe1 * 0.16 + lobe2 * 0.10 + lobe3 * 0.05;
+        ${
+          isThrottleMode
+            ? 'float ripple = lobe1 * 0.18 + lobe2 * 0.12;'
+            : 'float lobe3 = sin((p.x + p.z) * 6.8 + puffSeed * 2.1) * 0.5; float ripple = lobe1 * 0.16 + lobe2 * 0.10 + lobe3 * 0.05;'
+        }
         p += normal * ripple;
         vLocalSculpt = p;
 
@@ -493,11 +500,14 @@ export function createVolumetricClouds360System(
         vec3 V = camDist > 0.001 ? toCam / camDist : vec3(0.0, 1.0, 0.0);
         vec3 L = normalize(uSunDir);
 
-        // Multi-frequency 3D procedural wisp erosion breaks up elliptical silhouettes
+        // Procedural wisp erosion breaks up elliptical silhouettes
         float wispA = sin(vLocalSculpt.x * 5.6 + puffSeed) * cos(vLocalSculpt.z * 5.1 - puffSeed * 0.5) * 0.5 + 0.5;
         float wispB = sin(vLocalSculpt.y * 8.4 + vLocalSculpt.x * 4.9 + uTime * 0.05) * 0.5 + 0.5;
-        float wispC = cos((vLocalSculpt.x - vLocalSculpt.z) * 9.8 + vLocalSculpt.y * 6.2 - puffSeed) * 0.5 + 0.5;
-        float wispMask = wispA * 0.52 + wispB * 0.30 + wispC * 0.18;
+        ${
+          isThrottleMode
+            ? 'float wispMask = wispA * 0.68 + wispB * 0.32;'
+            : 'float wispC = cos((vLocalSculpt.x - vLocalSculpt.z) * 9.8 + vLocalSculpt.y * 6.2 - puffSeed) * 0.5 + 0.5; float wispMask = wispA * 0.52 + wispB * 0.30 + wispC * 0.18;'
+        }
 
         // Plush opaque cumulus interior with noise-eroded vapor silhouette rim
         float viewFacing = clamp(abs(dot(N, V)), 0.0, 1.0);
@@ -589,9 +599,26 @@ export function createVolumetricClouds360System(
   let advectEastM = 0;
   let advectNorthM = 0;
   let wasHiddenLastTick = false;
+  let lastUploadedTravelEast = -999999;
+  let lastUploadedTravelNorth = -999999;
+  let lastUploadedAdvectEast = -999999;
+  let lastUploadedAdvectNorth = -999999;
+  let lastUploadedCov = -1;
+  let lastUploadedStorm = -1;
+  let hasUploadedOnce = false;
 
   const update = (input: VolumetricClouds360UpdateInput): VolumetricCloudImmersion => {
     mesh.visible = input.visible;
+
+    if (!input.visible) {
+      wasHiddenLastTick = true;
+      return {
+        inCloudFactor: 0,
+        cloudMist: 0,
+        fogDensityBoost: 0,
+        nearestCloudDistM: Infinity,
+      };
+    }
 
     const dtClamped = Math.max(0, Math.min(0.1, Number.isFinite(input.dt) ? input.dt : 0.016));
     const cov = clamp01(input.cloudCoverage);
@@ -625,16 +652,6 @@ export function createVolumetricClouds360System(
     advectEastM += (Number.isFinite(input.windEastMs) ? input.windEastMs : 0) * dtClamped * 1.15;
     advectNorthM += (Number.isFinite(input.windNorthMs) ? input.windNorthMs : 0) * dtClamped * 1.15;
 
-    // Early out matrix transforms when hidden and already cleared on GPU
-    if (!input.visible && wasHiddenLastTick) {
-      return {
-        inCloudFactor: 0,
-        cloudMist: 0,
-        fogDensityBoost: 0,
-        nearestCloudDistM: Infinity,
-      };
-    }
-
     _qBase.setFromUnitVectors(_unitUp, _up);
 
     // Update shader uniforms synchronized with Earth Atmosphere lighting
@@ -660,71 +677,96 @@ export function createVolumetricClouds360System(
     const covScale = 0.82 + cov * 0.32;
     const covScaleY = 0.88 + cov * 0.26;
 
-    // Compute per-instance world matrix in floating-origin aircraft frame (0,0,0)
-    for (let i = 0; i < totalCount; i++) {
-      const inst = instances[i];
-      const eOff = wrapCloudLocalOffset(
-        inst.baseEastM + advectEastM - travelEastM,
-        CLOUD_SEA_HALF_EXTENT_M
-      );
-      const nOff = wrapCloudLocalOffset(
-        inst.baseNorthM + advectNorthM - travelNorthM,
-        CLOUD_SEA_HALF_EXTENT_M
-      );
-      localOffsets[i].eastM = eOff;
-      localOffsets[i].northM = nOff;
+    // Check if matrix recomputation is needed (skip GPU upload when position drift is negligible)
+    const dTravel = Math.hypot(
+      travelEastM - lastUploadedTravelEast,
+      travelNorthM - lastUploadedTravelNorth
+    );
+    const dAdvect = Math.hypot(
+      advectEastM - lastUploadedAdvectEast,
+      advectNorthM - lastUploadedAdvectNorth
+    );
+    const dCov = Math.abs(cov - lastUploadedCov);
+    const dStorm = Math.abs(storm - lastUploadedStorm);
+    const needsMatrixRebuild =
+      !hasUploadedOnce ||
+      wasHiddenLastTick ||
+      !isThrottleMode ||
+      dTravel > 22 ||
+      dAdvect > 15 ||
+      dCov > 0.02 ||
+      dStorm > 0.02;
 
-      let activeAlpha = 0;
-      if (input.visible && cov > 0.025) {
-        if (inst.band === 'storm-cumulonimbus') {
-          activeAlpha = storm > 0.08 ? clamp01((storm - 0.05) / 0.45) : cov > 0.68 ? clamp01((cov - 0.68) / 0.25) * 0.75 : 0;
-        } else {
-          const thresh = inst.coverageThreshold * 0.82;
-          if (cov >= thresh) {
-            activeAlpha = clamp01((cov - thresh) / 0.18);
+    if (needsMatrixRebuild) {
+      for (let i = 0; i < totalCount; i++) {
+        const inst = instances[i];
+        const eOff = wrapCloudLocalOffset(
+          inst.baseEastM + advectEastM - travelEastM,
+          CLOUD_SEA_HALF_EXTENT_M
+        );
+        const nOff = wrapCloudLocalOffset(
+          inst.baseNorthM + advectNorthM - travelNorthM,
+          CLOUD_SEA_HALF_EXTENT_M
+        );
+        localOffsets[i].eastM = eOff;
+        localOffsets[i].northM = nOff;
+
+        let activeAlpha = 0;
+        if (cov > 0.025) {
+          if (inst.band === 'storm-cumulonimbus') {
+            activeAlpha =
+              storm > 0.08
+                ? clamp01((storm - 0.05) / 0.45)
+                : cov > 0.68
+                ? clamp01((cov - 0.68) / 0.25) * 0.75
+                : 0;
+          } else {
+            const thresh = inst.coverageThreshold * 0.82;
+            if (cov >= thresh) {
+              activeAlpha = clamp01((cov - thresh) / 0.18);
+            }
           }
         }
-      }
-      metaArray[i * 4 + 3] = activeAlpha;
+        metaArray[i * 4 + 3] = activeAlpha;
 
-      if (!input.visible || activeAlpha <= 0.01) {
-        _scale.set(0.001, 0.001, 0.001);
-        _pos.set(0, -50000, 0);
-        _mat4.compose(_pos, _qBase, _scale);
+        if (activeAlpha <= 0.01) {
+          _scale.set(0.001, 0.001, 0.001);
+          _pos.set(0, -50000, 0);
+          _mat4.compose(_pos, _qBase, _scale);
+          mesh.setMatrixAt(i, _mat4);
+          continue;
+        }
+
+        // Project wrapped tangent offset onto curved spherical Earth shell, then shift into floating origin
+        _pos
+          .copy(input.originPos)
+          .addScaledVector(_east, eOff)
+          .addScaledVector(_north, nOff)
+          .normalize()
+          .multiplyScalar(EARTH_RADIUS + inst.altitudeM)
+          .sub(input.originPos);
+
+        // R(_up, yawRad) * _qBase === _qBase * qLocalYaw
+        _qInst.copy(_qBase).multiply(instYawQuats[i]);
+
+        // Subtle cloud puff swell with higher coverage
+        _scale.set(inst.scaleX * covScale, inst.scaleY * covScaleY, inst.scaleZ * covScale);
+        _mat4.compose(_pos, _qInst, _scale);
         mesh.setMatrixAt(i, _mat4);
-        continue;
       }
 
-      // Project wrapped tangent offset onto curved spherical Earth shell, then shift into floating origin
-      _pos
-        .copy(input.originPos)
-        .addScaledVector(_east, eOff)
-        .addScaledVector(_north, nOff)
-        .normalize()
-        .multiplyScalar(EARTH_RADIUS + inst.altitudeM)
-        .sub(input.originPos);
-
-      // R(_up, yawRad) * _qBase === _qBase * qLocalYaw
-      _qInst.copy(_qBase).multiply(instYawQuats[i]);
-
-      // Subtle cloud puff swell with higher coverage
-      _scale.set(inst.scaleX * covScale, inst.scaleY * covScaleY, inst.scaleZ * covScale);
-      _mat4.compose(_pos, _qInst, _scale);
-      mesh.setMatrixAt(i, _mat4);
+      mesh.instanceMatrix.needsUpdate = true;
+      metaAttr.needsUpdate = true;
+      lastUploadedTravelEast = travelEastM;
+      lastUploadedTravelNorth = travelNorthM;
+      lastUploadedAdvectEast = advectEastM;
+      lastUploadedAdvectNorth = advectNorthM;
+      lastUploadedCov = cov;
+      lastUploadedStorm = storm;
+      hasUploadedOnce = true;
     }
 
-    mesh.instanceMatrix.needsUpdate = true;
-    metaAttr.needsUpdate = true;
-    wasHiddenLastTick = !input.visible;
-
-    if (!input.visible) {
-      return {
-        inCloudFactor: 0,
-        cloudMist: 0,
-        fogDensityBoost: 0,
-        nearestCloudDistM: Infinity,
-      };
-    }
+    wasHiddenLastTick = false;
 
     return computeLocalCloudImmersion(
       instances,

@@ -164,3 +164,45 @@ test('createVolumetricClouds360System updates matrices cleanly across weather, w
 
   sys.dispose();
 });
+
+test('generate360CloudSeaInstances with isLowPower generates compact budget while maintaining coverage', () => {
+  const instances = generate360CloudSeaInstances(2026, false, true);
+  assert.ok(instances.length >= 250, `Expected at least 250 instances, got ${instances.length}`);
+  assert.ok(instances.length <= 350, `Expected compact count <= 350, got ${instances.length}`);
+
+  const sys = createVolumetricClouds360System(false, true);
+  assert.equal(sys.mesh.count, instances.length);
+  // Verify baseGeo uses subdivision 2 (540 non-indexed vertices) instead of subdivision 3 (2,400+ vertices)
+  assert.equal(sys.mesh.geometry.getAttribute('position').count, 540);
+
+  const originPos = new THREE.Vector3(0, 6371000 + 2500, 0);
+  const sunDir = new THREE.Vector3(0, 1, 0);
+  const atmo = computeAtmosphereLightingState({
+    earthUp: originPos,
+    timeOfDay: 'noon',
+    cloudDensity: 0.5,
+    altitudeMeters: 2500,
+  });
+
+  const res = sys.update({
+    originPos,
+    cameraPos: new THREE.Vector3(0, 0, 0),
+    sunDir,
+    dt: 0.016,
+    elapsedSec: 1.0,
+    windEastMs: 5,
+    windNorthMs: 2,
+    cloudCoverage: 0.5,
+    stormDarkness: 0,
+    overcastDim: 0,
+    lightningFlash: 0,
+    altitudeMeters: 2500,
+    timeOfDay: 'noon',
+    lightingState: atmo,
+    visible: true,
+  });
+
+  assert.equal(sys.mesh.visible, true);
+  assert.ok(Number.isFinite(res.inCloudFactor));
+  sys.dispose();
+});

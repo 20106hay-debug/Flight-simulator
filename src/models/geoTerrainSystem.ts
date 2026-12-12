@@ -3204,9 +3204,12 @@ varying vec3 vPuffLocalPos;`
         this.hasInitialPopulate = true;
         this.fastTeleportBoostFrames = 0;
       } else {
+        const innerBudget = this.isLowPower ? 3 : 25;
+        let innerProcessed = 0;
         while (
           this.rebuildQueue.length > 0 &&
-          (this.rebuildQueue[0].isInner || this.rebuildQueue[0].priority <= 1.25)
+          (this.rebuildQueue[0].isInner || this.rebuildQueue[0].priority <= 1.25) &&
+          (innerProcessed < innerBudget || this.rebuildQueue[0].priority <= 0.5)
         ) {
           const task = this.rebuildQueue.shift()!;
           this.rebuildSlotGeometry(
@@ -3218,6 +3221,7 @@ varying vec3 vPuffLocalPos;`
             Boolean(task.forceRebuild),
             task.priority
           );
+          innerProcessed++;
         }
         const outerBudget = this.isLowPower ? 2 : 4;
         for (let i = 0; i < outerBudget && this.rebuildQueue.length > 0; i++) {

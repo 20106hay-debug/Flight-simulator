@@ -1208,7 +1208,7 @@ export default function App() {
     cloudsMeshRef.current = cloudsMesh;
     scene.add(cloudsMesh);
 
-    const volumetricClouds360 = createVolumetricClouds360System(isSoftwareGl);
+    const volumetricClouds360 = createVolumetricClouds360System(isSoftwareGl, isMobileViewport);
     scene.add(volumetricClouds360.mesh);
 
     const precipSystem = createPrecipitationSystem(isSoftwareGl);
@@ -2163,9 +2163,12 @@ export default function App() {
       } else if (isMapBg) {
         earthOpacity = orbitalBlend * 0.94;
         earthMesh.visible = orbitalBlend > 0.02;
-        atmosphereMesh.visible = orbitalBlend > 0.04;
-        atmosphereMesh.userData.setOpacity?.(orbitalBlend * orbitalBlend * atmoDayFactor);
-        atmosphereMesh.userData.setSunDir?.(_sunDir);
+        const showAtmosphereInBg = orbitalBlend > 0.04 || state.altitudeMeters > 8800;
+        atmosphereMesh.visible = showAtmosphereInBg;
+        if (showAtmosphereInBg) {
+          atmosphereMesh.userData.setOpacity?.(orbitalBlend * orbitalBlend * atmoDayFactor);
+          atmosphereMesh.userData.setSunDir?.(_sunDir);
+        }
         cloudsMesh.visible = orbitalBlend > 0.06 && postWx.cloudCoverage > 0.03;
         effectiveCloudOpacity = orbitalBlend * Math.min(0.95, cloudDayOpacity * wxCloudScale);
         terrainVisible = false;
@@ -2173,9 +2176,12 @@ export default function App() {
         earthOpacity = 1.0;
         earthMesh.visible = true;
         terrainVisible = orbitalBlend < 0.85;
-        atmosphereMesh.visible = true;
-        atmosphereMesh.userData.setOpacity?.(atmoDayFactor);
-        atmosphereMesh.userData.setSunDir?.(_sunDir);
+        const showAtmosphereOrbitalLimb = state.altitudeMeters > 8800;
+        atmosphereMesh.visible = showAtmosphereOrbitalLimb;
+        if (showAtmosphereOrbitalLimb) {
+          atmosphereMesh.userData.setOpacity?.(atmoDayFactor);
+          atmosphereMesh.userData.setSunDir?.(_sunDir);
+        }
         cloudsMesh.visible = postWx.cloudCoverage > 0.03;
         effectiveCloudOpacity = Math.min(0.95, cloudDayOpacity * wxCloudScale);
       }
