@@ -54,6 +54,7 @@ export interface VolumetricClouds360UpdateInput {
   lightingState: AtmosphereLightingState;
   visible: boolean;
   opacityScale?: number;
+  densityScale?: number;
 }
 
 export interface VolumetricClouds360Handle {
@@ -605,6 +606,7 @@ export function createVolumetricClouds360System(
   let lastUploadedAdvectNorth = -999999;
   let lastUploadedCov = -1;
   let lastUploadedStorm = -1;
+  let lastUploadedDensityScale = 1.0;
   let hasUploadedOnce = false;
 
   const update = (input: VolumetricClouds360UpdateInput): VolumetricCloudImmersion => {
@@ -688,6 +690,9 @@ export function createVolumetricClouds360System(
     );
     const dCov = Math.abs(cov - lastUploadedCov);
     const dStorm = Math.abs(storm - lastUploadedStorm);
+    const densityScale = clamp01(input.densityScale ?? 1.0);
+    const effectiveDensityScale = Math.max(0.25, densityScale);
+    const dDensity = Math.abs(effectiveDensityScale - lastUploadedDensityScale);
     const needsMatrixRebuild =
       !hasUploadedOnce ||
       wasHiddenLastTick ||
@@ -695,7 +700,8 @@ export function createVolumetricClouds360System(
       dTravel > 22 ||
       dAdvect > 15 ||
       dCov > 0.02 ||
-      dStorm > 0.02;
+      dStorm > 0.02 ||
+      dDensity > 0.05;
 
     if (needsMatrixRebuild) {
       for (let i = 0; i < totalCount; i++) {
@@ -712,7 +718,9 @@ export function createVolumetricClouds360System(
         localOffsets[i].northM = nOff;
 
         let activeAlpha = 0;
-        if (cov > 0.025) {
+        const densityKeep =
+          effectiveDensityScale >= 0.99 || ((i * 7 + 3) % 10) / 10 < effectiveDensityScale;
+        if (cov > 0.025 && densityKeep) {
           if (inst.band === 'storm-cumulonimbus') {
             activeAlpha =
               storm > 0.08
@@ -763,6 +771,7 @@ export function createVolumetricClouds360System(
       lastUploadedAdvectNorth = advectNorthM;
       lastUploadedCov = cov;
       lastUploadedStorm = storm;
+      lastUploadedDensityScale = effectiveDensityScale;
       hasUploadedOnce = true;
     }
 

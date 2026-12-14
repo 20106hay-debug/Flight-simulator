@@ -16,6 +16,7 @@ export interface PrecipitationSystemHandle {
     lightningFlash: number;
     daylightFactor?: number;
     inCockpit?: boolean;
+    densityScale?: number;
   }) => void;
   dispose: () => void;
 }
@@ -160,12 +161,14 @@ export function createPrecipitationSystem(isSoftwareGl: boolean = false): Precip
     lightningFlash,
     daylightFactor = 1.0,
     inCockpit = false,
+    densityScale = 1.0,
   }) => {
     const activeCeilingFade =
       altitudeMeters > 10500
         ? Math.max(0, 1 - (altitudeMeters - 10500) / 3000)
         : 1.0;
 
+    const clampedDensity = Math.max(0.25, Math.min(1, Number.isFinite(densityScale) ? densityScale : 1.0));
     const effIntensity = Math.max(0, Math.min(1, intensity)) * activeCeilingFade;
     if (precipitationType === 'none' || effIntensity <= 0.015) {
       rainLines.visible = false;
@@ -206,7 +209,7 @@ export function createPrecipitationSystem(isSoftwareGl: boolean = false): Precip
       snowPoints.visible = false;
       rainLines.visible = true;
 
-      const activeCount = Math.max(24, Math.round(maxRainCount * effIntensity));
+      const activeCount = Math.max(16, Math.round(maxRainCount * effIntensity * clampedDensity));
       rainGeo.setDrawRange(0, activeCount * 2);
       const dayLightScale = 0.42 + dl * 0.58;
       rainMat.opacity = Math.min(
@@ -266,7 +269,7 @@ export function createPrecipitationSystem(isSoftwareGl: boolean = false): Precip
       rainLines.visible = false;
       snowPoints.visible = true;
 
-      const activeCount = Math.max(24, Math.round(maxSnowCount * effIntensity));
+      const activeCount = Math.max(16, Math.round(maxSnowCount * effIntensity * clampedDensity));
       snowGeo.setDrawRange(0, activeCount);
       snowMat.opacity = Math.min(0.90, (0.36 + effIntensity * 0.50) * (0.64 + dl * 0.36));
       snowMat.color.setRGB(

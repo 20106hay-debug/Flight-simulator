@@ -5,10 +5,16 @@ import {
   VfxObjectPool,
   WingtipVortexRibbonSystem,
   MachVaporConeSystem,
+  AdaptiveQualityController,
+  classifyGpuRendererTier,
+  classifyInitialQualityTier,
+  getQualityPreset,
   computeAeroVaporState,
   computeLowAltWakeTrigger,
   computeMachVaporConeState,
   computeTireSkidTrigger,
+  type QualityChangeReason,
+  type QualityPresetConfig,
 } from './performanceSystems';
 
 test('computeTireSkidTrigger stays inactive when airborne, gear retracted, or parked/crawling', () => {
@@ -358,6 +364,171 @@ test('computeMachVaporConeState activates cleanly in Mach 0.96-1.06 below 12 km 
   cone.update({ isOnGround: false, mach: 0.7, altitudeMeters: 1500, airDensityRatio: 0.85 }, q, 16, 10, false, 2.0, 0.016);
   cone.dispose();
 });
+
+test('classifyGpuRendererTier and classifyInitialQualityTier map hardware profiles to balanced tiers', () => {
+  assert.equal(classifyGpuRendererTier('Google SwiftShader', false), 'software');
+  assert.equal(classifyGpuRendererTier('ANGLE (Apple, Apple M3 Pro)', false), 'high');
+  assert.equal(classifyGpuRendererTier('ANGLE (NVIDIA GeForce RTX 4070)', false), 'high');
+  assert.equal(classifyGpuRendererTier('Adreno (TM) 740', false), 'high');
+  assert.equal(classifyGpuRendererTier('Mali-G52 MC2', false), 'low');
+  assert.equal(classifyGpuRendererTier('Adreno (TM) 618', false), 'low');
+  assert.equal(classifyGpuRendererTier('Intel Iris Xe Graphics', false), 'mid');
+
+  assert.equal(
+    classifyInitialQualityTier({
+      cores: 8,
+      memoryGb: 8,
+      isMobile: false,
+      rawDpr: 2,
+      isSoftwareGl: true,
+      gpuRenderer: 'SwiftShader',
+      gpuTierHint: 'software',
+    }),
+    'low'
+  );
+
+  assert.equal(
+    classifyInitialQualityTier({
+      cores: 4,
+      memoryGb: 3,
+      isMobile: true,
+      rawDpr: 3,
+      isSoftwareGl: false,
+      gpuRenderer: 'Adreno (TM) 618',
+      gpuTierHint: 'low',
+    }),
+    'low'
+  );
+
+  assert.equal(
+    classifyInitialQualityTier({
+      cores: 8,
+      memoryGb: 4,
+      isMobile: true,
+      rawDpr: 2.5,
+      isSoftwareGl: false,
+      gpuRenderer: 'Mali-G68',
+      gpuTierHint: 'mid',
+    }),
+    'medium'
+  );
+
+  assert.equal(
+    classifyInitialQualityTier({
+      cores: 8,
+      memoryGb: 8,
+      isMobile: true,
+      rawDpr: 3,
+      isSoftwareGl: false,
+      gpuRenderer: 'Apple GPU',
+      gpuTierHint: 'high',
+    }),
+    'high'
+  );
+
+  assert.equal(
+    classifyInitialQualityTier({
+      cores: 12,
+      memoryGb: 16,
+      isMobile: false,
+      rawDpr: 2,
+      isSoftwareGl: false,
+      gpuRenderer: 'NVIDIA GeForce RTX 4080',
+      gpuTierHint: 'high',
+    }),
+    'ultra'
+  );
+});
+
+test('getQualityPreset scales DPR (0.85..1.5), terrain subdivision, DEM/tile budgets, buildings, and cloud/VFX density monotonically', () => {
+  const desktopCaps = { isMobile: false, rawDpr: 2.0, isSoftwareGl: false };
+  const low = getQualityPreset('low', desktopCaps);
+  const med = getQualityPreset('medium', desktopCaps);
+  const high = getQualityPreset('high', desktopCaps);
+  const ultra = getQualityPreset('ultra', desktopCaps);
+
+  assert.equal(low.maxDpr, 0.85);
+  assert.equal(ultra.maxDpr, 1.5);
+  assert.ok(low.terrainInnerSegs < med.terrainInnerSegs && med.terrainInnerSegs < high.terrainInnerSegs && high.terrainInnerSegs < ultra.terrainInnerSegs);
+  assert.ok(low.maxPendingTiles < med.maxPendingTiles && med.maxPendingTiles < high.maxPendingTiles && high.maxPendingTiles < ultra.maxPendingTiles);
+  assert.ok(low.demPrefetchIntervalFrames > med.demPrefetchIntervalFrames && med.demPrefetchIntervalFrames > high.demPrefetchIntervalFrames);
+  assert.ok(low.buildingFullRadiusM < med.buildingFullRadiusM && med.buildingFullRadiusM < high.buildingFullRadiusM);
+  assert.ok(low.maxDynamicBuildings < med.maxDynamicBuildings && med.maxDynamicBuildings < high.maxDynamicBuildings);
+  assert.ok(low.cloudDensityScale < med.cloudDensityScale && med.cloudDensityScale < high.cloudDensityScale);
+  assert.ok(low.vfxDensityScale < med.vfxDensityScale && med.vfxDensityScale < high.vfxDensityScale);
+  assert.equal(low.enableShadows, false);
+  assert.equal(low.enableTerrainBump, false);
+  assert.equal(med.enableShadows, true);
+  assert.equal(med.enableTerrainBump, true);
+});
+
+test('AdaptiveQualityController downgrades under sustained low FPS, respects hysteresis deadband, and delays upgrade via anti-oscillation hold', () => {
+  let pixelRatio = 1;
+  const mockRenderer = {
+    setPixelRatio(r: number) {
+      pixelRatio = r;
+    },
+    getContext() {
+      return null;
+    },
+  } as unknown as THREE.WebGLRenderer;
+
+  const events: Array<{ tier: string; reason: QualityChangeReason }> = [];
+  const controller = new AdaptiveQualityController(mockRenderer, {
+    capabilitiesOverride: {
+      cores: 8,
+      memoryGb: 8,
+      isMobile: true,
+      rawDpr: 3,
+      isSoftwareGl: false,
+      gpuRenderer: 'Apple GPU',
+      gpuTierHint: 'high',
+    },
+    downgradeFpsThreshold: 35,
+    upgradeFpsThreshold: 52,
+    downgradeSustainSec: 1.5,
+    upgradeSustainSec: 2.0,
+    downgradeCooldownSec: 2.0,
+    upgradeCooldownSec: 2.0,
+    postDowngradeUpgradeHoldSec: 4.0,
+    minSampleFrames: 12,
+    onTierChange: (preset: QualityPresetConfig, reason: QualityChangeReason) => {
+      events.push({ tier: preset.tier, reason });
+    },
+  });
+
+  assert.equal(controller.getTier(), 'high');
+  assert.equal(pixelRatio, getQualityPreset('high', controller.getHardwareCapabilities()).maxDpr);
+  assert.deepEqual(events[0], { tier: 'high', reason: 'hardware' });
+
+  // Hysteresis deadband (42 FPS) must remain stable on 'high'
+  for (let i = 0; i < 120; i++) {
+    controller.sampleFrame(1 / 42);
+  }
+  assert.equal(controller.getTier(), 'high');
+
+  // Sustained low FPS (~26 FPS for > 2s) triggers step-down to 'medium'
+  for (let i = 0; i < 90; i++) {
+    controller.sampleFrame(1 / 26);
+  }
+  assert.equal(controller.getTier(), 'medium');
+  assert.equal(events[events.length - 1].reason, 'fps_drop');
+  assert.equal(pixelRatio, getQualityPreset('medium', controller.getHardwareCapabilities()).maxDpr);
+
+  // Brief high-FPS spike during post-downgrade upgrade hold (4s) must NOT bounce immediately back up
+  for (let i = 0; i < 120; i++) {
+    controller.sampleFrame(1 / 60); // 2.0s elapsed < 4.0s hold
+  }
+  assert.equal(controller.getTier(), 'medium');
+
+  // Sustained 60 FPS beyond hold + upgrade sustain promotes smoothly back to 'high'
+  for (let i = 0; i < 300; i++) {
+    controller.sampleFrame(1 / 60); // +5.0s elapsed
+  }
+  assert.equal(controller.getTier(), 'high');
+  assert.equal(events[events.length - 1].reason, 'fps_headroom');
+});
+
 
 
 

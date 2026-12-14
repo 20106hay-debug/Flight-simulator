@@ -40,7 +40,8 @@ import {
   LowAltWakeInstancedSystem,
   WingtipVortexRibbonSystem,
   MachVaporConeSystem,
-  DynamicResolutionScaler,
+  AdaptiveQualityController,
+  QualityPresetConfig,
   computeTireSkidTrigger,
   computeAeroVaporState,
   computeLowAltWakeTrigger,
@@ -75,7 +76,6 @@ import { HangarModal } from './components/HangarModal';
 import { MiniMapRadar } from './components/MiniMapRadar';
 import { LiveMinimapPanel } from './components/LiveMinimapPanel';
 import { soundEngine } from './audio/soundEffects';
-import { downloadStandaloneHtml } from './utils/exportStandaloneHtml';
 import { optimizeMapLocally, planOfflineAiRoute } from './utils/offlineFlightPlanner';
 import {
   ContinuousSceneryStatus,
@@ -1084,7 +1084,9 @@ export default function App() {
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFShadowMap ?? THREE.BasicShadowMap;
     setMaxAircraftTextureAnisotropy(renderer.capabilities.getMaxAnisotropy());
-    const resScaler = new DynamicResolutionScaler(renderer, isSoftwareGl);
+    renderer.setPixelRatio(
+      isSoftwareGl ? 1.0 : Math.min(window.devicePixelRatio || 1, isMobileViewport ? 1.25 : 1.5)
+    );
     renderer.setSize(vw, vh);
     renderer.domElement.style.touchAction = 'none';
 
@@ -1191,6 +1193,20 @@ export default function App() {
     });
     geoTerrain.setDynamicBuildings(dynamicBuildingsRef.current);
     scene.add(geoTerrain.group);
+
+    let activeQualityPreset!: QualityPresetConfig;
+    const applyQualityPreset = (preset: QualityPresetConfig) => {
+      activeQualityPreset = preset;
+      geoTerrain.setQualityConfig(preset);
+      const shadowEnabled = !isSoftwareGl && preset.enableShadows;
+      renderer.shadowMap.enabled = shadowEnabled;
+      sunLight.castShadow = shadowEnabled;
+    };
+    const qualityController = new AdaptiveQualityController(renderer, {
+      isSoftwareGl,
+      onTierChange: (preset) => applyQualityPreset(preset),
+    });
+    activeQualityPreset = qualityController.getPreset();
 
     // 1c. Real-World 1:1 Meter Airport Runways (terrain-aligned height + pulsating additive lights)
     const airportBundles = buildGlobalAirportRunwayBundles(GLOBAL_AIRPORTS, {
@@ -2272,6 +2288,7 @@ export default function App() {
         lightingState: atmo,
         visible: clouds360Visible,
         opacityScale: clouds360OpacityScale,
+        densityScale: activeQualityPreset.cloudDensityScale,
       });
       sceneFog.density = atmo.fogDensity + (clouds360Visible ? cloud360Immersion.fogDensityBoost : 0);
       prevInCloudFactor = clouds360Visible ? cloud360Immersion.inCloudFactor : 0;
@@ -2301,6 +2318,7 @@ export default function App() {
         lightningFlash: postWx.lightningFlash,
         daylightFactor: atmo.daylightFactor,
         inCockpit: activeCamModeForWx === 'cockpit',
+        densityScale: activeQualityPreset.vfxDensityScale,
       });
 
       const horizonDistSq = (isMap3d ? 28000 : 260000) * (isMap3d ? 28000 : 260000);
@@ -2649,6 +2667,7 @@ export default function App() {
       const emitWingtip =
         vaporState.emitWingtipVortex ||
         (!state.isOnGround && Math.abs(state.aoaDeg) > wingtipTriggerDeg && (state.iasKnots > 110 || Boolean(state.cobraMode)));
+      const contrailStepModulo = Math.max(2, activeQualityPreset.contrailStepModulo);
       if (emitWingtip) {
         const effVortexInt = Math.max(vaporState.vortexIntensity, Math.min(1, (Math.abs(state.aoaDeg) - wingtipTriggerDeg) / 10));
         const vortexHalfWidth = 0.2 + effVortexInt * 0.24;
@@ -2663,7 +2682,7 @@ export default function App() {
           .addScaledVector(_vForward, -aeroGeo.tipZOffsetM);
         wingtipVortexRibbons.emit(_tmpTipLeftPos, _tmpTipRightPos, _vRight, Math.max(0.25, effVortexInt), vortexAge, vortexHalfWidth);
 
-        if (contrailCounter % 2 === 0 && aeroGeo.lexOffsets && (Math.abs(state.aoaDeg) > 12 || state.cobraMode)) {
+        if (contrailCounter % contrailStepModulo === 0 && aeroGeo.lexOffsets && (Math.abs(state.aoaDeg) > 12 || state.cobraMode)) {
           const vortexScale = 0.24 + effVortexInt * 0.28;
           for (let i = 0; i < aeroGeo.lexOffsets.length; i++) {
             const lex = aeroGeo.lexOffsets[i];
@@ -2687,7 +2706,7 @@ export default function App() {
       }
       wingtipVortexRibbons.update(dt, origin);
 
-      if (vaporState.emitContrail && contrailCounter % 3 === 0) {
+      if (vaporState.emitContrail && contrailCounter % contrailStepModulo === 0) {
         const cScale = 0.36 + vaporState.contrailIntensity * 0.28;
         const cAge = 1.6 + vaporState.contrailIntensity * 1.1;
         for (let i = 0; i < aeroGeo.engineNozzleOffsets.length; i++) {
@@ -2704,7 +2723,7 @@ export default function App() {
         !isReplaying &&
         state.throttle > 0.08 &&
         (state.airDensityRatio ?? 1) > 0.012 &&
-        contrailCounter % 2 === 0
+        contrailCounter % contrailStepModulo === 0
       ) {
         // Dense lower-atmosphere / stratospheric LOX-ammonia XLR99 exhaust smoke trail (tapers out in near-vacuum > 30 km)
         const denseAtmoFactor = Math.min(1, Math.pow(state.airDensityRatio ?? 1, 0.35));
@@ -2791,7 +2810,7 @@ export default function App() {
           isOnWater: Boolean(state.isOnWater),
         }
       );
-      if (wakeTrigger.active && (state.isOnWater || contrailCounter % 2 === 0)) {
+      if (wakeTrigger.active && (state.isOnWater || contrailCounter % contrailStepModulo === 0)) {
         _tmpWakeGroundPos.copy(origin).addScaledVector(_earthUp, -(state.altitudeMeters + effectiveDrop));
         lowAltWakeSystem.emit(_tmpWakeGroundPos, _earthUp, _vRight, _vForward, wakeTrigger.intensity, isWakeOcean);
       }
@@ -3575,7 +3594,7 @@ export default function App() {
       }
 
       skyDome.mesh.position.copy(camera.position);
-      resScaler.sampleFrame(dt);
+      qualityController.sampleFrame(dt);
       renderer.render(scene, camera);
       afterDraw(tick);
     }
@@ -4379,16 +4398,6 @@ export default function App() {
     ? '背景:3D衛星'
     : '背景:2D衛星';
 
-  const handleExportGitHubHtml = useCallback(() => {
-    void downloadStandaloneHtml((notice) => {
-      showHudNotice(
-        notice.message,
-        notice.stage === 'error' ? 'amber' : notice.stage === 'done' ? 'emerald' : 'sky',
-        notice.stage === 'building' ? 6000 : 4500
-      );
-    });
-  }, [showHudNotice]);
-
   const handleCycleBackground = useCallback(() => {
     if (!hasActiveMaps) {
       setBgMode('globe_3d');
@@ -4673,7 +4682,6 @@ export default function App() {
           gearDown={flightSurfaces.gearDown}
           flapsLevel={flightSurfaces.flapsLevel}
           wheelBrakes={flightSurfaces.wheelBrakes}
-          onExportStandalone={handleExportGitHubHtml}
           isMuted={isMuted}
           onToggleMute={handleToggleMute}
           audioVolume={audioVolume}
@@ -4930,7 +4938,6 @@ export default function App() {
             setIsLauncherOpen(false);
             setIsHangarOpen(true);
           }}
-          onExportStandalone={handleExportGitHubHtml}
           isMuted={isMuted}
           onToggleMute={handleToggleMute}
           credits={credits}

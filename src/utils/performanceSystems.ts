@@ -1102,6 +1102,518 @@ export class DynamicResolutionScaler {
   }
 }
 
+export type QualityTier = 'low' | 'medium' | 'high' | 'ultra';
+
+export type GpuTierHint = 'software' | 'low' | 'mid' | 'high';
+
+export interface DeviceHardwareCapabilities {
+  cores: number;
+  memoryGb: number | null;
+  isMobile: boolean;
+  rawDpr: number;
+  isSoftwareGl: boolean;
+  gpuRenderer: string;
+  gpuTierHint: GpuTierHint;
+}
+
+export interface QualityPresetConfig {
+  tier: QualityTier;
+  label: string;
+  maxDpr: number;
+  terrainInnerSegs: number;
+  terrainOuterSegs: number;
+  demPrefetchIntervalFrames: number;
+  demMaxPending: number;
+  terrainInnerRebuildBudget: number;
+  terrainOuterRebuildBudget: number;
+  maxPendingTiles: number;
+  buildingFullRadiusM: number;
+  buildingLandmarkRadiusM: number;
+  maxDynamicBuildings: number;
+  sceneryLodM: number;
+  propLodM: number;
+  enableTerrainBump: boolean;
+  enableShadows: boolean;
+  oceanDetailLevel: number;
+  cloudDensityScale: number;
+  vfxDensityScale: number;
+  contrailStepModulo: number;
+}
+
+export type QualityChangeReason = 'hardware' | 'fps_drop' | 'fps_headroom' | 'manual';
+
+export interface AdaptiveQualitySnapshot {
+  tier: QualityTier;
+  slidingAvgFps: number;
+  cooldownRemainingSec: number;
+  upgradeHoldRemainingSec: number;
+  capabilities: DeviceHardwareCapabilities;
+  preset: QualityPresetConfig;
+}
+
+const QUALITY_TIER_ORDER: readonly QualityTier[] = ['low', 'medium', 'high', 'ultra'];
+
+export function classifyGpuRendererTier(
+  gpuRenderer: string,
+  isSoftwareGl: boolean
+): GpuTierHint {
+  if (isSoftwareGl) return 'software';
+  const r = (gpuRenderer || '').toLowerCase();
+  if (
+    r.includes('swiftshader') ||
+    r.includes('llvmpipe') ||
+    r.includes('software') ||
+    r.includes('microsoft basic render')
+  ) {
+    return 'software';
+  }
+  if (
+    /\b(rtx|gtx|radeon rx|radeon pro|arc a|arc b|apple m[1-9]|apple gpu|adreno \(tm\) 7[3-9]\d|adreno 7[3-9]\d|mali-g7[7-9]|mali-g71[0-9]|immortalis|xclipse)\b/.test(
+      r
+    )
+  ) {
+    return 'high';
+  }
+  if (
+    /\b(mali-4|mali-t|mali-g5[12]|mali-g3|adreno \(tm\) [345]\d\d|adreno \(tm\) 61\d|adreno 61\d|powervr|vivante|tegra|hd graphics [2345]\d\d\d)\b/.test(
+      r
+    )
+  ) {
+    return 'low';
+  }
+  return 'mid';
+}
+
+export function detectDeviceHardwareCapabilities(
+  renderer?: THREE.WebGLRenderer,
+  isSoftwareGlOverride?: boolean
+): DeviceHardwareCapabilities {
+  const nav =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { deviceMemory?: number })
+      : undefined;
+  const win = typeof window !== 'undefined' ? window : undefined;
+
+  const cores =
+    nav && typeof nav.hardwareConcurrency === 'number' && Number.isFinite(nav.hardwareConcurrency)
+      ? Math.max(1, Math.round(nav.hardwareConcurrency))
+      : 4;
+  const memoryGb =
+    nav && typeof nav.deviceMemory === 'number' && Number.isFinite(nav.deviceMemory)
+      ? nav.deviceMemory
+      : null;
+
+  const ua = nav?.userAgent ?? '';
+  const touchPoints = nav?.maxTouchPoints ?? 0;
+  const minDim = win
+    ? Math.min(win.innerWidth || 9999, win.innerHeight || 9999)
+    : 9999;
+  const isMobile =
+    /Mobi|Android|iPhone|iPad|iPod/i.test(ua) || (touchPoints > 0 && minDim < 1024);
+  const rawDpr =
+    win && typeof win.devicePixelRatio === 'number' && Number.isFinite(win.devicePixelRatio)
+      ? Math.max(0.5, win.devicePixelRatio)
+      : 1;
+
+  let gpuRenderer = '';
+  try {
+    const gl = renderer?.getContext?.();
+    if (gl && typeof gl.getExtension === 'function') {
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      if (dbg) {
+        gpuRenderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+      }
+      if (!gpuRenderer) {
+        gpuRenderer = String(gl.getParameter(gl.RENDERER) || '');
+      }
+    }
+  } catch {
+    gpuRenderer = '';
+  }
+
+  const detectedSoftware =
+    Boolean(isSoftwareGlOverride) ||
+    /swiftshader|llvmpipe|software|microsoft basic render/i.test(gpuRenderer);
+  const gpuTierHint = classifyGpuRendererTier(gpuRenderer, detectedSoftware);
+
+  return {
+    cores,
+    memoryGb,
+    isMobile,
+    rawDpr,
+    isSoftwareGl: detectedSoftware,
+    gpuRenderer,
+    gpuTierHint,
+  };
+}
+
+export function classifyInitialQualityTier(caps: DeviceHardwareCapabilities): QualityTier {
+  if (caps.isSoftwareGl || caps.gpuTierHint === 'software') {
+    return 'low';
+  }
+
+  if (caps.isMobile) {
+    if (
+      caps.gpuTierHint === 'low' ||
+      caps.cores <= 4 ||
+      (caps.memoryGb !== null && caps.memoryGb <= 3)
+    ) {
+      return 'low';
+    }
+    if (
+      caps.gpuTierHint === 'high' &&
+      caps.cores >= 6 &&
+      (caps.memoryGb === null || caps.memoryGb >= 6)
+    ) {
+      return 'high';
+    }
+    return 'medium';
+  }
+
+  // Desktop / Laptop
+  if (
+    caps.gpuTierHint === 'low' ||
+    caps.cores <= 2 ||
+    (caps.memoryGb !== null && caps.memoryGb <= 4)
+  ) {
+    return 'medium';
+  }
+  if (
+    caps.gpuTierHint === 'high' &&
+    caps.cores >= 8 &&
+    (caps.memoryGb === null || caps.memoryGb >= 8)
+  ) {
+    return 'ultra';
+  }
+  if (caps.cores >= 4) {
+    return 'high';
+  }
+  return 'medium';
+}
+
+export function getQualityPreset(
+  tier: QualityTier,
+  caps: Pick<DeviceHardwareCapabilities, 'isMobile' | 'rawDpr' | 'isSoftwareGl'>
+): QualityPresetConfig {
+  const rawDpr = Math.max(0.75, Number.isFinite(caps.rawDpr) ? caps.rawDpr : 1.0);
+
+  if (tier === 'low') {
+    const dpr = caps.isSoftwareGl ? 1.0 : 0.85;
+    return {
+      tier: 'low',
+      label: '省電流暢',
+      maxDpr: dpr,
+      terrainInnerSegs: 16,
+      terrainOuterSegs: 8,
+      demPrefetchIntervalFrames: 96,
+      demMaxPending: 2,
+      terrainInnerRebuildBudget: 2,
+      terrainOuterRebuildBudget: 1,
+      maxPendingTiles: 2,
+      buildingFullRadiusM: 14000,
+      buildingLandmarkRadiusM: 32000,
+      maxDynamicBuildings: 240,
+      sceneryLodM: 16000,
+      propLodM: 10000,
+      enableTerrainBump: false,
+      enableShadows: false,
+      oceanDetailLevel: 0.35,
+      cloudDensityScale: 0.45,
+      vfxDensityScale: 0.4,
+      contrailStepModulo: 6,
+    };
+  }
+
+  if (tier === 'medium') {
+    const targetCap = caps.isMobile ? 1.05 : 1.25;
+    const dpr = caps.isSoftwareGl ? 1.0 : Number(Math.min(rawDpr, targetCap).toFixed(2));
+    return {
+      tier: 'medium',
+      label: '均衡畫質',
+      maxDpr: dpr,
+      terrainInnerSegs: 22,
+      terrainOuterSegs: 12,
+      demPrefetchIntervalFrames: 60,
+      demMaxPending: 3,
+      terrainInnerRebuildBudget: 3,
+      terrainOuterRebuildBudget: 2,
+      maxPendingTiles: 4,
+      buildingFullRadiusM: 22000,
+      buildingLandmarkRadiusM: 46000,
+      maxDynamicBuildings: 480,
+      sceneryLodM: 24000,
+      propLodM: 16000,
+      enableTerrainBump: true,
+      enableShadows: !caps.isSoftwareGl,
+      oceanDetailLevel: 0.6,
+      cloudDensityScale: 0.7,
+      vfxDensityScale: 0.65,
+      contrailStepModulo: 4,
+    };
+  }
+
+  if (tier === 'high') {
+    const targetCap = caps.isMobile ? 1.25 : 1.45;
+    const dpr = caps.isSoftwareGl ? 1.0 : Number(Math.min(rawDpr, targetCap).toFixed(2));
+    return {
+      tier: 'high',
+      label: '高畫質',
+      maxDpr: dpr,
+      terrainInnerSegs: 30,
+      terrainOuterSegs: 16,
+      demPrefetchIntervalFrames: 32,
+      demMaxPending: 4,
+      terrainInnerRebuildBudget: 6,
+      terrainOuterRebuildBudget: 3,
+      maxPendingTiles: 8,
+      buildingFullRadiusM: 30000,
+      buildingLandmarkRadiusM: 60000,
+      maxDynamicBuildings: 760,
+      sceneryLodM: 32000,
+      propLodM: 22000,
+      enableTerrainBump: true,
+      enableShadows: !caps.isSoftwareGl,
+      oceanDetailLevel: 0.85,
+      cloudDensityScale: 0.9,
+      vfxDensityScale: 0.85,
+      contrailStepModulo: 3,
+    };
+  }
+
+  // 'ultra'
+  const targetCap = caps.isMobile ? 1.35 : 1.5;
+  const dpr = caps.isSoftwareGl ? 1.0 : Number(Math.min(rawDpr, targetCap).toFixed(2));
+  return {
+    tier: 'ultra',
+    label: '極致寫實',
+    maxDpr: dpr,
+    terrainInnerSegs: 36,
+    terrainOuterSegs: 18,
+    demPrefetchIntervalFrames: 20,
+    demMaxPending: 6,
+    terrainInnerRebuildBudget: 25,
+    terrainOuterRebuildBudget: 4,
+    maxPendingTiles: 16,
+    buildingFullRadiusM: 38000,
+    buildingLandmarkRadiusM: 74000,
+    maxDynamicBuildings: 1024,
+    sceneryLodM: 38000,
+    propLodM: 26000,
+    enableTerrainBump: true,
+    enableShadows: !caps.isSoftwareGl,
+    oceanDetailLevel: 1.0,
+    cloudDensityScale: 1.0,
+    vfxDensityScale: 1.0,
+    contrailStepModulo: 2,
+  };
+}
+
+export interface AdaptiveQualityControllerOptions {
+  isSoftwareGl?: boolean;
+  capabilitiesOverride?: DeviceHardwareCapabilities;
+  initialTierOverride?: QualityTier;
+  maxTierOverride?: QualityTier;
+  downgradeFpsThreshold?: number;
+  upgradeFpsThreshold?: number;
+  downgradeSustainSec?: number;
+  upgradeSustainSec?: number;
+  downgradeCooldownSec?: number;
+  upgradeCooldownSec?: number;
+  postDowngradeUpgradeHoldSec?: number;
+  minSampleFrames?: number;
+  onTierChange?: (preset: QualityPresetConfig, reason: QualityChangeReason) => void;
+}
+
+/**
+ * Hardware-seeded + sliding-window FPS adaptive quality controller.
+ * Drops quality tier smoothly when sustained FPS < 35, steps back up when FPS > 52
+ * with hysteresis and anti-oscillation cooldowns, and allocates zero objects per frame.
+ */
+export class AdaptiveQualityController {
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly capabilities: DeviceHardwareCapabilities;
+  private readonly maxTierIdx: number;
+  private readonly downgradeFpsThreshold: number;
+  private readonly upgradeFpsThreshold: number;
+  private readonly downgradeSustainSec: number;
+  private readonly upgradeSustainSec: number;
+  private readonly downgradeCooldownSec: number;
+  private readonly upgradeCooldownSec: number;
+  private readonly postDowngradeUpgradeHoldSec: number;
+  private readonly minSampleFrames: number;
+  private readonly onTierChange?: (preset: QualityPresetConfig, reason: QualityChangeReason) => void;
+
+  private readonly windowSize = 45;
+  private readonly dtRing = new Float32Array(45);
+  private ringHead = 0;
+  private ringCount = 0;
+  private ringSumSec = 0;
+  private slidingAvgFps = 60;
+
+  private lowFpsAccumSec = 0;
+  private highFpsAccumSec = 0;
+  private actionCooldownSec = 0;
+  private upgradeHoldSec = 0;
+
+  private currentTierIdx: number;
+  private currentPreset: QualityPresetConfig;
+
+  constructor(renderer: THREE.WebGLRenderer, options?: AdaptiveQualityControllerOptions) {
+    this.renderer = renderer;
+    this.capabilities =
+      options?.capabilitiesOverride ??
+      detectDeviceHardwareCapabilities(renderer, options?.isSoftwareGl);
+
+    const maxTier: QualityTier =
+      options?.maxTierOverride ?? (this.capabilities.isMobile ? 'high' : 'ultra');
+    this.maxTierIdx = Math.max(0, QUALITY_TIER_ORDER.indexOf(maxTier));
+
+    const detectedTier =
+      options?.initialTierOverride ?? classifyInitialQualityTier(this.capabilities);
+    this.currentTierIdx = Math.min(
+      this.maxTierIdx,
+      Math.max(0, QUALITY_TIER_ORDER.indexOf(detectedTier))
+    );
+
+    this.downgradeFpsThreshold = options?.downgradeFpsThreshold ?? 35;
+    this.upgradeFpsThreshold = options?.upgradeFpsThreshold ?? 52;
+    this.downgradeSustainSec = options?.downgradeSustainSec ?? 2.0;
+    this.upgradeSustainSec = options?.upgradeSustainSec ?? 4.5;
+    this.downgradeCooldownSec = options?.downgradeCooldownSec ?? 4.0;
+    this.upgradeCooldownSec = options?.upgradeCooldownSec ?? 5.0;
+    this.postDowngradeUpgradeHoldSec = options?.postDowngradeUpgradeHoldSec ?? 10.0;
+    this.minSampleFrames = Math.max(4, Math.min(this.windowSize, options?.minSampleFrames ?? 20));
+    this.onTierChange = options?.onTierChange;
+
+    const initTier = QUALITY_TIER_ORDER[this.currentTierIdx];
+    this.currentPreset = getQualityPreset(initTier, this.capabilities);
+    this.renderer.setPixelRatio(this.currentPreset.maxDpr);
+    this.onTierChange?.(this.currentPreset, 'hardware');
+  }
+
+  public getTier(): QualityTier {
+    return this.currentPreset.tier;
+  }
+
+  public getPreset(): QualityPresetConfig {
+    return this.currentPreset;
+  }
+
+  public getHardwareCapabilities(): DeviceHardwareCapabilities {
+    return this.capabilities;
+  }
+
+  public getSlidingAvgFps(): number {
+    return this.slidingAvgFps;
+  }
+
+  public getSnapshot(): AdaptiveQualitySnapshot {
+    return {
+      tier: this.currentPreset.tier,
+      slidingAvgFps: Number(this.slidingAvgFps.toFixed(1)),
+      cooldownRemainingSec: Number(Math.max(0, this.actionCooldownSec).toFixed(2)),
+      upgradeHoldRemainingSec: Number(Math.max(0, this.upgradeHoldSec).toFixed(2)),
+      capabilities: this.capabilities,
+      preset: this.currentPreset,
+    };
+  }
+
+  public setTier(tier: QualityTier, reason: QualityChangeReason = 'manual'): boolean {
+    const nextIdx = Math.min(
+      this.maxTierIdx,
+      Math.max(0, QUALITY_TIER_ORDER.indexOf(tier))
+    );
+    if (nextIdx === this.currentTierIdx) return false;
+    this.currentTierIdx = nextIdx;
+    this.currentPreset = getQualityPreset(QUALITY_TIER_ORDER[nextIdx], this.capabilities);
+    this.renderer.setPixelRatio(this.currentPreset.maxDpr);
+    this.lowFpsAccumSec = 0;
+    this.highFpsAccumSec = 0;
+    this.onTierChange?.(this.currentPreset, reason);
+    return true;
+  }
+
+  public sampleFrame(rawDt: number): boolean {
+    const dt = Math.max(0.004, Math.min(0.25, Number.isFinite(rawDt) ? rawDt : 0.016));
+
+    if (this.ringCount === this.windowSize) {
+      this.ringSumSec -= this.dtRing[this.ringHead];
+    } else {
+      this.ringCount++;
+    }
+    this.dtRing[this.ringHead] = dt;
+    this.ringSumSec += dt;
+    this.ringHead = (this.ringHead + 1) % this.windowSize;
+
+    if (this.ringSumSec > 0.001) {
+      this.slidingAvgFps = this.ringCount / this.ringSumSec;
+    }
+
+    if (this.actionCooldownSec > 0) {
+      this.actionCooldownSec = Math.max(0, this.actionCooldownSec - dt);
+    }
+    if (this.upgradeHoldSec > 0) {
+      this.upgradeHoldSec = Math.max(0, this.upgradeHoldSec - dt);
+    }
+
+    if (this.capabilities.isSoftwareGl || this.ringCount < this.minSampleFrames) {
+      return false;
+    }
+
+    if (this.actionCooldownSec > 0) {
+      return false;
+    }
+
+    // Track sustained low-FPS or headroom durations
+    if (this.slidingAvgFps < this.downgradeFpsThreshold) {
+      this.lowFpsAccumSec += dt;
+      this.highFpsAccumSec = Math.max(0, this.highFpsAccumSec - dt * 2);
+    } else if (this.slidingAvgFps > this.upgradeFpsThreshold) {
+      this.highFpsAccumSec += dt;
+      this.lowFpsAccumSec = Math.max(0, this.lowFpsAccumSec - dt * 2);
+    } else {
+      // Hysteresis deadband [35 .. 52]: decay accumulators smoothly
+      this.lowFpsAccumSec = Math.max(0, this.lowFpsAccumSec - dt);
+      this.highFpsAccumSec = Math.max(0, this.highFpsAccumSec - dt);
+    }
+
+    if (this.lowFpsAccumSec >= this.downgradeSustainSec && this.currentTierIdx > 0) {
+      this.currentTierIdx--;
+      this.currentPreset = getQualityPreset(
+        QUALITY_TIER_ORDER[this.currentTierIdx],
+        this.capabilities
+      );
+      this.renderer.setPixelRatio(this.currentPreset.maxDpr);
+      this.lowFpsAccumSec = 0;
+      this.highFpsAccumSec = 0;
+      this.actionCooldownSec = this.downgradeCooldownSec;
+      this.upgradeHoldSec = this.postDowngradeUpgradeHoldSec;
+      this.onTierChange?.(this.currentPreset, 'fps_drop');
+      return true;
+    }
+
+    if (
+      this.upgradeHoldSec <= 0 &&
+      this.highFpsAccumSec >= this.upgradeSustainSec &&
+      this.currentTierIdx < this.maxTierIdx
+    ) {
+      this.currentTierIdx++;
+      this.currentPreset = getQualityPreset(
+        QUALITY_TIER_ORDER[this.currentTierIdx],
+        this.capabilities
+      );
+      this.renderer.setPixelRatio(this.currentPreset.maxDpr);
+      this.lowFpsAccumSec = 0;
+      this.highFpsAccumSec = 0;
+      this.actionCooldownSec = this.upgradeCooldownSec;
+      this.onTierChange?.(this.currentPreset, 'fps_headroom');
+      return true;
+    }
+
+    return false;
+  }
+}
+
 export interface LowAltWakeTrigger {
   active: boolean;
   intensity: number;

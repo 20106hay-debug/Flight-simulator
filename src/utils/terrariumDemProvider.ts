@@ -295,7 +295,7 @@ export class GlobalTerrariumDemManager {
   private readonly failedAt = new Map<string, number>();
   private readonly listeners = new Set<(tile: { z: number; x: number; y: number }) => void>();
   private readonly maxCacheTiles: number;
-  private readonly maxPending: number;
+  private maxPending: number;
   private readonly failureCooldownMs: number;
   private readonly fetcher: DemTileFetcher;
   private readonly zoom: number;
@@ -326,6 +326,11 @@ export class GlobalTerrariumDemManager {
 
   public isEnabled(): boolean {
     return this.enabled;
+  }
+
+  public setMaxPending(maxPending: number): void {
+    if (!Number.isFinite(maxPending)) return;
+    this.maxPending = Math.max(1, Math.min(8, Math.round(maxPending)));
   }
 
   public onTileLoaded(

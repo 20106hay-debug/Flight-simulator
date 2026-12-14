@@ -158,4 +158,97 @@ test('DynamicResolutionScaler caps mobile viewport devicePixelRatio at <= 1.35',
   }
 });
 
+test('index.html embeds zero-delay dark avionics boot splash inside #root and main.tsx dismisses it smoothly', () => {
+  const indexHtml = fs.readFileSync(path.join(WORKSPACE_ROOT, 'index.html'), 'utf8');
+  const mainTsx = fs.readFileSync(path.join(WORKSPACE_ROOT, 'src/main.tsx'), 'utf8');
 
+  assert.match(indexHtml, /background-color:\s*#030712/);
+  assert.match(indexHtml, /<div id="root">\s*<div id="flight-boot-splash"/);
+  assert.match(indexHtml, /id="fbs-pct-text"/);
+  assert.match(indexHtml, /id="fbs-bar-fill"/);
+  assert.match(indexHtml, /id="fbs-tip-text"/);
+  assert.match(indexHtml, /window\.__finishFlightBootSplash\s*=/);
+  assert.match(indexHtml, /if\s*\(pct\s*>\s*90\)\s*pct\s*=\s*90/);
+
+  assert.match(mainTsx, /getElementById\('flight-boot-splash'\)/);
+  assert.match(mainTsx, /__finishFlightBootSplash/);
+});
+
+test('touchDeviceLayout classifies iPad, iKKO MindOne, phone landscape/portrait, and computes non-overlapping metrics', async () => {
+  const { detectTouchDeviceKind, computeTouchLayoutMetrics, TOUCH_DEVICE_PRESETS } = await import(
+    './touchDeviceLayout'
+  );
+
+  assert.equal(detectTouchDeviceKind(1024, 768, true), 'ipad');
+  assert.equal(detectTouchDeviceKind(768, 1024, true), 'ipad');
+  assert.equal(detectTouchDeviceKind(400, 432, true), 'ikko_mindone');
+  assert.equal(detectTouchDeviceKind(380, 400, true), 'ikko_mindone');
+  assert.equal(detectTouchDeviceKind(844, 390, true), 'phone_landscape');
+  assert.equal(detectTouchDeviceKind(390, 844, true), 'phone_portrait');
+  assert.equal(detectTouchDeviceKind(1440, 900, false), 'desktop');
+
+  assert.deepEqual(
+    TOUCH_DEVICE_PRESETS.map((p) => p.id),
+    ['auto', 'ipad', 'ikko_mindone', 'phone_landscape', 'phone_portrait']
+  );
+
+  const mindOne = computeTouchLayoutMetrics({
+    presetId: 'ikko_mindone',
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  });
+  const ipad = computeTouchLayoutMetrics({
+    presetId: 'ipad',
+    viewportWidth: 390,
+    viewportHeight: 844,
+  });
+  const landscape = computeTouchLayoutMetrics({
+    presetId: 'phone_landscape',
+    viewportWidth: 844,
+    viewportHeight: 390,
+  });
+
+  // Compact MindOne has smaller joystick & shorter throttle than iPad
+  assert.ok(mindOne.joystickSize < ipad.joystickSize);
+  assert.ok(mindOne.throttleHeight < ipad.throttleHeight);
+  assert.equal(mindOne.isSimulated, true);
+  assert.equal(mindOne.frameWidth, 400);
+  assert.equal(mindOne.frameHeight, 432);
+  assert.equal(mindOne.frameScale, 1);
+
+  // Simulating 1024x768 iPad inside a 390px phone scales frame cleanly <= 1 so bezel fits on screen
+  assert.equal(ipad.isSimulated, true);
+  assert.ok(ipad.frameScale > 0.3 && ipad.frameScale < 0.5);
+  assert.ok(ipad.edgeMarginX >= 20);
+
+  // Phone landscape keeps low-profile throttle so horizon stays clear
+  assert.ok(landscape.throttleHeight <= 120);
+  assert.equal(landscape.centerBarWrap, false);
+});
+
+test('TouchFlightControls integrates device preview switcher and removes 輸出網站檔 feature cleanly', () => {
+  const controlsTsx = fs.readFileSync(
+    path.join(WORKSPACE_ROOT, 'src/components/TouchFlightControls.tsx'),
+    'utf8'
+  );
+  const launcherTsx = fs.readFileSync(
+    path.join(WORKSPACE_ROOT, 'src/components/GameLauncherModal.tsx'),
+    'utf8'
+  );
+  const appTsx = fs.readFileSync(path.join(WORKSPACE_ROOT, 'src/App.tsx'), 'utf8');
+
+  assert.match(controlsTsx, /data-testid="device-preview-switcher-mobile"/);
+  assert.match(controlsTsx, /data-testid="device-preview-switcher-desktop"/);
+  assert.match(controlsTsx, /data-testid="device-preview-toggle-btn"/);
+  assert.match(controlsTsx, /device-preview-frame/);
+  assert.match(controlsTsx, /device-preview-exit-btn/);
+
+  // Export website file feature must be completely deleted from UI and App wiring
+  assert.equal(/輸出網站/.test(controlsTsx), false);
+  assert.equal(/onExportStandalone/.test(controlsTsx), false);
+  assert.equal(/export-github-html-btn/.test(controlsTsx), false);
+  assert.equal(/輸出 GitHub/.test(launcherTsx), false);
+  assert.equal(/onExportStandalone/.test(launcherTsx), false);
+  assert.equal(/exportStandaloneHtml|handleExportGitHubHtml|onExportStandalone/.test(appTsx), false);
+  assert.equal(fs.existsSync(path.join(WORKSPACE_ROOT, 'src/utils/exportStandaloneHtml.ts')), false);
+});

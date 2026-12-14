@@ -23,8 +23,20 @@ console.error = (...args: unknown[]) => {
   }
 };
 
-createRoot(document.getElementById('root')!).render(
+const rootEl = document.getElementById('root')!;
+const bootSplashEl = document.getElementById('flight-boot-splash');
+if (bootSplashEl && bootSplashEl.parentElement === rootEl) {
+  document.body.appendChild(bootSplashEl);
+}
+
+createRoot(rootEl).render(
   <AppErrorBoundary>
     <App />
   </AppErrorBoundary>
 );
+
+requestAnimationFrame(() => {
+  requestAnimationFrame(() => {
+    (window as Window & { __finishFlightBootSplash?: () => void }).__finishFlightBootSplash?.();
+  });
+});

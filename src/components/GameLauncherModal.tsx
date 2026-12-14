@@ -6,7 +6,6 @@ import {
   Play,
   Wrench,
   HelpCircle,
-  Download,
   Volume2,
   VolumeX,
   Target,
@@ -33,7 +32,6 @@ interface GameLauncherModalProps {
   onSelectAircraft: (id: string) => void;
   onLaunchFlight: (mode: GameMode, difficulty: FlightDifficulty) => void;
   onOpenHangar: () => void;
-  onExportStandalone: () => void;
   isMuted: boolean;
   onToggleMute: () => void;
   credits: number;
@@ -51,7 +49,6 @@ export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
   onSelectAircraft,
   onLaunchFlight,
   onOpenHangar,
-  onExportStandalone,
   isMuted,
   onToggleMute,
   credits,
@@ -474,60 +471,38 @@ export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
           {activeTab === 'settings' && (
             <div className="flex flex-col gap-4 text-xs">
               <span className="text-xs font-bold text-emerald-400 uppercase tracking-widest">
-                飛行物理難度與單檔導出 (SIMULATOR SETTINGS)
+                飛行物理難度與開放地圖設定 (SIMULATOR SETTINGS)
               </span>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 bg-zinc-900/60 border border-zinc-800 rounded-xl flex flex-col gap-3">
-                  <span className="font-bold text-white text-sm">飛行物理擬真度</span>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => setDifficulty('realistic')}
-                      className={`flex-1 p-3 rounded-lg border text-left transition-all ${
-                        difficulty === 'realistic'
-                          ? 'border-emerald-400 bg-emerald-950/40 text-emerald-200'
-                          : 'border-zinc-800 bg-zinc-900/50 text-zinc-400'
-                      }`}
-                    >
-                      <div className="font-bold">真實物理 (Realistic)</div>
-                      <p className="text-[10px] text-zinc-400 mt-1">
-                        具備真實升力、氣阻、攻角失速抖動與球型地心重力。
-                      </p>
-                    </button>
-
-                    <button
-                      onClick={() => setDifficulty('arcade')}
-                      className={`flex-1 p-3 rounded-lg border text-left transition-all ${
-                        difficulty === 'arcade'
-                          ? 'border-emerald-400 bg-emerald-950/40 text-emerald-200'
-                          : 'border-zinc-800 bg-zinc-900/50 text-zinc-400'
-                      }`}
-                    >
-                      <div className="font-bold">街機輔助 (Arcade)</div>
-                      <p className="text-[10px] text-zinc-400 mt-1">
-                        失速容忍度提升，操控更加平穩容易上手。
-                      </p>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="p-4 bg-zinc-900/60 border border-amber-500/30 rounded-xl flex flex-col justify-between gap-3">
-                  <div>
-                    <span className="font-bold text-amber-300 text-sm">
-                      🌐 輸出 GitHub Pages 網站單檔 (index.html)
-                    </span>
-                    <p className="text-xs text-zinc-400 mt-1.5 leading-relaxed">
-                      下載與預覽畫面 1:1 相同的單一 <code className="text-amber-300">index.html</code>（含真實全球衛星 3D 地球、氣象雲影、黑盒子、Open3DHK 與戰機全功能）。直接上傳到 GitHub Repository 並啟用 Pages 即可上線！
+              <div className="p-4 bg-zinc-900/60 border border-zinc-800 rounded-xl flex flex-col gap-3">
+                <span className="font-bold text-white text-sm">飛行物理擬真度</span>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    onClick={() => setDifficulty('realistic')}
+                    className={`flex-1 p-3 rounded-lg border text-left transition-all ${
+                      difficulty === 'realistic'
+                        ? 'border-emerald-400 bg-emerald-950/40 text-emerald-200'
+                        : 'border-zinc-800 bg-zinc-900/50 text-zinc-400'
+                    }`}
+                  >
+                    <div className="font-bold">真實物理 (Realistic)</div>
+                    <p className="text-[10px] text-zinc-400 mt-1">
+                      具備真實升力、氣阻、攻角失速抖動與球型地心重力。
                     </p>
-                  </div>
+                  </button>
 
                   <button
-                    data-testid="launcher-export-github-btn"
-                    onClick={onExportStandalone}
-                    className="flex items-center justify-center gap-2 py-2.5 px-4 bg-amber-500 hover:bg-amber-400 text-black font-bold rounded-lg transition-all shadow-[0_0_12px_#f59e0b] active:scale-95"
+                    onClick={() => setDifficulty('arcade')}
+                    className={`flex-1 p-3 rounded-lg border text-left transition-all ${
+                      difficulty === 'arcade'
+                        ? 'border-emerald-400 bg-emerald-950/40 text-emerald-200'
+                        : 'border-zinc-800 bg-zinc-900/50 text-zinc-400'
+                    }`}
                   >
-                    <Download className="w-4 h-4" />
-                    <span>輸出 GitHub 網站單檔 (index.html)</span>
+                    <div className="font-bold">街機輔助 (Arcade)</div>
+                    <p className="text-[10px] text-zinc-400 mt-1">
+                      失速容忍度提升，操控更加平穩容易上手。
+                    </p>
                   </button>
                 </div>
               </div>

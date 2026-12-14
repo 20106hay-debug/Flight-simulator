@@ -10,6 +10,7 @@ import {
   getTileFallbackChain,
 } from '../data/openSourceMapCatalog';
 import { isClearedOfAirportCorridors } from '../utils/continuousSceneryStreamer';
+import { QualityPresetConfig } from '../utils/performanceSystems';
 import { GlobalTerrariumDemManager } from '../utils/terrariumDemProvider';
 import { buildSurfaceHeadingQuaternion, latLonToVector3 } from './runwayModel';
 import {
@@ -48,6 +49,7 @@ interface TerrainTileSlot {
   currentKey: string;
   zoom: number;
   segs: number;
+  targetSegs: number;
   targetSatLoaded: number;
 }
 
@@ -173,11 +175,13 @@ export function computeForwardPrefetchCoords(
 export function computeBuildingLodTier(
   distMeters: number,
   isLandmark: boolean,
-  isLowPower: boolean
+  isLowPower: boolean,
+  fullRadiusOverride?: number,
+  landmarkRadiusOverride?: number
 ): boolean {
   if (!Number.isFinite(distMeters) || distMeters < 0) return false;
-  const fullRadius = isLowPower ? 26000 : 36000;
-  const landmarkRadius = isLowPower ? 52000 : 72000;
+  const fullRadius = fullRadiusOverride ?? (isLowPower ? 26000 : 36000);
+  const landmarkRadius = landmarkRadiusOverride ?? (isLowPower ? 52000 : 72000);
   if (distMeters <= fullRadius) return true;
   if (isLandmark && distMeters <= landmarkRadius) return true;
   return false;
@@ -237,6 +241,18 @@ export class GeoTerrainSystem {
   private readonly maxDynamicBuildings = 1024;
   private readonly maxDynamicSpires = 256;
   private readonly isLowPower: boolean;
+  private terrainInnerSegs: number;
+  private terrainOuterSegs: number;
+  private demPrefetchIntervalFrames: number;
+  private innerRebuildBudget: number;
+  private outerRebuildBudget: number;
+  private dynamicMaxPendingTiles: number;
+  private buildingFullRadiusM: number;
+  private buildingLandmarkRadiusM: number;
+  private dynamicBuildingRenderCap: number;
+  private sceneryLodRadiusM: number;
+  private propLodRadiusM: number;
+  private enableTerrainBump: boolean;
   private readonly dynamicBuckets: DynamicRegionBucket[] = [];
   private readonly airportPropBuckets: AirportPropBucket[] = [];
   private lodDirty = true;
@@ -341,7 +357,19 @@ export class GeoTerrainSystem {
         typeof navigator !== 'undefined' &&
         (navigator.maxTouchPoints ?? 0) > 0 &&
         Math.min(window.innerWidth || 9999, window.innerHeight || 9999) < 900);
-    this.uOceanDetailLevel.value = isSoftwareGl ? 0.5 : this.isLowPower ? 0.6 : 1.0;
+    this.uOceanDetailLevel.value = isSoftwareGl ? 0.35 : this.isLowPower ? 0.6 : 1.0;
+    this.terrainInnerSegs = isSoftwareGl ? 16 : this.isLowPower ? 24 : 36;
+    this.terrainOuterSegs = isSoftwareGl ? 8 : this.isLowPower ? 12 : 18;
+    this.demPrefetchIntervalFrames = isSoftwareGl ? 96 : this.isLowPower ? 60 : 32;
+    this.innerRebuildBudget = isSoftwareGl ? 2 : this.isLowPower ? 3 : 25;
+    this.outerRebuildBudget = isSoftwareGl ? 1 : this.isLowPower ? 2 : 4;
+    this.dynamicMaxPendingTiles = this.isLowPower ? 4 : 16;
+    this.buildingFullRadiusM = isSoftwareGl ? 14000 : this.isLowPower ? 26000 : 36000;
+    this.buildingLandmarkRadiusM = isSoftwareGl ? 32000 : this.isLowPower ? 52000 : 72000;
+    this.dynamicBuildingRenderCap = isSoftwareGl ? 240 : this.isLowPower ? 520 : this.maxDynamicBuildings;
+    this.sceneryLodRadiusM = isSoftwareGl ? 16000 : this.isLowPower ? 26000 : 38000;
+    this.propLodRadiusM = isSoftwareGl ? 10000 : this.isLowPower ? 18000 : 26000;
+    this.enableTerrainBump = !this.isLowPower && !isSoftwareGl;
     this.maxCacheSize = this.isLowPower ? 160 : 240;
     this.maxAnisotropy = Math.max(1, Math.min(this.isLowPower ? 4 : 16, maxAnisotropy));
     this.textureLoader.setCrossOrigin('anonymous');
@@ -369,14 +397,14 @@ export class GeoTerrainSystem {
     }
 
     // LOD 0: 5x5 high-detail tiles at zoom 13 (~22km x 22km around aircraft)
-    const innerSegs = this.isLowPower ? 24 : 36;
-    const outerSegs = this.isLowPower ? 12 : 18;
     for (let i = 0; i < 25; i++) {
-      this.innerSlots.push(this.createTileSlot(13, innerSegs, 0, !this.isLowPower));
+      this.innerSlots.push(
+        this.createTileSlot(13, this.terrainInnerSegs, 0, this.enableTerrainBump)
+      );
     }
     // LOD 1: 5x5 outer horizon skirt at zoom 11 (~88km x 88km continuous elevation)
     for (let i = 0; i < 25; i++) {
-      this.outerSlots.push(this.createTileSlot(11, outerSegs, 4, false));
+      this.outerSlots.push(this.createTileSlot(11, this.terrainOuterSegs, 4, false));
     }
 
     // Pre-build spatial airport prop buckets (for distance LOD culling) + global city buildings
@@ -883,8 +911,95 @@ float geoShoreFoam = 0.0;
       currentKey: '',
       zoom,
       segs,
+      targetSegs: segs,
       targetSatLoaded: 0,
     };
+  }
+
+  public setQualityConfig(preset: QualityPresetConfig): void {
+    this.demManager.setMaxPending(preset.demMaxPending);
+    this.demPrefetchIntervalFrames = Math.max(12, Math.round(preset.demPrefetchIntervalFrames));
+    this.innerRebuildBudget = Math.max(1, Math.round(preset.terrainInnerRebuildBudget));
+    this.outerRebuildBudget = Math.max(1, Math.round(preset.terrainOuterRebuildBudget));
+    this.dynamicMaxPendingTiles = Math.max(1, Math.round(preset.maxPendingTiles));
+    this.uOceanDetailLevel.value = preset.oceanDetailLevel;
+
+    const lodChanged =
+      this.buildingFullRadiusM !== preset.buildingFullRadiusM ||
+      this.buildingLandmarkRadiusM !== preset.buildingLandmarkRadiusM ||
+      this.dynamicBuildingRenderCap !== preset.maxDynamicBuildings ||
+      this.sceneryLodRadiusM !== preset.sceneryLodM ||
+      this.propLodRadiusM !== preset.propLodM;
+
+    this.buildingFullRadiusM = preset.buildingFullRadiusM;
+    this.buildingLandmarkRadiusM = preset.buildingLandmarkRadiusM;
+    this.dynamicBuildingRenderCap = Math.max(
+      16,
+      Math.min(this.maxDynamicBuildings, preset.maxDynamicBuildings)
+    );
+    this.sceneryLodRadiusM = preset.sceneryLodM;
+    this.propLodRadiusM = preset.propLodM;
+
+    if (lodChanged) {
+      this.lodDirty = true;
+    }
+
+    if (this.enableTerrainBump !== preset.enableTerrainBump) {
+      this.enableTerrainBump = preset.enableTerrainBump;
+      const nextBump = preset.enableTerrainBump ? this.terrainBumpTex : null;
+      for (let i = 0; i < this.innerSlots.length; i++) {
+        const mat = this.innerSlots[i].mesh.material;
+        if (mat.bumpMap !== nextBump) {
+          mat.bumpMap = nextBump;
+          mat.needsUpdate = true;
+        }
+      }
+    }
+
+    const queueResolutionSwap = (
+      slots: TerrainTileSlot[],
+      nextSegs: number,
+      isInner: boolean,
+      basePriority: number
+    ) => {
+      for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i];
+        slot.targetSegs = nextSegs;
+        if (!slot.currentKey || slot.segs === nextSegs) continue;
+        const parts = slot.currentKey.split('/');
+        if (parts.length !== 3) continue;
+        const z = Number(parts[0]);
+        const x = Number(parts[1]);
+        const y = Number(parts[2]);
+        if (!Number.isFinite(z) || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+        const alreadyQueued = this.rebuildQueue.some(
+          (t) => t.slot === slot && t.z === z && t.x === x && t.y === y
+        );
+        if (!alreadyQueued) {
+          this.rebuildQueue.push({
+            slot,
+            z,
+            x,
+            y,
+            isInner,
+            priority: basePriority + i * 0.15,
+            forceRebuild: true,
+          });
+        }
+      }
+    };
+
+    if (preset.terrainInnerSegs !== this.terrainInnerSegs) {
+      this.terrainInnerSegs = preset.terrainInnerSegs;
+      queueResolutionSwap(this.innerSlots, preset.terrainInnerSegs, true, 1.5);
+    }
+    if (preset.terrainOuterSegs !== this.terrainOuterSegs) {
+      this.terrainOuterSegs = preset.terrainOuterSegs;
+      queueResolutionSwap(this.outerSlots, preset.terrainOuterSegs, false, 15.0);
+    }
+    if (this.rebuildQueue.length > 1) {
+      this.rebuildQueue.sort((a, b) => a.priority - b.priority);
+    }
   }
 
   private createTerrainMicroBumpTexture(): THREE.Texture {
@@ -1819,7 +1934,8 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
     this.lodDirty = false;
     this.lodLastOrigin.copy(originPos);
 
-    const maxLandmarkRadius = this.isLowPower ? 52000 : 72000;
+    const maxLandmarkRadius = this.buildingLandmarkRadiusM;
+    const renderCap = Math.min(this.maxDynamicBuildings, this.dynamicBuildingRenderCap);
     let bIdx = 0;
     let sIdx = 0;
 
@@ -1833,9 +1949,19 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
         for (let i = 0; i < recs.length; i++) {
           const rec = recs[i];
           const dist = rec.worldPos.distanceTo(originPos);
-          if (!computeBuildingLodTier(dist, rec.isLandmark, this.isLowPower)) continue;
+          if (
+            !computeBuildingLodTier(
+              dist,
+              rec.isLandmark,
+              this.isLowPower,
+              this.buildingFullRadiusM,
+              this.buildingLandmarkRadiusM
+            )
+          ) {
+            continue;
+          }
 
-          if (bIdx < this.maxDynamicBuildings) {
+          if (bIdx < renderCap) {
             this.dynamicBuildingsMesh.setMatrixAt(bIdx, rec.matrix);
             this.dynamicBuildingsMesh.setColorAt(bIdx, rec.color);
             bIdx++;
@@ -1861,8 +1987,8 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
       this.dynamicSpiresMesh.instanceColor.needsUpdate = true;
     }
 
-    const sceneryLodM = this.isLowPower ? 26000 : 38000;
-    const propLodM = this.isLowPower ? 18000 : 26000;
+    const sceneryLodM = this.sceneryLodRadiusM;
+    const propLodM = this.propLodRadiusM;
     let scIdx = 0;
     let hgIdx = 0;
     let trIdx = 0;
@@ -2440,7 +2566,7 @@ varying vec3 vPuffLocalPos;`
   }
 
   private getMaxPendingTiles(): number {
-    return this.isLowPower ? 4 : 16;
+    return this.dynamicMaxPendingTiles;
   }
 
   private enqueueTileLoad(
@@ -2844,7 +2970,25 @@ varying vec3 vPuffLocalPos;`
     const clampedY = Math.max(0, Math.min(n - 1, y));
     const key = `${z}/${wrappedX}/${clampedY}`;
     const sameTileKey = slot.currentKey === key;
-    if (sameTileKey && !forceRebuild) return;
+    if (sameTileKey && !forceRebuild && slot.segs === slot.targetSegs) return;
+
+    if (slot.segs !== slot.targetSegs) {
+      const nextSegs = Math.max(4, Math.round(slot.targetSegs));
+      const newGeo = new THREE.PlaneGeometry(1, 1, nextSegs, nextSegs);
+      const nextVertCount = (nextSegs + 1) * (nextSegs + 1);
+      newGeo.setAttribute(
+        'aTerrainData',
+        new THREE.BufferAttribute(new Float32Array(nextVertCount * 2), 2)
+      );
+      newGeo.setAttribute(
+        'aGeoCoord',
+        new THREE.BufferAttribute(new Float32Array(nextVertCount * 2), 2)
+      );
+      const oldGeo = slot.mesh.geometry;
+      slot.mesh.geometry = newGeo;
+      oldGeo.dispose();
+      slot.segs = nextSegs;
+    }
 
     const bounds = tileXYToBounds(z, wrappedX, clampedY);
     const centerLat = (bounds.north + bounds.south) * 0.5;
@@ -3156,14 +3300,15 @@ varying vec3 vPuffLocalPos;`
         headingDeg,
         speedMs
       );
-      if (!this.isLowPower || (this.pendingKeys.size === 0 && this.tileLoadQueue.length === 0)) {
+      if (this.pendingKeys.size < this.dynamicMaxPendingTiles && this.tileLoadQueue.length === 0) {
         this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
       }
-    } else if ((this.frameStamp & 31) === 0) {
+    } else if (this.frameStamp % this.demPrefetchIntervalFrames === 0) {
       this.demManager.prefetchAround(latDeg, lonDeg, 1);
       if (
         speedMs >= 42 &&
-        (!this.isLowPower || (this.pendingKeys.size === 0 && this.tileLoadQueue.length === 0))
+        this.pendingKeys.size < this.dynamicMaxPendingTiles &&
+        this.tileLoadQueue.length === 0
       ) {
         this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
       }
@@ -3204,7 +3349,7 @@ varying vec3 vPuffLocalPos;`
         this.hasInitialPopulate = true;
         this.fastTeleportBoostFrames = 0;
       } else {
-        const innerBudget = this.isLowPower ? 3 : 25;
+        const innerBudget = this.innerRebuildBudget;
         let innerProcessed = 0;
         while (
           this.rebuildQueue.length > 0 &&
@@ -3223,7 +3368,7 @@ varying vec3 vPuffLocalPos;`
           );
           innerProcessed++;
         }
-        const outerBudget = this.isLowPower ? 2 : 4;
+        const outerBudget = this.outerRebuildBudget;
         for (let i = 0; i < outerBudget && this.rebuildQueue.length > 0; i++) {
           const task = this.rebuildQueue.shift()!;
           this.rebuildSlotGeometry(
