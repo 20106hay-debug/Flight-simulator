@@ -158,20 +158,62 @@ test('DynamicResolutionScaler caps mobile viewport devicePixelRatio at <= 1.35',
   }
 });
 
-test('index.html embeds zero-delay dark avionics boot splash inside #root and main.tsx dismisses it smoothly', () => {
+test('index.html, main.tsx, App.tsx, and AppErrorBoundary enforce real monotonic boot milestones, clickable tips, and error halt', async () => {
+  const { advanceBootMilestone, pickNextNonRepeatingTip, BOOT_FLIGHT_TIPS } = await import(
+    './bootProgress'
+  );
   const indexHtml = fs.readFileSync(path.join(WORKSPACE_ROOT, 'index.html'), 'utf8');
   const mainTsx = fs.readFileSync(path.join(WORKSPACE_ROOT, 'src/main.tsx'), 'utf8');
+  const appTsx = fs.readFileSync(path.join(WORKSPACE_ROOT, 'src/App.tsx'), 'utf8');
+  const boundaryTsx = fs.readFileSync(
+    path.join(WORKSPACE_ROOT, 'src/components/AppErrorBoundary.tsx'),
+    'utf8'
+  );
 
+  // Pure monotonic progress & non-repeating tip logic
+  assert.equal(advanceBootMilestone(5, 15), 15);
+  assert.equal(advanceBootMilestone(42, 28), 42);
+  assert.equal(advanceBootMilestone(95, 140), 100);
+  assert.ok(BOOT_FLIGHT_TIPS.length >= 8 && BOOT_FLIGHT_TIPS.length <= 12);
+  for (let idx = 0; idx < BOOT_FLIGHT_TIPS.length; idx++) {
+    for (const r of [0, 0.25, 0.5, 0.99]) {
+      const next = pickNextNonRepeatingTip(idx, BOOT_FLIGHT_TIPS.length, r);
+      assert.notEqual(next, idx, 'Clicked tip must never repeat the currently displayed tip');
+      assert.ok(next >= 0 && next < BOOT_FLIGHT_TIPS.length);
+    }
+  }
+
+  // index.html native boot splash & global error hooks (no fake timer auto-reaching 100%)
   assert.match(indexHtml, /background-color:\s*#030712/);
   assert.match(indexHtml, /<div id="root">\s*<div id="flight-boot-splash"/);
   assert.match(indexHtml, /id="fbs-pct-text"/);
   assert.match(indexHtml, /id="fbs-bar-fill"/);
+  assert.match(indexHtml, /id="fbs-tip-btn"/);
   assert.match(indexHtml, /id="fbs-tip-text"/);
+  assert.match(indexHtml, /id="fbs-error-box"/);
+  assert.match(indexHtml, /window\.__setBootProgress\s*=/);
+  assert.match(indexHtml, /window\.__reportBootError\s*=/);
   assert.match(indexHtml, /window\.__finishFlightBootSplash\s*=/);
-  assert.match(indexHtml, /if\s*\(pct\s*>\s*90\)\s*pct\s*=\s*90/);
+  assert.match(indexHtml, /window\.onerror\s*=/);
+  assert.match(indexHtml, /addEventListener\(\s*'unhandledrejection'/);
+  assert.equal(/\bsetInterval\b/.test(indexHtml), false, 'index.html must not run a fake progress setInterval timer');
+  assert.equal(/15000/.test(indexHtml), false, 'index.html must not auto-fake 100% after 15s');
 
+  // main.tsx reports 15% and moves splash out of #root without dismissing prematurely
+  assert.match(mainTsx, /reportBootMilestone\(\s*15,/);
   assert.match(mainTsx, /getElementById\('flight-boot-splash'\)/);
-  assert.match(mainTsx, /__finishFlightBootSplash/);
+  assert.equal(/__finishFlightBootSplash/.test(mainTsx), false, 'main.tsx must not dismiss boot splash before first WebGL frame');
+
+  // App.tsx reports milestones 28..95 and finishes only after first renderer.render frame
+  for (const pct of [28, 42, 56, 70, 84, 95]) {
+    assert.match(appTsx, new RegExp(`reportBootMilestone\\(\\s*${pct},`));
+  }
+  assert.match(appTsx, /renderer\.compile\(scene,\s*camera\)/);
+  assert.match(appTsx, /renderer\.render\(scene,\s*camera\);\s*if\s*\(!firstFrameBootReported\)[\s\S]{0,400}finishBootSplash\(\)/);
+  assert.match(appTsx, /reportBootError\(/);
+
+  // AppErrorBoundary forwards render errors to boot splash when still booting
+  assert.match(boundaryTsx, /reportBootError\(/);
 });
 
 test('touchDeviceLayout classifies iPad, iKKO MindOne, phone landscape/portrait, and computes non-overlapping metrics', async () => {

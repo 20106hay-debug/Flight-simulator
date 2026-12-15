@@ -11,6 +11,12 @@ export interface ChaseCameraState {
   camTarget: THREE.Vector3;
 }
 
+export interface CameraOrbitOffsets {
+  yawOffset: number;
+  pitchOffset: number;
+  distance: number;
+}
+
 export function createChaseCameraState(): ChaseCameraState {
   return {
     initialized: false,
@@ -46,20 +52,179 @@ export interface ChaseCameraInput {
   groundNormal: THREE.Vector3;
 }
 
+export interface FreeOrbitCameraInput {
+  distance: number;
+  yawOffset: number;
+  pitchOffset: number;
+  isOnGround: boolean;
+  altitudeMeters: number;
+  slopeCos: number;
+  effectiveDrop: number;
+  vForward: THREE.Vector3;
+  earthUp: THREE.Vector3;
+  groundNormal: THREE.Vector3;
+}
+
+export interface FreeOrbitCameraOutput {
+  camPos: THREE.Vector3;
+  camUp: THREE.Vector3;
+}
+
 const _gFwd = new THREE.Vector3();
 const _gRight = new THREE.Vector3();
 const _slopeRefUp = new THREE.Vector3();
 const _refFwd = new THREE.Vector3();
 const _refUp = new THREE.Vector3();
 const _refRight = new THREE.Vector3();
+const _yawFwd = new THREE.Vector3();
+const _orbitUp = new THREE.Vector3();
+const _tmpCamUp = new THREE.Vector3();
 const _desiredPos = new THREE.Vector3();
 const _desiredGroundTarget = new THREE.Vector3();
 const _desiredAirTarget = new THREE.Vector3();
 const _desiredTarget = new THREE.Vector3();
+const _horizFwd = new THREE.Vector3();
+const _horizRight = new THREE.Vector3();
+const _flybyLookDir = new THREE.Vector3();
+const _flybyRight = new THREE.Vector3();
+const _flybyBaseUp = new THREE.Vector3();
+const _flybyYawFwd = new THREE.Vector3();
+const _flybyOrbitUp = new THREE.Vector3();
+const _flybyTarget = new THREE.Vector3();
+
+/**
+ * Applies mouse/touch drag deltas without any pitch or yaw clamps so users
+ * can freely orbit 360° horizontally and vertically around the aircraft.
+ */
+export function applyCameraDragDelta(
+  orbit: { yawOffset: number; pitchOffset: number },
+  dx: number,
+  dy: number,
+  yawSens: number,
+  pitchSens: number
+): void {
+  if (Number.isFinite(dx)) {
+    orbit.yawOffset -= dx * yawSens;
+  }
+  if (Number.isFinite(dy)) {
+    orbit.pitchOffset += dy * pitchSens;
+  }
+}
+
+/**
+ * Wraps a continuous angle in radians into signed integer degrees (-180..180]
+ * for clean HUD display without clamping or resetting the continuous camera angle.
+ */
+export function wrapSignedCameraDeg(rad: number): number {
+  if (!Number.isFinite(rad)) return 0;
+  let deg = Math.round(rad * THREE.MathUtils.RAD2DEG) % 360;
+  if (deg > 180) deg -= 360;
+  if (deg <= -180) deg += 360;
+  return deg === 0 ? 0 : deg;
+}
+
+/**
+ * Singularity-free, Zero-GC 360° horizon-level spherical orbit solver.
+ * Rotates both camera position and camera up-vector continuously through ±90° zenith/nadir
+ * and ±180° inverted arcs without gimbal lock or pole snapping.
+ */
+export function computeFreeOrbitCameraFrame(
+  input: FreeOrbitCameraInput,
+  outPos: THREE.Vector3,
+  outUp: THREE.Vector3
+): void {
+  _horizFwd.copy(input.vForward).addScaledVector(input.earthUp, -input.vForward.dot(input.earthUp));
+  if (_horizFwd.lengthSq() < 1e-5) {
+    _horizFwd.set(0, 0, -1);
+  } else {
+    _horizFwd.normalize();
+  }
+  _horizRight.crossVectors(_horizFwd, input.earthUp);
+  if (_horizRight.lengthSq() < 1e-6) {
+    _horizRight.set(1, 0, 0);
+  } else {
+    _horizRight.normalize();
+  }
+
+  const effDist = input.isOnGround ? Math.max(16, input.distance * 0.92) : input.distance;
+  const cosP = Math.cos(input.pitchOffset);
+  const sinP = Math.sin(input.pitchOffset);
+  const sinY = Math.sin(input.yawOffset);
+  const cosY = Math.cos(input.yawOffset);
+
+  _yawFwd.copy(_horizFwd).multiplyScalar(cosY).addScaledVector(_horizRight, -sinY).normalize();
+  outUp.copy(input.earthUp).multiplyScalar(cosP).addScaledVector(_yawFwd, sinP).normalize();
+
+  outPos
+    .copy(_yawFwd)
+    .multiplyScalar(-cosP * effDist)
+    .addScaledVector(input.earthUp, sinP * effDist);
+
+  const minCamAboveSlope = -(input.altitudeMeters * input.slopeCos + input.effectiveDrop) + 0.7;
+  const camGroundDot = outPos.dot(input.groundNormal);
+  if (camGroundDot < minCamAboveSlope) {
+    outPos.addScaledVector(input.groundNormal, minCamAboveSlope - camGroundDot);
+  }
+}
+
+/**
+ * Applies optional 360° free-look offsets to the trackside fly-by camera while
+ * keeping the aircraft centered when offsets are zero.
+ */
+export function applyFlybyLookOffsets(
+  camera: THREE.Camera,
+  relCamPos: THREE.Vector3,
+  yawOffset: number,
+  pitchOffset: number,
+  earthUp: THREE.Vector3
+): void {
+  camera.position.copy(relCamPos);
+
+  _flybyLookDir.copy(relCamPos).multiplyScalar(-1);
+  if (_flybyLookDir.lengthSq() < 1e-6) {
+    _flybyLookDir.set(0, 0, -1);
+  } else {
+    _flybyLookDir.normalize();
+  }
+
+  _flybyRight.crossVectors(_flybyLookDir, earthUp);
+  if (_flybyRight.lengthSq() < 1e-6) {
+    _flybyRight.set(1, 0, 0);
+  } else {
+    _flybyRight.normalize();
+  }
+  _flybyBaseUp.crossVectors(_flybyRight, _flybyLookDir).normalize();
+
+  const cosY = Math.cos(yawOffset);
+  const sinY = Math.sin(yawOffset);
+  const cosP = Math.cos(pitchOffset);
+  const sinP = Math.sin(pitchOffset);
+
+  _flybyYawFwd
+    .copy(_flybyLookDir)
+    .multiplyScalar(cosY)
+    .addScaledVector(_flybyRight, -sinY)
+    .normalize();
+  _flybyOrbitUp
+    .copy(_flybyBaseUp)
+    .multiplyScalar(cosP)
+    .addScaledVector(_flybyYawFwd, sinP)
+    .normalize();
+
+  const lookDist = Math.max(12, relCamPos.length());
+  _flybyTarget
+    .copy(relCamPos)
+    .addScaledVector(_flybyYawFwd, cosP * lookDist)
+    .addScaledVector(_flybyBaseUp, -sinP * lookDist);
+
+  camera.up.copy(_flybyOrbitUp);
+  camera.lookAt(_flybyTarget);
+}
 
 /**
  * Continuous, Zero-GC chase camera solver that eliminates 1-frame snaps at liftoff
- * (ground -> airborne), smoothly tracks terrain slope pitch/grade, and softens surge/FOV.
+ * (ground -> airborne), smoothly tracks terrain slope pitch/grade, and supports
+ * unrestricted 360° horizontal & vertical free orbit without pole flips.
  */
 export function updateChaseCameraRig(state: ChaseCameraState, input: ChaseCameraInput): void {
   const dt = Number.isFinite(input.dt) ? Math.max(0.001, Math.min(input.dt, 0.05)) : 1 / 60;
@@ -146,10 +311,13 @@ export function updateChaseCameraRig(state: ChaseCameraState, input: ChaseCamera
   const sinY = Math.sin(input.yawOffset);
   const cosY = Math.cos(input.yawOffset);
 
+  // Singularity-free spherical orbit basis: supports smooth 360° pitch & yaw loops without pole flips
+  _yawFwd.copy(_refFwd).multiplyScalar(cosY).addScaledVector(_refRight, -sinY).normalize();
+  _orbitUp.copy(_refUp).multiplyScalar(cosP).addScaledVector(_yawFwd, sinP).normalize();
+
   _desiredPos
-    .copy(_refFwd)
-    .multiplyScalar(-cosP * cosY * chaseDistWithSurge)
-    .addScaledVector(_refRight, cosP * sinY * chaseDistWithSurge)
+    .copy(_yawFwd)
+    .multiplyScalar(-cosP * chaseDistWithSurge)
     .addScaledVector(_refUp, sinP * chaseDistWithSurge - state.gSag);
 
   // Keep chase camera strictly above the sloped ground plane
@@ -160,14 +328,22 @@ export function updateChaseCameraRig(state: ChaseCameraState, input: ChaseCamera
     _desiredPos.addScaledVector(input.groundNormal, minCamAboveSlope - camGroundDot);
   }
 
+  // Forward look-ahead lead behind tail; smoothly centers on aircraft when orbiting side/overhead/nose
+  const tailFollowWeight = THREE.MathUtils.clamp((cosP * cosY - 0.15) / 0.70, 0, 1);
   const airlinerScale = THREE.MathUtils.clamp((input.distance - 38) / 50, 0, 1);
-  _desiredGroundTarget.copy(_gFwd).multiplyScalar(16 + airlinerScale * 10).addScaledVector(_slopeRefUp, 0.72 + airlinerScale * 2.1);
-  _desiredAirTarget.copy(input.vForward).multiplyScalar(20 + airlinerScale * 12).addScaledVector(input.vUp, 0.90 + airlinerScale * 2.4);
+  _desiredGroundTarget
+    .copy(_gFwd)
+    .multiplyScalar((16 + airlinerScale * 10) * tailFollowWeight)
+    .addScaledVector(_slopeRefUp, 0.72 + airlinerScale * 2.1);
+  _desiredAirTarget
+    .copy(input.vForward)
+    .multiplyScalar((20 + airlinerScale * 12) * tailFollowWeight)
+    .addScaledVector(input.vUp, 0.90 + airlinerScale * 2.4);
   _desiredTarget.lerpVectors(_desiredGroundTarget, _desiredAirTarget, blend);
 
   if (input.snap || !state.initialized) {
     state.camPos.copy(_desiredPos);
-    state.camUp.copy(_refUp);
+    state.camUp.copy(_orbitUp);
     state.camTarget.copy(_desiredTarget);
     state.initialized = true;
   } else {
@@ -175,7 +351,11 @@ export function updateChaseCameraRig(state: ChaseCameraState, input: ChaseCamera
     const upAlpha = 1 - Math.exp(-dt * 9.5);
     const targetAlpha = 1 - Math.exp(-dt * 8.5);
     state.camPos.lerp(_desiredPos, posAlpha);
-    state.camUp.lerp(_refUp, upAlpha).normalize();
+    if (_tmpCamUp.copy(state.camUp).lerp(_orbitUp, upAlpha).lengthSq() < 1e-6) {
+      state.camUp.copy(_orbitUp);
+    } else {
+      state.camUp.copy(_tmpCamUp).normalize();
+    }
     state.camTarget.lerp(_desiredTarget, targetAlpha);
   }
 

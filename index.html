@@ -47,11 +47,25 @@
         window.addEventListener(
           'unhandledrejection',
           function (event) {
-            if (isViteHmrNoise(reasonText(event && event.reason))) {
+            var txt = reasonText(event && event.reason);
+            if (isViteHmrNoise(txt)) {
               event.preventDefault();
               if (typeof event.stopImmediatePropagation === 'function') {
                 event.stopImmediatePropagation();
               }
+              return;
+            }
+            if (typeof window.__reportBootError === 'function') {
+              if (
+                (!event || !event.reason || event.reason.name !== 'AbortError') &&
+                txt.indexOf('maps.googleapis.com') === -1
+              ) {
+                window.__reportBootError(
+                  '非同步模組初始化異常：' + (txt || 'Unhandled Promise Rejection')
+                );
+              }
+            } else {
+              window.__pendingBootError = txt || 'Unhandled Promise Rejection';
             }
           },
           true
@@ -59,6 +73,22 @@
         window.addEventListener(
           'error',
           function (event) {
+            var target = event && event.target;
+            if (target && target !== window && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+              var assetUrl = target.src || target.href || '';
+              var isLocalAsset = false;
+              try {
+                isLocalAsset = !assetUrl || new URL(assetUrl, window.location.href).origin === window.location.origin;
+              } catch {
+                isLocalAsset = true;
+              }
+              if (isLocalAsset && typeof window.__reportBootError === 'function') {
+                window.__reportBootError('應用程式核心腳本或樣式載入失敗，請檢查部署路徑 (base: ./ )', assetUrl);
+              } else if (isLocalAsset) {
+                window.__pendingBootError = '應用程式核心資源載入失敗: ' + assetUrl;
+              }
+              return;
+            }
             var msg = event && (event.message || (event.error && event.error.message) || '');
             var src = event && event.filename ? event.filename : '';
             var isOpaqueCrossOriginScriptError =
@@ -82,6 +112,13 @@
               if (typeof event.stopImmediatePropagation === 'function') {
                 event.stopImmediatePropagation();
               }
+              return;
+            }
+            var detail = src ? src + (event.lineno ? ':' + event.lineno : '') : '';
+            if (typeof window.__reportBootError === 'function') {
+              window.__reportBootError(msg || '執行階段錯誤', detail);
+            } else {
+              window.__pendingBootError = msg || '執行階段錯誤';
             }
           },
           true
@@ -106,35 +143,38 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        padding: 24px;
+        padding: 20px;
         background:
           linear-gradient(rgba(34, 211, 238, 0.035) 1px, transparent 1px),
           linear-gradient(90deg, rgba(34, 211, 238, 0.035) 1px, transparent 1px),
           radial-gradient(circle at 50% 38%, #0d223d 0%, #06101f 56%, #030712 100%);
         background-size: 36px 36px, 36px 36px, 100% 100%;
-        transition: opacity 0.4s ease, transform 0.4s ease;
+        transition: opacity 0.36s ease, transform 0.36s ease;
         user-select: none;
         -webkit-user-select: none;
       }
       #flight-boot-splash.is-fading {
         opacity: 0;
-        transform: scale(1.018);
+        transform: scale(1.016);
         pointer-events: none;
       }
       .fbs-card {
         width: 100%;
-        max-width: 390px;
+        max-width: 410px;
         padding: 24px 22px 20px;
         border-radius: 14px;
-        background: rgba(7, 15, 29, 0.84);
-        border: 1px solid rgba(56, 189, 248, 0.24);
-        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(125, 211, 252, 0.12);
+        background: rgba(7, 15, 29, 0.88);
+        border: 1px solid rgba(56, 189, 248, 0.28);
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(125, 211, 252, 0.14);
         text-align: center;
+      }
+      #flight-boot-splash.is-error .fbs-card {
+        border-color: rgba(245, 158, 11, 0.55);
       }
       .fbs-emblem {
         position: relative;
-        width: 64px;
-        height: 64px;
+        width: 62px;
+        height: 62px;
         margin: 0 auto 14px;
         display: flex;
         align-items: center;
@@ -146,6 +186,10 @@
         border-radius: 9999px;
         border: 1.5px dashed rgba(34, 211, 238, 0.45);
         animation: fbs-spin 9s linear infinite;
+      }
+      #flight-boot-splash.is-error .fbs-ring {
+        border-color: rgba(245, 158, 11, 0.55);
+        animation-play-state: paused;
       }
       @keyframes fbs-spin {
         from { transform: rotate(0deg); }
@@ -170,9 +214,11 @@
         display: flex;
         align-items: baseline;
         justify-content: space-between;
+        gap: 10px;
         margin-bottom: 8px;
         font-size: 12px;
         color: #94a3b8;
+        text-align: left;
       }
       .fbs-pct {
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -180,6 +226,10 @@
         font-weight: 700;
         font-variant-numeric: tabular-nums;
         color: #22d3ee;
+        flex-shrink: 0;
+      }
+      #flight-boot-splash.is-error .fbs-pct {
+        color: #fbbf24;
       }
       .fbs-track {
         width: 100%;
@@ -191,25 +241,128 @@
         margin-bottom: 16px;
       }
       .fbs-fill {
-        width: 4%;
+        width: 5%;
         height: 100%;
         border-radius: 9999px;
         background: linear-gradient(90deg, #0284c7 0%, #22d3ee 60%, #10b981 100%);
         box-shadow: 0 0 12px rgba(34, 211, 238, 0.55);
-        transition: width 0.14s ease-out;
+        transition: width 0.22s ease-out;
+      }
+      #flight-boot-splash.is-error .fbs-fill {
+        background: linear-gradient(90deg, #dc2626 0%, #f59e0b 100%);
+        box-shadow: 0 0 12px rgba(245, 158, 11, 0.5);
       }
       .fbs-tip-box {
-        min-height: 40px;
-        padding: 9px 12px;
-        border-radius: 8px;
-        background: rgba(15, 23, 42, 0.68);
-        border: 1px solid rgba(30, 41, 59, 0.9);
-        font-size: 12px;
-        line-height: 1.45;
+        width: 100%;
+        min-height: 64px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: rgba(15, 23, 42, 0.76);
+        border: 1px solid rgba(56, 189, 248, 0.24);
         color: #cbd5e1;
         display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+        text-align: left;
+        cursor: pointer;
+        appearance: none;
+        -webkit-tap-highlight-color: transparent;
+        transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.12s ease;
+      }
+      .fbs-tip-box:hover {
+        border-color: rgba(34, 211, 238, 0.52);
+        background: rgba(15, 23, 42, 0.92);
+      }
+      .fbs-tip-box:active {
+        transform: scale(0.985);
+      }
+      .fbs-tip-head {
+        display: flex;
         align-items: center;
-        justify-content: center;
+        justify-content: space-between;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        color: #38bdf8;
+      }
+      .fbs-tip-action {
+        color: #94a3b8;
+        font-weight: 600;
+      }
+      .fbs-tip-text {
+        font-size: 12px;
+        line-height: 1.5;
+        color: #e2e8f0;
+      }
+      .fbs-tip-text.is-switching {
+        animation: fbs-tip-swap 0.24s ease-out;
+      }
+      @keyframes fbs-tip-swap {
+        0% {
+          opacity: 0;
+          transform: translateY(4px);
+        }
+        100% {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      .fbs-error-box {
+        margin-top: 14px;
+        padding: 12px;
+        border-radius: 10px;
+        background: rgba(127, 29, 29, 0.35);
+        border: 1px solid rgba(248, 113, 113, 0.5);
+        text-align: left;
+      }
+      .fbs-error-box[hidden] {
+        display: none;
+      }
+      .fbs-error-title {
+        font-size: 12px;
+        font-weight: 700;
+        color: #fca5a5;
+        margin-bottom: 4px;
+      }
+      .fbs-error-msg {
+        font-size: 12px;
+        line-height: 1.45;
+        color: #fee2e2;
+        word-break: break-word;
+        margin: 0;
+      }
+      .fbs-error-detail {
+        margin-top: 6px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11px;
+        color: #fdba74;
+        word-break: break-all;
+      }
+      .fbs-error-actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .fbs-btn-primary,
+      .fbs-btn-secondary {
+        flex: 1;
+        min-height: 36px;
+        padding: 7px 10px;
+        border-radius: 8px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        border: 1px solid transparent;
+      }
+      .fbs-btn-primary {
+        background: #10b981;
+        color: #030712;
+      }
+      .fbs-btn-secondary {
+        background: rgba(30, 41, 59, 0.9);
+        color: #e2e8f0;
+        border-color: rgba(100, 116, 139, 0.55);
       }
     </style>
   </head>
@@ -226,84 +379,177 @@
           <h1 class="fbs-title">3D 地球戰機飛行模擬器</h1>
           <p class="fbs-subtitle">AVIONICS &amp; 3D TERRAIN ENGINE</p>
           <div class="fbs-progress-head">
-            <span id="fbs-status-text">載入航電與地球圖磚模組...</span>
-            <span id="fbs-pct-text" class="fbs-pct">1%</span>
+            <span id="fbs-status-text">啟動畫面與基礎 DOM 就緒</span>
+            <span id="fbs-pct-text" class="fbs-pct">5%</span>
           </div>
           <div class="fbs-track">
             <div id="fbs-bar-fill" class="fbs-fill"></div>
           </div>
-          <div id="fbs-tip-text" class="fbs-tip-box">提示：低空貼地飛行可感受真實地形起伏</div>
+          <button type="button" id="fbs-tip-btn" class="fbs-tip-box" aria-label="點擊切換飛行操作提示">
+            <span class="fbs-tip-head">
+              <span id="fbs-tip-index">FLIGHT TIP · 1/10</span>
+              <span class="fbs-tip-action">點擊切換提示 ↻</span>
+            </span>
+            <span id="fbs-tip-text" class="fbs-tip-text">戰術脫離：遭遇飛彈鎖定時點擊「熱焰」釋放干擾彈，並配合高 G 滾轉機動脫離鎖定</span>
+          </button>
+          <div id="fbs-error-box" class="fbs-error-box" role="alert" hidden>
+            <div class="fbs-error-title">⚠ 啟動異常，已停止載入</div>
+            <p id="fbs-error-msg" class="fbs-error-msg"></p>
+            <div id="fbs-error-detail" class="fbs-error-detail"></div>
+            <div class="fbs-error-actions">
+              <button type="button" id="fbs-retry-btn" class="fbs-btn-primary">重新載入</button>
+              <button type="button" id="fbs-reset-btn" class="fbs-btn-secondary">清除暫存並重載</button>
+            </div>
+          </div>
         </div>
       </div>
       <script>
         (function () {
           var tips = [
-            '提示：低空貼地飛行可感受真實地形起伏與氣流變化',
-            '提示：點擊右側「減速」或調整襟翼角度，有助於進場穩定降落',
-            '提示：拖曳畫面可 360° 旋轉視角，雙指捏合可縮放鏡頭遠近',
-            '提示：起飛離地後點擊「輪UP」收起起落架，能大幅降低阻力並提升極速',
-            '提示：遭遇鎖定時點擊「熱焰」釋放誘餌彈，搭配滾轉機動脫離追擊',
-            '提示：已內建多源公開衛星／地形圖磚與 3D 建築，免金鑰即可全球起降'
+            '戰術脫離：遭遇飛彈鎖定時點擊「熱焰」釋放干擾彈，並配合高 G 滾轉機動脫離鎖定',
+            '起降時機：起飛離地後儘快收起起落架（G）降阻；進場低於 220 節時放輪並分級展開襟翼（F）',
+            '地形遮蔽：貼近山谷低空飛行可利用地形遮蔽降低雷達曝露，並感受真實地形起伏與地表效應',
+            '氣動熱效應：高馬赫數與低空超音速衝刺會觸發機體氣動加熱與穿音速凝結雲錐，注意過載控制',
+            '雷達縮放：點擊左上角戰術雷達或展開小地圖，可切換顯示範圍並即時掌握目標與機場跑道方位',
+            '自動駕駛：開啟「自駕」面板可切換航向、高度與速度保持（HDG/ALT/SPD），動桿或油門即可手動接管',
+            '進場減速：速度過快時開啟右側「減速」空氣煞車板，接地後搭配輪煞車（B）或反推力（Y）縮短滑跑',
+            '視角切換：拖曳畫面可 360° 環視戰機，雙指捏合縮放距離，切換座艙模式可體驗準直 HUD 抬頭顯示器',
+            '結冰防護：穿越雷雨或高空濃雲可能導致機翼結冰降低升力，記得開啟「防冰（I）」維持氣動穩定',
+            '背景串流：全球公開衛星圖磚、高程 DEM 與 3D 建築於背景非同步載入，免金鑰即可全球機場起降'
           ];
           var pctEl = document.getElementById('fbs-pct-text');
           var fillEl = document.getElementById('fbs-bar-fill');
           var statusEl = document.getElementById('fbs-status-text');
+          var tipBtnEl = document.getElementById('fbs-tip-btn');
+          var tipIdxEl = document.getElementById('fbs-tip-index');
           var tipEl = document.getElementById('fbs-tip-text');
           var splashEl = document.getElementById('flight-boot-splash');
+          var errorBoxEl = document.getElementById('fbs-error-box');
+          var errorMsgEl = document.getElementById('fbs-error-msg');
+          var errorDetailEl = document.getElementById('fbs-error-detail');
+          var retryBtnEl = document.getElementById('fbs-retry-btn');
+          var resetBtnEl = document.getElementById('fbs-reset-btn');
 
           var tipIdx = Math.floor(Math.random() * tips.length);
-          if (tipEl) tipEl.textContent = tips[tipIdx];
+          function showTip(idx, animate) {
+            if (tipEl) {
+              tipEl.textContent = tips[idx];
+              if (animate) {
+                tipEl.classList.remove('is-switching');
+                void tipEl.offsetWidth;
+                tipEl.classList.add('is-switching');
+              }
+            }
+            if (tipIdxEl) {
+              tipIdxEl.textContent = 'FLIGHT TIP · ' + (idx + 1) + '/' + tips.length;
+            }
+          }
+          showTip(tipIdx, false);
 
-          var pct = 4;
+          function switchNextTip() {
+            if (tips.length <= 1) return;
+            var offset = 1 + Math.floor(Math.random() * (tips.length - 1));
+            tipIdx = (tipIdx + offset) % tips.length;
+            showTip(tipIdx, true);
+          }
+          if (tipBtnEl) {
+            tipBtnEl.addEventListener('click', switchNextTip);
+          }
+
+          var currentPct = 5;
           var finished = false;
-          function renderPct(val) {
-            var rounded = Math.max(1, Math.min(100, Math.round(val)));
+          var failed = false;
+
+          function renderPct(val, statusText) {
+            var rounded = Math.max(0, Math.min(100, Math.round(val)));
             if (pctEl) pctEl.textContent = rounded + '%';
             if (fillEl) fillEl.style.width = rounded + '%';
+            if (statusText && statusEl) statusEl.textContent = statusText;
           }
-          renderPct(pct);
 
-          var progressTimer = window.setInterval(function () {
-            if (finished) return;
-            pct += (90 - pct) * 0.08 + 0.25;
-            if (pct > 90) pct = 90;
-            renderPct(pct);
-            if (statusEl) {
-              if (pct < 38) statusEl.textContent = '載入航電核心與物理引擎...';
-              else if (pct < 72) statusEl.textContent = '初始化 3D 地球、天空與氣動模型...';
-              else statusEl.textContent = '準備機庫與全球機場跑道中...';
-            }
-          }, 90);
-
-          var tipTimer = window.setInterval(function () {
-            if (finished || !tipEl) return;
-            tipIdx = (tipIdx + 1) % tips.length;
-            tipEl.textContent = tips[tipIdx];
-          }, 2300);
-
-          window.__finishFlightBootSplash = function () {
-            if (finished) return;
-            finished = true;
-            window.clearInterval(progressTimer);
-            window.clearInterval(tipTimer);
-            renderPct(100);
-            if (statusEl) statusEl.textContent = '系統就緒 · READY FOR TAKEOFF';
-            if (!splashEl) return;
-            window.setTimeout(function () {
-              splashEl.classList.add('is-fading');
-              window.setTimeout(function () {
-                if (splashEl && splashEl.parentNode) {
-                  splashEl.parentNode.removeChild(splashEl);
-                }
-              }, 430);
-            }, 90);
+          window.__setBootProgress = function (percent, statusText) {
+            if (finished || failed) return;
+            var num = Number(percent);
+            if (!isFinite(num)) return;
+            var nextPct = Math.max(currentPct, Math.min(100, num));
+            currentPct = nextPct;
+            renderPct(currentPct, statusText);
           };
 
-          window.setTimeout(function () {
-            if (!finished && typeof window.__finishFlightBootSplash === 'function') {
-              window.__finishFlightBootSplash();
+          window.__reportBootError = function (reason, detail) {
+            if (finished) return false;
+            if (failed) return true;
+            failed = true;
+            if (splashEl) splashEl.classList.add('is-error');
+            if (statusEl) statusEl.textContent = '啟動中斷 · 停在 ' + Math.round(currentPct) + '%';
+            if (errorBoxEl) errorBoxEl.hidden = false;
+            if (errorMsgEl) errorMsgEl.textContent = String(reason || '未知初始化錯誤');
+            if (errorDetailEl) {
+              errorDetailEl.textContent = detail ? String(detail) : '';
+              errorDetailEl.style.display = detail ? 'block' : 'none';
             }
-          }, 15000);
+            return true;
+          };
+
+          if (retryBtnEl) {
+            retryBtnEl.addEventListener('click', function () {
+              window.location.reload();
+            });
+          }
+          if (resetBtnEl) {
+            resetBtnEl.addEventListener('click', function () {
+              try {
+                var keys = ['sim_credits', 'sim_unlocked_jets', 'sim_current_jet', 'sim_upgrades', 'sim_paints', 'sim_open_map_prefs_v1', 'sim_achievements_v1'];
+                for (var i = 0; i < keys.length; i++) {
+                  window.localStorage && window.localStorage.removeItem(keys[i]);
+                }
+              } catch {}
+              window.location.reload();
+            });
+          }
+
+          window.__finishFlightBootSplash = function () {
+            if (finished || failed) return;
+            finished = true;
+            currentPct = 100;
+            renderPct(100, '首幀繪製完成 · READY FOR TAKEOFF');
+            if (!splashEl) return;
+            splashEl.style.pointerEvents = 'none';
+            var removed = false;
+            function removeSplash() {
+              if (removed) return;
+              removed = true;
+              if (splashEl && splashEl.parentNode) {
+                splashEl.parentNode.removeChild(splashEl);
+              }
+            }
+            splashEl.addEventListener('transitionend', removeSplash, { once: true });
+            window.requestAnimationFrame(function () {
+              if (splashEl) splashEl.classList.add('is-fading');
+              window.setTimeout(removeSplash, 420);
+            });
+          };
+
+          window.onerror = function (message, source, lineno, colno, error) {
+            var msg = error && error.message ? error.message : String(message || '');
+            var lower = msg.toLowerCase();
+            if (
+              lower.indexOf('failed to connect to websocket') !== -1 ||
+              lower.indexOf('websocket closed without opened') !== -1 ||
+              (msg === 'Script error.' && !source && !lineno)
+            ) {
+              return false;
+            }
+            var detail = source ? String(source) + (lineno ? ':' + lineno + (colno ? ':' + colno : '') : '') : '';
+            window.__reportBootError(msg || '腳本執行錯誤', detail);
+            return false;
+          };
+
+          window.__setBootProgress(5, '啟動畫面與基礎 DOM 就緒');
+          if (window.__pendingBootError) {
+            window.__reportBootError(window.__pendingBootError);
+            window.__pendingBootError = null;
+          }
         })();
       </script>
     </div>

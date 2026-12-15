@@ -37,6 +37,29 @@ import { OCEAN_WATER_GLSL_HELPERS } from './oceanWater';
 export type { SlippyTileBounds };
 export { latLonToTileXY, tileXYToBounds, sampleProceduralTerrainElevation };
 
+export interface MapPerformanceDiagnostics {
+  activeMapSource: OpenMapSourceId;
+  activeBuildingSource: OpenBuildingSourceId;
+  activeMeshCount: number;
+  innerMeshCount: number;
+  outerMeshCount: number;
+  cachedTiles: number;
+  maxCacheSize: number;
+  cachedDemTiles: number;
+  pendingTileLoads: number;
+  maxPendingTiles: number;
+  queuedTileLoads: number;
+  rebuildQueueLength: number;
+  rebuildsLastSec: number;
+  updateDurationMs: number;
+  updateTimeRatioPct: number;
+  throttledFramesCount: number;
+  evictedOutOfRangeCount: number;
+  tileLoadErrors: number;
+  lastFallbackSource: OpenMapSourceId | null;
+  recentLogs: string[];
+}
+
 interface CachedTileEntry {
   key: string;
   texture: THREE.Texture;
@@ -226,7 +249,7 @@ export class GeoTerrainSystem {
   private readonly pendingKeys = new Set<string>();
   private readonly tileLoadQueue: QueuedTileTextureRequest[] = [];
   private readonly queuedTileKeys = new Set<string>();
-  private readonly maxCacheSize: number;
+  private maxCacheSize: number;
   private readonly maxAnisotropy: number;
 
   private readonly innerSlots: TerrainTileSlot[] = [];
@@ -244,6 +267,7 @@ export class GeoTerrainSystem {
   private terrainInnerSegs: number;
   private terrainOuterSegs: number;
   private demPrefetchIntervalFrames: number;
+  private tilePumpIntervalFrames: number;
   private innerRebuildBudget: number;
   private outerRebuildBudget: number;
   private dynamicMaxPendingTiles: number;
@@ -336,6 +360,21 @@ export class GeoTerrainSystem {
   private hasInitialPopulate = false;
   private disposed = false;
 
+  private lastUpdateDurationMs = 0;
+  private smoothedUpdateDurationMs = 0;
+  private smoothedFrameDtMs = 16.6;
+  private throttledFramesCount = 0;
+  private evictedOutOfRangeCount = 0;
+  private rebuildsLastSec = 0;
+  private rebuildsCounterWindow = 0;
+  private rebuildsWindowStartMs = 0;
+  private lastScheduledLat = NaN;
+  private lastScheduledLon = NaN;
+  private lastScheduledTimeMs = 0;
+  private totalRebuildCount = 0;
+  private readonly recentMapLogs: string[] = [];
+  private lastDiagConsoleFrame = -300;
+
   constructor(
     airports: AirportInfo[],
     maxAnisotropy: number = 4,
@@ -361,6 +400,7 @@ export class GeoTerrainSystem {
     this.terrainInnerSegs = isSoftwareGl ? 16 : this.isLowPower ? 24 : 36;
     this.terrainOuterSegs = isSoftwareGl ? 8 : this.isLowPower ? 12 : 18;
     this.demPrefetchIntervalFrames = isSoftwareGl ? 96 : this.isLowPower ? 60 : 32;
+    this.tilePumpIntervalFrames = isSoftwareGl ? 6 : this.isLowPower ? 2 : 1;
     this.innerRebuildBudget = isSoftwareGl ? 2 : this.isLowPower ? 3 : 25;
     this.outerRebuildBudget = isSoftwareGl ? 1 : this.isLowPower ? 2 : 4;
     this.dynamicMaxPendingTiles = this.isLowPower ? 4 : 16;
@@ -919,10 +959,15 @@ float geoShoreFoam = 0.0;
   public setQualityConfig(preset: QualityPresetConfig): void {
     this.demManager.setMaxPending(preset.demMaxPending);
     this.demPrefetchIntervalFrames = Math.max(12, Math.round(preset.demPrefetchIntervalFrames));
+    this.tilePumpIntervalFrames = Math.max(1, Math.round(preset.tilePumpIntervalFrames ?? 1));
     this.innerRebuildBudget = Math.max(1, Math.round(preset.terrainInnerRebuildBudget));
     this.outerRebuildBudget = Math.max(1, Math.round(preset.terrainOuterRebuildBudget));
     this.dynamicMaxPendingTiles = Math.max(1, Math.round(preset.maxPendingTiles));
     this.uOceanDetailLevel.value = preset.oceanDetailLevel;
+    if (preset.maxTileCacheSize && preset.maxTileCacheSize > 0) {
+      this.maxCacheSize = preset.maxTileCacheSize;
+      this.evictOldestIfNeeded();
+    }
 
     const lodChanged =
       this.buildingFullRadiusM !== preset.buildingFullRadiusM ||
@@ -1747,6 +1792,44 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
       pendingTileLoads: this.pendingKeys.size,
       queuedTileLoads: this.tileLoadQueue.length,
     };
+  }
+
+  public getMapPerformanceDiagnostics(): MapPerformanceDiagnostics {
+    const demStats = this.demManager.getStats();
+    const ratio = (this.smoothedUpdateDurationMs / Math.max(1, this.smoothedFrameDtMs)) * 100;
+    return {
+      activeMapSource: this.activeMapSource,
+      activeBuildingSource: this.activeBuildingSourceMode,
+      activeMeshCount: this.innerSlots.length + this.outerSlots.length,
+      innerMeshCount: this.innerSlots.length,
+      outerMeshCount: this.outerSlots.length,
+      cachedTiles: this.tileCache.size,
+      maxCacheSize: this.maxCacheSize,
+      cachedDemTiles: demStats.cachedTiles,
+      pendingTileLoads: this.pendingKeys.size,
+      maxPendingTiles: this.dynamicMaxPendingTiles,
+      queuedTileLoads: this.tileLoadQueue.length,
+      rebuildQueueLength: this.rebuildQueue.length,
+      rebuildsLastSec: this.rebuildsLastSec,
+      updateDurationMs: Number(this.smoothedUpdateDurationMs.toFixed(2)),
+      updateTimeRatioPct: Math.min(100, Math.max(0, Number(ratio.toFixed(1)))),
+      throttledFramesCount: this.throttledFramesCount,
+      evictedOutOfRangeCount: this.evictedOutOfRangeCount,
+      tileLoadErrors: this.tileLoadErrors,
+      lastFallbackSource: this.lastFallbackTriggerSource,
+      recentLogs: this.recentMapLogs.slice(),
+    };
+  }
+
+  private pushMapDiagLog(entry: string, emitConsole: boolean = false): void {
+    const formatted = `[f${this.frameStamp}] ${entry}`;
+    this.recentMapLogs.push(formatted);
+    if (this.recentMapLogs.length > 8) {
+      this.recentMapLogs.shift();
+    }
+    if (emitConsole && typeof console !== 'undefined' && typeof console.info === 'function') {
+      console.info(`[MapDiag] ${formatted}`);
+    }
   }
 
   /**
@@ -2810,8 +2893,8 @@ varying vec3 vPuffLocalPos;`
         tex.magFilter = THREE.LinearFilter;
         tex.anisotropy = this.maxAnisotropy;
 
-        this.evictOldestIfNeeded();
         this.tileCache.set(cacheKey, { key: cacheKey, texture: tex, lastUsed: this.frameStamp });
+        this.evictOldestIfNeeded();
 
         if (chainIndex > 0 && this.lastFallbackTriggerSource !== sourceId) {
           this.lastFallbackTriggerSource = sourceId;
@@ -2926,33 +3009,177 @@ varying vec3 vPuffLocalPos;`
     this.attemptTileLoadWithFallback(0, z, x, y, slot, this.teleportEpoch, slotKey, undefined, priority);
   }
 
-  private evictOldestIfNeeded() {
-    if (this.tileCache.size < this.maxCacheSize) return;
+  private evictOldestIfNeeded(): number {
+    if (this.tileCache.size <= this.maxCacheSize) return 0;
     const activeKeys = new Set<string>();
+    const activeTextures = new Set<THREE.Texture>();
     for (let i = 0; i < this.innerSlots.length; i++) {
       if (this.innerSlots[i].currentKey) {
         activeKeys.add(`${this.activeMapSource}:${this.innerSlots[i].currentKey}`);
+      }
+      const tex = this.innerSlots[i].mesh.material.map;
+      if (tex && tex !== this.fallbackTexture) {
+        activeTextures.add(tex);
       }
     }
     for (let i = 0; i < this.outerSlots.length; i++) {
       if (this.outerSlots[i].currentKey) {
         activeKeys.add(`${this.activeMapSource}:${this.outerSlots[i].currentKey}`);
       }
-    }
-
-    let oldestKey: string | null = null;
-    let oldestStamp = Infinity;
-    for (const [k, entry] of this.tileCache.entries()) {
-      if (activeKeys.has(k)) continue;
-      if (entry.lastUsed < oldestStamp) {
-        oldestStamp = entry.lastUsed;
-        oldestKey = k;
+      const tex = this.outerSlots[i].mesh.material.map;
+      if (tex && tex !== this.fallbackTexture) {
+        activeTextures.add(tex);
       }
     }
-    if (oldestKey) {
+
+    let evicted = 0;
+    while (this.tileCache.size > this.maxCacheSize) {
+      let oldestKey: string | null = null;
+      let oldestStamp = Infinity;
+      for (const [k, entry] of this.tileCache.entries()) {
+        if (activeKeys.has(k) || activeTextures.has(entry.texture)) continue;
+        if (entry.lastUsed < oldestStamp) {
+          oldestStamp = entry.lastUsed;
+          oldestKey = k;
+        }
+      }
+      if (!oldestKey) break;
       const old = this.tileCache.get(oldestKey);
       old?.texture.dispose();
       this.tileCache.delete(oldestKey);
+      evicted++;
+      this.evictedOutOfRangeCount++;
+    }
+    return evicted;
+  }
+
+  /**
+   * Actively evicts cached tiles and cancels queued tile downloads that are outside
+   * the active flight corridor (e.g. > 4 tiles away from aircraft in zoom-13/zoom-11).
+   * Frees GPU texture memory immediately instead of waiting for cache overflow.
+   */
+  public evictOutOfRangeTiles(centerLat: number, centerLon: number): number {
+    if (this.tileCache.size <= 25) return 0;
+    const n13 = 1 << 13;
+    const n11 = 1 << 11;
+    const center13 = latLonToTileXY(centerLat, centerLon, 13);
+    const center11 = latLonToTileXY(centerLat, centerLon, 11);
+
+    const activeKeys = new Set<string>();
+    const activeTextures = new Set<THREE.Texture>();
+    for (let i = 0; i < this.innerSlots.length; i++) {
+      if (this.innerSlots[i].currentKey) {
+        activeKeys.add(`${this.activeMapSource}:${this.innerSlots[i].currentKey}`);
+      }
+      const tex = this.innerSlots[i].mesh.material.map;
+      if (tex && tex !== this.fallbackTexture) {
+        activeTextures.add(tex);
+      }
+    }
+    for (let i = 0; i < this.outerSlots.length; i++) {
+      if (this.outerSlots[i].currentKey) {
+        activeKeys.add(`${this.activeMapSource}:${this.outerSlots[i].currentKey}`);
+      }
+      const tex = this.outerSlots[i].mesh.material.map;
+      if (tex && tex !== this.fallbackTexture) {
+        activeTextures.add(tex);
+      }
+    }
+
+    let evicted = 0;
+    const toRemove: string[] = [];
+
+    for (const [k, entry] of this.tileCache.entries()) {
+      if (activeKeys.has(k) || activeTextures.has(entry.texture)) continue;
+      const colonIdx = k.indexOf(':');
+      const tilePart = colonIdx >= 0 ? k.slice(colonIdx + 1) : k;
+      const parts = tilePart.split('/');
+      if (parts.length !== 3) continue;
+      const z = Number(parts[0]);
+      const x = Number(parts[1]);
+      const y = Number(parts[2]);
+      if (!Number.isFinite(z) || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+
+      if (z === 13) {
+        let dx = Math.abs(x - center13.x);
+        if (dx > n13 / 2) dx = n13 - dx;
+        const dy = Math.abs(y - center13.y);
+        if (Math.max(dx, dy) > 4) {
+          toRemove.push(k);
+        }
+      } else if (z === 11) {
+        let dx = Math.abs(x - center11.x);
+        if (dx > n11 / 2) dx = n11 - dx;
+        const dy = Math.abs(y - center11.y);
+        if (Math.max(dx, dy) > 4) {
+          toRemove.push(k);
+        }
+      }
+    }
+
+    for (let i = 0; i < toRemove.length; i++) {
+      const k = toRemove[i];
+      const entry = this.tileCache.get(k);
+      entry?.texture.dispose();
+      this.tileCache.delete(k);
+      evicted++;
+      this.evictedOutOfRangeCount++;
+    }
+
+    // Prune stale out-of-range requests from download queue
+    if (this.tileLoadQueue.length > 0) {
+      for (let i = this.tileLoadQueue.length - 1; i >= 0; i--) {
+        const item = this.tileLoadQueue[i];
+        if (item.z === 13) {
+          let dx = Math.abs(item.x - center13.x);
+          if (dx > n13 / 2) dx = n13 - dx;
+          const dy = Math.abs(item.y - center13.y);
+          if (Math.max(dx, dy) > 4) {
+            this.queuedTileKeys.delete(item.cacheKey);
+            this.tileLoadQueue.splice(i, 1);
+          }
+        }
+      }
+    }
+
+    if (evicted > 0) {
+      this.pushMapDiagLog(
+        `清理離區 ${evicted} 張瓦片 (剩 ${this.tileCache.size}/${this.maxCacheSize})`,
+        evicted >= 4
+      );
+    }
+
+    return evicted;
+  }
+
+  private recordUpdateMetrics(durationMs: number, dt: number) {
+    this.lastUpdateDurationMs = durationMs;
+    this.smoothedUpdateDurationMs =
+      this.smoothedUpdateDurationMs === 0
+        ? durationMs
+        : this.smoothedUpdateDurationMs * 0.92 + durationMs * 0.08;
+    const dtMs = Math.max(1, dt * 1000);
+    this.smoothedFrameDtMs = this.smoothedFrameDtMs * 0.92 + dtMs * 0.08;
+
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (this.rebuildsWindowStartMs === 0) {
+      this.rebuildsWindowStartMs = now;
+    } else if (now - this.rebuildsWindowStartMs >= 1000) {
+      this.rebuildsLastSec = this.rebuildsCounterWindow;
+      this.rebuildsCounterWindow = 0;
+      this.rebuildsWindowStartMs = now;
+    }
+
+    if (this.frameStamp - this.lastDiagConsoleFrame >= 300) {
+      this.lastDiagConsoleFrame = this.frameStamp;
+      const ratio = Math.min(
+        100,
+        Math.max(0, (this.smoothedUpdateDurationMs / Math.max(1, this.smoothedFrameDtMs)) * 100)
+      );
+      this.pushMapDiagLog(
+        `網格:${this.innerSlots.length + this.outerSlots.length} 快取:${this.tileCache.size}/${this.maxCacheSize} 載入:${this.pendingKeys.size}/${this.dynamicMaxPendingTiles} 耗時:${this.smoothedUpdateDurationMs.toFixed(2)}ms(${ratio.toFixed(1)}%) 節流:${this.throttledFramesCount}`,
+        true
+      );
     }
   }
 
@@ -3092,6 +3319,8 @@ varying vec3 vPuffLocalPos;`
     normAttr.needsUpdate = true;
     geo.computeBoundingSphere();
     slot.currentKey = key;
+    this.rebuildsCounterWindow++;
+    this.totalRebuildCount++;
     if (!sameTileKey) {
       this.requestTileTexture(slot, z, wrappedX, clampedY, priority);
     }
@@ -3248,87 +3477,122 @@ varying vec3 vPuffLocalPos;`
       this.uCloudShadowTint.value.set(shadowCfg.shadowTintHex);
     }
 
+    const updateStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const nowMs = updateStartMs;
     const innerCenter = latLonToTileXY(latDeg, lonDeg, 13);
     const innerCenterKey = `13/${innerCenter.x}/${innerCenter.y}`;
-    if (innerCenterKey !== this.lastInnerKey) {
-      if (
-        this.lastInnerCoord &&
-        (Math.abs(innerCenter.x - this.lastInnerCoord.x) >= 3 ||
-          Math.abs(innerCenter.y - this.lastInnerCoord.y) >= 3)
-      ) {
-        this.fastTeleportBoostFrames = 4;
-        this.teleportEpoch++;
-        this.pendingKeys.clear();
-        this.tileLoadQueue.length = 0;
-        this.queuedTileKeys.clear();
-      }
-      this.lastInnerCoord = innerCenter;
-      this.lastInnerKey = innerCenterKey;
+    const cosLat = Math.max(0.1, Math.cos((latDeg * Math.PI) / 180));
+    const distSinceLastCheckMeters = Number.isFinite(this.lastScheduledLat)
+      ? Math.hypot(
+          (latDeg - this.lastScheduledLat) * 111320,
+          (lonDeg - this.lastScheduledLon) * 111320 * cosLat
+        )
+      : Infinity;
+    const timeSinceLastCheckMs = nowMs - this.lastScheduledTimeMs;
 
-      // Update outer-skirt fragment discard footprint to match the active 5x5 zoom-13 inner grid (with ~55m overlap skirt)
-      const n13 = 1 << 13;
-      const westX = (((innerCenter.x - 2) % n13) + n13) % n13;
-      const eastX = (((innerCenter.x + 2) % n13) + n13) % n13;
-      const northY = Math.max(0, Math.min(n13 - 1, innerCenter.y - 2));
-      const southY = Math.max(0, Math.min(n13 - 1, innerCenter.y + 2));
-      const northBounds = tileXYToBounds(13, innerCenter.x, northY);
-      const southBounds = tileXYToBounds(13, innerCenter.x, southY);
-      const westBounds = tileXYToBounds(13, westX, innerCenter.y);
-      const eastBounds = tileXYToBounds(13, eastX, innerCenter.y);
-      const skirtShrinkDeg = 0.0005;
-      let lonSpan = eastBounds.east - westBounds.west;
-      if (lonSpan < 0) lonSpan += 360;
-      let spanCenterLon = westBounds.west + lonSpan * 0.5;
-      if (spanCenterLon > 180) spanCenterLon -= 360;
-      this.uInnerLatBounds.value.set(
-        southBounds.south + skirtShrinkDeg,
-        northBounds.north - skirtShrinkDeg
-      );
-      this.uInnerLonSpan.value.set(
-        spanCenterLon,
-        Math.max(0, lonSpan * 0.5 - skirtShrinkDeg)
-      );
+    const canThrottleReschedule =
+      this.hasInitialPopulate &&
+      this.fastTeleportBoostFrames === 0 &&
+      this.rebuildQueue.length === 0 &&
+      innerCenterKey === this.lastInnerKey &&
+      distSinceLastCheckMeters < 35 &&
+      timeSinceLastCheckMs < 75;
 
-      this.demManager.prefetchAround(latDeg, lonDeg, 1);
-      this.scheduleSlotGrid(
-        this.innerSlots,
-        13,
-        innerCenter.x,
-        innerCenter.y,
-        true,
-        2,
-        headingDeg,
-        speedMs
-      );
-      if (this.pendingKeys.size < this.dynamicMaxPendingTiles && this.tileLoadQueue.length === 0) {
-        this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
-      }
-    } else if (this.frameStamp % this.demPrefetchIntervalFrames === 0) {
-      this.demManager.prefetchAround(latDeg, lonDeg, 1);
-      if (
-        speedMs >= 42 &&
-        this.pendingKeys.size < this.dynamicMaxPendingTiles &&
-        this.tileLoadQueue.length === 0
-      ) {
-        this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
-      }
-    }
+    if (canThrottleReschedule) {
+      this.throttledFramesCount++;
+    } else {
+      this.lastScheduledLat = latDeg;
+      this.lastScheduledLon = lonDeg;
+      this.lastScheduledTimeMs = nowMs;
 
-    const outerCenter = latLonToTileXY(latDeg, lonDeg, 11);
-    const outerCenterKey = `11/${outerCenter.x}/${outerCenter.y}`;
-    if (outerCenterKey !== this.lastOuterKey) {
-      this.lastOuterCoord = outerCenter;
-      this.lastOuterKey = outerCenterKey;
-      this.scheduleSlotGrid(
-        this.outerSlots,
-        11,
-        outerCenter.x,
-        outerCenter.y,
-        false,
-        2,
-        headingDeg,
-        speedMs
-      );
+      if (innerCenterKey !== this.lastInnerKey || this.frameStamp % 120 === 0) {
+        this.evictOutOfRangeTiles(latDeg, lonDeg);
+      }
+
+      if (innerCenterKey !== this.lastInnerKey) {
+        if (
+          this.lastInnerCoord &&
+          (Math.abs(innerCenter.x - this.lastInnerCoord.x) >= 3 ||
+            Math.abs(innerCenter.y - this.lastInnerCoord.y) >= 3)
+        ) {
+          this.fastTeleportBoostFrames = 4;
+          this.teleportEpoch++;
+          this.pendingKeys.clear();
+          this.tileLoadQueue.length = 0;
+          this.queuedTileKeys.clear();
+        }
+        this.lastInnerCoord = innerCenter;
+        this.lastInnerKey = innerCenterKey;
+
+        // Update outer-skirt fragment discard footprint to match the active 5x5 zoom-13 inner grid (with ~55m overlap skirt)
+        const n13 = 1 << 13;
+        const westX = (((innerCenter.x - 2) % n13) + n13) % n13;
+        const eastX = (((innerCenter.x + 2) % n13) + n13) % n13;
+        const northY = Math.max(0, Math.min(n13 - 1, innerCenter.y - 2));
+        const southY = Math.max(0, Math.min(n13 - 1, innerCenter.y + 2));
+        const northBounds = tileXYToBounds(13, innerCenter.x, northY);
+        const southBounds = tileXYToBounds(13, innerCenter.x, southY);
+        const westBounds = tileXYToBounds(13, westX, innerCenter.y);
+        const eastBounds = tileXYToBounds(13, eastX, innerCenter.y);
+        const skirtShrinkDeg = 0.0005;
+        let lonSpan = eastBounds.east - westBounds.west;
+        if (lonSpan < 0) lonSpan += 360;
+        let spanCenterLon = westBounds.west + lonSpan * 0.5;
+        if (spanCenterLon > 180) spanCenterLon -= 360;
+        this.uInnerLatBounds.value.set(
+          southBounds.south + skirtShrinkDeg,
+          northBounds.north - skirtShrinkDeg
+        );
+        this.uInnerLonSpan.value.set(
+          spanCenterLon,
+          Math.max(0, lonSpan * 0.5 - skirtShrinkDeg)
+        );
+
+        this.demManager.prefetchAround(latDeg, lonDeg, 1);
+        this.scheduleSlotGrid(
+          this.innerSlots,
+          13,
+          innerCenter.x,
+          innerCenter.y,
+          true,
+          2,
+          headingDeg,
+          speedMs
+        );
+        if (
+          (this.dynamicMaxPendingTiles > 2 || speedMs >= 160) &&
+          this.pendingKeys.size < this.dynamicMaxPendingTiles &&
+          this.tileLoadQueue.length === 0
+        ) {
+          this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
+        }
+      } else if (this.frameStamp % this.demPrefetchIntervalFrames === 0) {
+        this.demManager.prefetchAround(latDeg, lonDeg, 1);
+        if (
+          speedMs >= (this.dynamicMaxPendingTiles <= 2 ? 160 : 42) &&
+          this.pendingKeys.size < this.dynamicMaxPendingTiles &&
+          this.tileLoadQueue.length === 0
+        ) {
+          this.prefetchForwardTiles(13, innerCenter.x, innerCenter.y, headingDeg, speedMs);
+        }
+      }
+
+      const outerCenter = latLonToTileXY(latDeg, lonDeg, 11);
+      const outerCenterKey = `11/${outerCenter.x}/${outerCenter.y}`;
+      if (outerCenterKey !== this.lastOuterKey) {
+        this.lastOuterCoord = outerCenter;
+        this.lastOuterKey = outerCenterKey;
+        this.scheduleSlotGrid(
+          this.outerSlots,
+          11,
+          outerCenter.x,
+          outerCenter.y,
+          false,
+          2,
+          headingDeg,
+          speedMs
+        );
+      }
     }
 
     // Populate all slots on very first visibility or after long-range airport teleport; otherwise keep inner zoom-13 gap-free and stream outer skirt incrementally
@@ -3383,7 +3647,9 @@ varying vec3 vPuffLocalPos;`
         }
       }
     }
-    this.pumpTileLoadQueue();
+    if (this.frameStamp % this.tilePumpIntervalFrames === 0 || this.fastTeleportBoostFrames > 0) {
+      this.pumpTileLoadQueue();
+    }
 
     // Double-precision per-tile floating origin offset (eliminates Float32 quantization at 6,371,000m!)
     const originChanged =
@@ -3439,6 +3705,9 @@ varying vec3 vPuffLocalPos;`
       this.lastOriginY = originPos.y;
       this.lastOriginZ = originPos.z;
     }
+
+    const updateEndMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.recordUpdateMetrics(updateEndMs - updateStartMs, stepDt);
   }
 
   public dispose() {

@@ -366,6 +366,14 @@ export class VfxObjectPool {
 
   private skidMarkCursor = 0;
   private tireSmokeCursor = 0;
+  private budgetScale = 1.0;
+  private activeBulletCap = 96;
+  private activeExplosionCap = 28;
+  private activeSmokeCap = 140;
+  private activeShockwaveCap = 4;
+  private activeFlareCap = 32;
+  private activeSkidCap = 160;
+  private activeTireSmokeCap = 96;
   private readonly _tmpVec1 = new THREE.Vector3();
   private readonly _tmpVec2 = new THREE.Vector3();
   private readonly _tmpFwd = new THREE.Vector3(0, 0, -1);
@@ -575,6 +583,63 @@ export class VfxObjectPool {
     }
   }
 
+  public setParticleBudgetScale(scale: number): void {
+    const clamped = Math.max(0.2, Math.min(1.0, Number.isFinite(scale) ? scale : 1.0));
+    this.budgetScale = clamped;
+    this.activeBulletCap = Math.max(12, Math.round(this.bullets.length * clamped));
+    this.activeExplosionCap = Math.max(6, Math.round(this.explosions.length * clamped));
+    this.activeSmokeCap = Math.max(16, Math.round(this.smokePuffs.length * clamped));
+    this.activeShockwaveCap = Math.max(1, Math.round(this.shockwaves.length * clamped));
+    this.activeFlareCap = Math.max(8, Math.round(this.flares.length * clamped));
+    this.activeSkidCap = Math.max(20, Math.round(this.skidMarks.length * clamped));
+    this.activeTireSmokeCap = Math.max(12, Math.round(this.tireSmokePuffs.length * clamped));
+
+    for (let i = this.activeBulletCap; i < this.bullets.length; i++) {
+      this.bullets[i].active = false;
+      this.bullets[i].mesh.visible = false;
+    }
+    for (let i = this.activeExplosionCap; i < this.explosions.length; i++) {
+      this.explosions[i].active = false;
+      this.explosions[i].mesh.visible = false;
+    }
+    for (let i = this.activeSmokeCap; i < this.smokePuffs.length; i++) {
+      this.smokePuffs[i].active = false;
+      this.smokePuffs[i].mesh.visible = false;
+    }
+    for (let i = this.activeShockwaveCap; i < this.shockwaves.length; i++) {
+      this.shockwaves[i].active = false;
+      this.shockwaves[i].mesh.visible = false;
+    }
+    for (let i = this.activeFlareCap; i < this.flares.length; i++) {
+      this.flares[i].active = false;
+      this.flares[i].mesh.visible = false;
+    }
+    for (let i = this.activeSkidCap; i < this.skidMarks.length; i++) {
+      this.skidMarks[i].active = false;
+      this.skidMarks[i].mesh.visible = false;
+    }
+    for (let i = this.activeTireSmokeCap; i < this.tireSmokePuffs.length; i++) {
+      this.tireSmokePuffs[i].active = false;
+      this.tireSmokePuffs[i].sprite.visible = false;
+    }
+
+    this.skidMarkCursor %= this.activeSkidCap;
+    this.tireSmokeCursor %= this.activeTireSmokeCap;
+  }
+
+  public getActiveParticleCaps() {
+    return {
+      budgetScale: this.budgetScale,
+      bullets: this.activeBulletCap,
+      explosions: this.activeExplosionCap,
+      smokePuffs: this.activeSmokeCap,
+      shockwaves: this.activeShockwaveCap,
+      flares: this.activeFlareCap,
+      skidMarks: this.activeSkidCap,
+      tireSmokePuffs: this.activeTireSmokeCap,
+    };
+  }
+
   public spawnBullet(
     origin: THREE.Vector3,
     forward: THREE.Vector3,
@@ -583,7 +648,7 @@ export class VfxObjectPool {
     muzzleWorldPos?: THREE.Vector3,
     dispersionRad: number = 0
   ) {
-    for (let i = 0; i < this.bullets.length; i++) {
+    for (let i = 0; i < this.activeBulletCap; i++) {
       const b = this.bullets[i];
       if (!b.active) {
         b.active = true;
@@ -612,7 +677,7 @@ export class VfxObjectPool {
   }
 
   public spawnExplosion(worldPos: THREE.Vector3, origin: THREE.Vector3) {
-    for (let i = 0; i < this.explosions.length; i++) {
+    for (let i = 0; i < this.activeExplosionCap; i++) {
       const ex = this.explosions[i];
       if (!ex.active) {
         ex.active = true;
@@ -636,7 +701,7 @@ export class VfxObjectPool {
     colorHex: string = '#e2e8f0',
     maxOpacity: number = 0.36
   ) {
-    for (let i = 0; i < this.smokePuffs.length; i++) {
+    for (let i = 0; i < this.activeSmokeCap; i++) {
       const s = this.smokePuffs[i];
       if (!s.active) {
         s.active = true;
@@ -677,8 +742,8 @@ export class VfxObjectPool {
     const isTerrain = surfaceType === 'terrain';
 
     // 1. Lay grooved rubber skid mark or earthy soil furrow strip flush to local slope plane
-    const mark = this.skidMarks[this.skidMarkCursor];
-    this.skidMarkCursor = (this.skidMarkCursor + 1) % this.skidMarks.length;
+    const mark = this.skidMarks[this.skidMarkCursor % this.activeSkidCap];
+    this.skidMarkCursor = (this.skidMarkCursor + 1) % this.activeSkidCap;
 
     mark.active = true;
     mark.age = 0;
@@ -712,10 +777,10 @@ export class VfxObjectPool {
 
     // 2. Emit layered billowing tire smoke (paved) or earthy dust plumes (rough terrain)
     if (emitSmoke) {
-      const puffCount = isTouchdownBurst ? 2 : 1;
+      const puffCount = isTouchdownBurst && this.budgetScale >= 0.45 ? 2 : 1;
       for (let pIdx = 0; pIdx < puffCount; pIdx++) {
-        const puff = this.tireSmokePuffs[this.tireSmokeCursor];
-        this.tireSmokeCursor = (this.tireSmokeCursor + 1) % this.tireSmokePuffs.length;
+        const puff = this.tireSmokePuffs[this.tireSmokeCursor % this.activeTireSmokeCap];
+        this.tireSmokeCursor = (this.tireSmokeCursor + 1) % this.activeTireSmokeCap;
 
         const seed = (this.tireSmokeCursor % 7) - 3;
         const sideDir = outwardSide !== 0 ? outwardSide : seed >= 0 ? 1 : -1;
@@ -770,7 +835,7 @@ export class VfxObjectPool {
   }
 
   public spawnShockwave(worldPos: THREE.Vector3, origin: THREE.Vector3, rot: THREE.Quaternion) {
-    for (let i = 0; i < this.shockwaves.length; i++) {
+    for (let i = 0; i < this.activeShockwaveCap; i++) {
       const sw = this.shockwaves[i];
       if (!sw.active) {
         sw.active = true;
@@ -791,7 +856,7 @@ export class VfxObjectPool {
     origin: THREE.Vector3,
     vel: THREE.Vector3
   ) {
-    for (let i = 0; i < this.flares.length; i++) {
+    for (let i = 0; i < this.activeFlareCap; i++) {
       const f = this.flares[i];
       if (!f.active) {
         f.active = true;
@@ -1104,6 +1169,25 @@ export class DynamicResolutionScaler {
 
 export type QualityTier = 'low' | 'medium' | 'high' | 'ultra';
 
+export type QualitySettingMode = 'auto' | 'low' | 'med' | 'high';
+
+export type EffectiveQualityLevel = 'LOW' | 'MED' | 'HIGH';
+
+export const QUALITY_MODE_STORAGE_KEY = 'sim_quality_mode';
+
+export function parseQualitySettingMode(raw: string | null | undefined): QualitySettingMode {
+  if (raw === 'low' || raw === 'med' || raw === 'high' || raw === 'auto') {
+    return raw;
+  }
+  return 'auto';
+}
+
+export function qualityTierToEffectiveLevel(tier: QualityTier): EffectiveQualityLevel {
+  if (tier === 'low') return 'LOW';
+  if (tier === 'medium') return 'MED';
+  return 'HIGH';
+}
+
 export type GpuTierHint = 'software' | 'low' | 'mid' | 'high';
 
 export interface DeviceHardwareCapabilities {
@@ -1118,6 +1202,7 @@ export interface DeviceHardwareCapabilities {
 
 export interface QualityPresetConfig {
   tier: QualityTier;
+  effectiveLevel: EffectiveQualityLevel;
   label: string;
   maxDpr: number;
   terrainInnerSegs: number;
@@ -1134,15 +1219,27 @@ export interface QualityPresetConfig {
   propLodM: number;
   enableTerrainBump: boolean;
   enableShadows: boolean;
+  enableHeavyPost: boolean;
+  enableAtmosphereHalo: boolean;
+  enableHeatHaze: boolean;
+  enableVolumetricClouds360: boolean;
+  enableMachVaporCone: boolean;
+  enableWingtipVortex: boolean;
   oceanDetailLevel: number;
   cloudDensityScale: number;
   vfxDensityScale: number;
+  particleCapScale: number;
   contrailStepModulo: number;
+  mapBgUpdateIntervalFrames: number;
+  tilePumpIntervalFrames: number;
+  maxTileCacheSize: number;
 }
 
 export type QualityChangeReason = 'hardware' | 'fps_drop' | 'fps_headroom' | 'manual';
 
 export interface AdaptiveQualitySnapshot {
+  mode: QualitySettingMode;
+  effectiveLevel: EffectiveQualityLevel;
   tier: QualityTier;
   slidingAvgFps: number;
   cooldownRemainingSec: number;
@@ -1205,11 +1302,17 @@ export function detectDeviceHardwareCapabilities(
 
   const ua = nav?.userAgent ?? '';
   const touchPoints = nav?.maxTouchPoints ?? 0;
+  const hasCoarsePointer =
+    win && typeof win.matchMedia === 'function'
+      ? win.matchMedia('(pointer: coarse)').matches
+      : false;
   const minDim = win
     ? Math.min(win.innerWidth || 9999, win.innerHeight || 9999)
     : 9999;
   const isMobile =
-    /Mobi|Android|iPhone|iPad|iPod/i.test(ua) || (touchPoints > 0 && minDim < 1024);
+    /Mobi|Android|iPhone|iPad|iPod/i.test(ua) ||
+    hasCoarsePointer ||
+    (touchPoints > 0 && minDim <= 1024);
   const rawDpr =
     win && typeof win.devicePixelRatio === 'number' && Number.isFinite(win.devicePixelRatio)
       ? Math.max(0.5, win.devicePixelRatio)
@@ -1301,6 +1404,7 @@ export function getQualityPreset(
     const dpr = caps.isSoftwareGl ? 1.0 : 0.85;
     return {
       tier: 'low',
+      effectiveLevel: 'LOW',
       label: '省電流暢',
       maxDpr: dpr,
       terrainInnerSegs: 16,
@@ -1317,10 +1421,20 @@ export function getQualityPreset(
       propLodM: 10000,
       enableTerrainBump: false,
       enableShadows: false,
+      enableHeavyPost: false,
+      enableAtmosphereHalo: false,
+      enableHeatHaze: false,
+      enableVolumetricClouds360: false,
+      enableMachVaporCone: false,
+      enableWingtipVortex: false,
       oceanDetailLevel: 0.35,
       cloudDensityScale: 0.45,
       vfxDensityScale: 0.4,
+      particleCapScale: 0.25,
       contrailStepModulo: 6,
+      mapBgUpdateIntervalFrames: 4,
+      tilePumpIntervalFrames: 6,
+      maxTileCacheSize: 48,
     };
   }
 
@@ -1329,14 +1443,15 @@ export function getQualityPreset(
     const dpr = caps.isSoftwareGl ? 1.0 : Number(Math.min(rawDpr, targetCap).toFixed(2));
     return {
       tier: 'medium',
+      effectiveLevel: 'MED',
       label: '均衡畫質',
       maxDpr: dpr,
       terrainInnerSegs: 22,
       terrainOuterSegs: 12,
       demPrefetchIntervalFrames: 60,
       demMaxPending: 3,
-      terrainInnerRebuildBudget: 3,
-      terrainOuterRebuildBudget: 2,
+      terrainInnerRebuildBudget: 2,
+      terrainOuterRebuildBudget: 1,
       maxPendingTiles: 4,
       buildingFullRadiusM: 22000,
       buildingLandmarkRadiusM: 46000,
@@ -1345,10 +1460,20 @@ export function getQualityPreset(
       propLodM: 16000,
       enableTerrainBump: true,
       enableShadows: !caps.isSoftwareGl,
+      enableHeavyPost: false,
+      enableAtmosphereHalo: false,
+      enableHeatHaze: false,
+      enableVolumetricClouds360: false,
+      enableMachVaporCone: false,
+      enableWingtipVortex: false,
       oceanDetailLevel: 0.6,
       cloudDensityScale: 0.7,
       vfxDensityScale: 0.65,
+      particleCapScale: 0.6,
       contrailStepModulo: 4,
+      mapBgUpdateIntervalFrames: 2,
+      tilePumpIntervalFrames: 2,
+      maxTileCacheSize: 72,
     };
   }
 
@@ -1357,14 +1482,15 @@ export function getQualityPreset(
     const dpr = caps.isSoftwareGl ? 1.0 : Number(Math.min(rawDpr, targetCap).toFixed(2));
     return {
       tier: 'high',
+      effectiveLevel: 'HIGH',
       label: '高畫質',
       maxDpr: dpr,
       terrainInnerSegs: 30,
       terrainOuterSegs: 16,
       demPrefetchIntervalFrames: 32,
       demMaxPending: 4,
-      terrainInnerRebuildBudget: 6,
-      terrainOuterRebuildBudget: 3,
+      terrainInnerRebuildBudget: 3,
+      terrainOuterRebuildBudget: 2,
       maxPendingTiles: 8,
       buildingFullRadiusM: 30000,
       buildingLandmarkRadiusM: 60000,
@@ -1373,10 +1499,20 @@ export function getQualityPreset(
       propLodM: 22000,
       enableTerrainBump: true,
       enableShadows: !caps.isSoftwareGl,
+      enableHeavyPost: true,
+      enableAtmosphereHalo: true,
+      enableHeatHaze: true,
+      enableVolumetricClouds360: true,
+      enableMachVaporCone: true,
+      enableWingtipVortex: true,
       oceanDetailLevel: 0.85,
       cloudDensityScale: 0.9,
       vfxDensityScale: 0.85,
+      particleCapScale: 0.9,
       contrailStepModulo: 3,
+      mapBgUpdateIntervalFrames: 1,
+      tilePumpIntervalFrames: 1,
+      maxTileCacheSize: 96,
     };
   }
 
@@ -1385,14 +1521,15 @@ export function getQualityPreset(
   const dpr = caps.isSoftwareGl ? 1.0 : Number(Math.min(rawDpr, targetCap).toFixed(2));
   return {
     tier: 'ultra',
+    effectiveLevel: 'HIGH',
     label: '極致寫實',
     maxDpr: dpr,
     terrainInnerSegs: 36,
     terrainOuterSegs: 18,
     demPrefetchIntervalFrames: 20,
     demMaxPending: 6,
-    terrainInnerRebuildBudget: 25,
-    terrainOuterRebuildBudget: 4,
+    terrainInnerRebuildBudget: 3,
+    terrainOuterRebuildBudget: 2,
     maxPendingTiles: 16,
     buildingFullRadiusM: 38000,
     buildingLandmarkRadiusM: 74000,
@@ -1401,16 +1538,74 @@ export function getQualityPreset(
     propLodM: 26000,
     enableTerrainBump: true,
     enableShadows: !caps.isSoftwareGl,
+    enableHeavyPost: true,
+    enableAtmosphereHalo: true,
+    enableHeatHaze: true,
+    enableVolumetricClouds360: true,
+    enableMachVaporCone: true,
+    enableWingtipVortex: true,
     oceanDetailLevel: 1.0,
     cloudDensityScale: 1.0,
     vfxDensityScale: 1.0,
+    particleCapScale: 1.0,
     contrailStepModulo: 2,
+    mapBgUpdateIntervalFrames: 1,
+    tilePumpIntervalFrames: 1,
+    maxTileCacheSize: 120,
+  };
+}
+
+/**
+ * Resolves exact manual rendering presets for LOW / MED / HIGH user selection.
+ */
+export function getManualQualityPreset(
+  mode: Exclude<QualitySettingMode, 'auto'>,
+  caps: Pick<DeviceHardwareCapabilities, 'isMobile' | 'rawDpr' | 'isSoftwareGl'>
+): QualityPresetConfig {
+  const rawDpr = Math.max(0.5, Number.isFinite(caps.rawDpr) ? caps.rawDpr : 1.0);
+
+  if (mode === 'low') {
+    const base = getQualityPreset('low', caps);
+    return {
+      ...base,
+      effectiveLevel: 'LOW',
+      label: 'LOW 省電',
+      maxDpr: Number(Math.min(rawDpr, 1.0).toFixed(2)),
+    };
+  }
+
+  if (mode === 'med') {
+    const base = getQualityPreset('medium', caps);
+    return {
+      ...base,
+      effectiveLevel: 'MED',
+      label: 'MED 均衡',
+      maxDpr: Number(Math.min(rawDpr, 1.35).toFixed(2)),
+    };
+  }
+
+  const base = getQualityPreset('ultra', caps);
+  return {
+    ...base,
+    effectiveLevel: 'HIGH',
+    label: 'HIGH 高畫質',
+    maxDpr: Number(Math.min(rawDpr, 2.0).toFixed(2)),
+    enableShadows: true,
+    enableTerrainBump: true,
+    enableHeavyPost: true,
+    enableAtmosphereHalo: true,
+    enableHeatHaze: true,
+    enableVolumetricClouds360: true,
+    enableMachVaporCone: true,
+    enableWingtipVortex: true,
+    particleCapScale: 1.0,
   };
 }
 
 export interface AdaptiveQualityControllerOptions {
   isSoftwareGl?: boolean;
   capabilitiesOverride?: DeviceHardwareCapabilities;
+  initialMode?: QualitySettingMode;
   initialTierOverride?: QualityTier;
   maxTierOverride?: QualityTier;
   downgradeFpsThreshold?: number;
@@ -1426,8 +1621,8 @@ export interface AdaptiveQualityControllerOptions {
 
 /**
  * Hardware-seeded + sliding-window FPS adaptive quality controller.
- * Drops quality tier smoothly when sustained FPS < 35, steps back up when FPS > 52
- * with hysteresis and anti-oscillation cooldowns, and allocates zero objects per frame.
+ * Supports AUTO (adaptive with hysteresis & anti-oscillation cooldowns) and
+ * locked manual modes (LOW / MED / HIGH). Zero per-frame allocations.
  */
 export class AdaptiveQualityController {
   private readonly renderer: THREE.WebGLRenderer;
@@ -1455,6 +1650,7 @@ export class AdaptiveQualityController {
   private actionCooldownSec = 0;
   private upgradeHoldSec = 0;
 
+  private qualityMode: QualitySettingMode;
   private currentTierIdx: number;
   private currentPreset: QualityPresetConfig;
 
@@ -1467,13 +1663,7 @@ export class AdaptiveQualityController {
     const maxTier: QualityTier =
       options?.maxTierOverride ?? (this.capabilities.isMobile ? 'high' : 'ultra');
     this.maxTierIdx = Math.max(0, QUALITY_TIER_ORDER.indexOf(maxTier));
-
-    const detectedTier =
-      options?.initialTierOverride ?? classifyInitialQualityTier(this.capabilities);
-    this.currentTierIdx = Math.min(
-      this.maxTierIdx,
-      Math.max(0, QUALITY_TIER_ORDER.indexOf(detectedTier))
-    );
+    this.qualityMode = options?.initialMode ?? 'auto';
 
     this.downgradeFpsThreshold = options?.downgradeFpsThreshold ?? 35;
     this.upgradeFpsThreshold = options?.upgradeFpsThreshold ?? 52;
@@ -1485,10 +1675,32 @@ export class AdaptiveQualityController {
     this.minSampleFrames = Math.max(4, Math.min(this.windowSize, options?.minSampleFrames ?? 20));
     this.onTierChange = options?.onTierChange;
 
-    const initTier = QUALITY_TIER_ORDER[this.currentTierIdx];
-    this.currentPreset = getQualityPreset(initTier, this.capabilities);
-    this.renderer.setPixelRatio(this.currentPreset.maxDpr);
-    this.onTierChange?.(this.currentPreset, 'hardware');
+    if (this.qualityMode === 'auto') {
+      const detectedTier =
+        options?.initialTierOverride ?? classifyInitialQualityTier(this.capabilities);
+      this.currentTierIdx = Math.min(
+        this.maxTierIdx,
+        Math.max(0, QUALITY_TIER_ORDER.indexOf(detectedTier))
+      );
+      const initTier = QUALITY_TIER_ORDER[this.currentTierIdx];
+      this.currentPreset = getQualityPreset(initTier, this.capabilities);
+      this.renderer.setPixelRatio(this.currentPreset.maxDpr);
+      this.onTierChange?.(this.currentPreset, 'hardware');
+    } else {
+      this.currentTierIdx =
+        this.qualityMode === 'low' ? 0 : this.qualityMode === 'med' ? 1 : this.maxTierIdx;
+      this.currentPreset = getManualQualityPreset(this.qualityMode, this.capabilities);
+      this.renderer.setPixelRatio(this.currentPreset.maxDpr);
+      this.onTierChange?.(this.currentPreset, 'manual');
+    }
+  }
+
+  public getQualityMode(): QualitySettingMode {
+    return this.qualityMode;
+  }
+
+  public getEffectiveLevel(): EffectiveQualityLevel {
+    return this.currentPreset.effectiveLevel;
   }
 
   public getTier(): QualityTier {
@@ -1509,6 +1721,8 @@ export class AdaptiveQualityController {
 
   public getSnapshot(): AdaptiveQualitySnapshot {
     return {
+      mode: this.qualityMode,
+      effectiveLevel: this.currentPreset.effectiveLevel,
       tier: this.currentPreset.tier,
       slidingAvgFps: Number(this.slidingAvgFps.toFixed(1)),
       cooldownRemainingSec: Number(Math.max(0, this.actionCooldownSec).toFixed(2)),
@@ -1516,6 +1730,43 @@ export class AdaptiveQualityController {
       capabilities: this.capabilities,
       preset: this.currentPreset,
     };
+  }
+
+  public setQualityMode(mode: QualitySettingMode): QualityPresetConfig {
+    this.qualityMode = mode;
+    this.lowFpsAccumSec = 0;
+    this.highFpsAccumSec = 0;
+    this.actionCooldownSec = 0;
+    this.upgradeHoldSec = 0;
+
+    if (mode === 'auto') {
+      const detectedTier = classifyInitialQualityTier(this.capabilities);
+      this.currentTierIdx = Math.min(
+        this.maxTierIdx,
+        Math.max(0, QUALITY_TIER_ORDER.indexOf(detectedTier))
+      );
+      this.currentPreset = getQualityPreset(
+        QUALITY_TIER_ORDER[this.currentTierIdx],
+        this.capabilities
+      );
+    } else {
+      this.currentTierIdx = mode === 'low' ? 0 : mode === 'med' ? 1 : this.maxTierIdx;
+      this.currentPreset = getManualQualityPreset(mode, this.capabilities);
+    }
+
+    this.renderer.setPixelRatio(this.currentPreset.maxDpr);
+    this.onTierChange?.(this.currentPreset, 'manual');
+    return this.currentPreset;
+  }
+
+  public refreshRawDpr(rawDpr: number): void {
+    const safeDpr = Math.max(0.5, Number.isFinite(rawDpr) ? rawDpr : 1.0);
+    this.capabilities.rawDpr = safeDpr;
+    this.currentPreset =
+      this.qualityMode === 'auto'
+        ? getQualityPreset(QUALITY_TIER_ORDER[this.currentTierIdx], this.capabilities)
+        : getManualQualityPreset(this.qualityMode, this.capabilities);
+    this.renderer.setPixelRatio(this.currentPreset.maxDpr);
   }
 
   public setTier(tier: QualityTier, reason: QualityChangeReason = 'manual'): boolean {
@@ -1554,6 +1805,11 @@ export class AdaptiveQualityController {
     }
     if (this.upgradeHoldSec > 0) {
       this.upgradeHoldSec = Math.max(0, this.upgradeHoldSec - dt);
+    }
+
+    // Manual LOW / MED / HIGH selection locks quality and disables automatic FPS switching
+    if (this.qualityMode !== 'auto') {
+      return false;
     }
 
     if (this.capabilities.isSoftwareGl || this.ringCount < this.minSampleFrames) {
@@ -1700,6 +1956,7 @@ export class LowAltWakeInstancedSystem {
   private readonly slots: LowAltWakeSlot[] = [];
   private cursor = 0;
   private readonly capacity = 96;
+  private activeCapacity = 96;
   private readonly dummy = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
   private readonly hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -1734,6 +1991,24 @@ export class LowAltWakeInstancedSystem {
     scene.add(this.mesh);
   }
 
+  public setParticleBudgetScale(scale: number): void {
+    const clamped = Math.max(0.2, Math.min(1.0, Number.isFinite(scale) ? scale : 1.0));
+    const nextCap = Math.max(12, Math.round(this.capacity * clamped));
+    if (nextCap < this.activeCapacity) {
+      let hiddenAny = false;
+      for (let i = nextCap; i < this.capacity; i++) {
+        if (this.slots[i].active) {
+          this.slots[i].active = false;
+          this.mesh.setMatrixAt(i, this.hiddenMatrix);
+          hiddenAny = true;
+        }
+      }
+      if (hiddenAny) this.mesh.instanceMatrix.needsUpdate = true;
+    }
+    this.activeCapacity = nextCap;
+    this.cursor %= this.activeCapacity;
+  }
+
   public emit(
     groundWorldPos: THREE.Vector3,
     earthUp: THREE.Vector3,
@@ -1744,8 +2019,9 @@ export class LowAltWakeInstancedSystem {
   ) {
     const wakeAmp = Math.max(0.1, Math.min(1.0, intensity));
     for (const side of [-1, 1]) {
-      const slot = this.slots[this.cursor];
-      this.cursor = (this.cursor + 1) % this.capacity;
+      const slotIdx = this.cursor % this.activeCapacity;
+      const slot = this.slots[slotIdx];
+      this.cursor = (this.cursor + 1) % this.activeCapacity;
       const spread = 1.9 + (this.cursor % 6) * 0.72;
       slot.active = true;
       slot.age = 0;
@@ -1762,7 +2038,7 @@ export class LowAltWakeInstancedSystem {
         .addScaledVector(rightVec, side * (7.2 + wakeAmp * 9.8))
         .addScaledVector(fwdVec, -(13.5 + wakeAmp * 8.0));
       this.tmpColor.set(isOcean ? '#e0f2fe' : '#c7b299');
-      this.mesh.setColorAt(this.cursor === 0 ? this.capacity - 1 : this.cursor - 1, this.tmpColor);
+      this.mesh.setColorAt(slotIdx, this.tmpColor);
     }
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
   }

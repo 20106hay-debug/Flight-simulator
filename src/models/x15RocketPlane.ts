@@ -5,10 +5,13 @@ import { getAircraftProfile } from '../data/aircraftConfigs';
 import {
   AircraftMeshBundle,
   CockpitUpdateParams,
+  ExhaustGroundClearanceContext,
   HeatDistortionShader,
+  applyLuminousExhaustBlending,
   buildCockpitDetailGroup,
   computeHeatDistortionIntensity,
   computeSequentialGearDoorFraction,
+  computeTerrainPlumeDeflection,
   createAircraftExternalLightsSystem,
   createAircraftGroundShadow,
   createHeadlessTextureFallback,
@@ -302,6 +305,8 @@ function createX15VacuumPlumeMaterial(isCore: boolean): THREE.ShaderMaterial {
       uIsCore: { value: isCore ? 1.0 : 0.0 },
     },
     vertexShader: `
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
       varying float vAxial;
       varying float vAngle;
       varying vec3 vViewNormal;
@@ -344,9 +349,12 @@ function createX15VacuumPlumeMaterial(isCore: boolean): THREE.ShaderMaterial {
         vViewNormal = normalize(normalMatrix * n);
         vViewDir = normalize(-mvPosition.xyz);
         gl_Position = projectionMatrix * mvPosition;
+        #include <logdepthbuf_vertex>
       }
     `,
     fragmentShader: `
+      #include <common>
+      #include <logdepthbuf_pars_fragment>
       varying float vAxial;
       varying float vAngle;
       varying vec3 vViewNormal;
@@ -377,6 +385,7 @@ function createX15VacuumPlumeMaterial(isCore: boolean): THREE.ShaderMaterial {
       }
 
       void main() {
+        #include <logdepthbuf_fragment>
         float axial = clamp(vAxial, 0.0, 1.0);
         float ndotv = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
 
@@ -422,159 +431,187 @@ function createX15VacuumPlumeMaterial(isCore: boolean): THREE.ShaderMaterial {
       }
     `,
     transparent: true,
-    blending: THREE.AdditiveBlending,
+    depthTest: true,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
+}
+
+function createX15VacuumPlumeMaterialSafe(isCore: boolean): THREE.ShaderMaterial {
+  return applyLuminousExhaustBlending(createX15VacuumPlumeMaterial(isCore));
 }
 
 function createX15MachDiamondMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uOpacity: { value: 0 },
-      uVacuumSoftness: { value: 0 },
-      uPhaseOffset: { value: 0 },
-      uWarmColor: { value: new THREE.Color('#fdba74') },
-    },
-    vertexShader: `
-      varying vec3 vViewNormal;
-      varying vec3 vViewDir;
-      varying vec3 vLocalPos;
-      void main() {
-        vLocalPos = position;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        vViewNormal = normalize(normalMatrix * normal);
-        vViewDir = normalize(-mvPos.xyz);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: `
-      varying vec3 vViewNormal;
-      varying vec3 vViewDir;
-      varying vec3 vLocalPos;
-      uniform float uTime;
-      uniform float uOpacity;
-      uniform float uVacuumSoftness;
-      uniform float uPhaseOffset;
-      uniform vec3 uWarmColor;
+  return applyLuminousExhaustBlending(
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uOpacity: { value: 0 },
+        uVacuumSoftness: { value: 0 },
+        uPhaseOffset: { value: 0 },
+        uWarmColor: { value: new THREE.Color('#fdba74') },
+      },
+      vertexShader: `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
+        varying vec3 vViewNormal;
+        varying vec3 vViewDir;
+        varying vec3 vLocalPos;
+        void main() {
+          vLocalPos = position;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vViewNormal = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+          #include <logdepthbuf_vertex>
+        }
+      `,
+      fragmentShader: `
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
+        varying vec3 vViewNormal;
+        varying vec3 vViewDir;
+        varying vec3 vLocalPos;
+        uniform float uTime;
+        uniform float uOpacity;
+        uniform float uVacuumSoftness;
+        uniform float uPhaseOffset;
+        uniform vec3 uWarmColor;
 
-      void main() {
-        float ndotv = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
-        float coreCenter = pow(clamp(ndotv, 0.0, 1.0), mix(1.55, 2.35, uVacuumSoftness));
-        float pulse = 0.88 + 0.12 * sin(uTime * 56.0 + uPhaseOffset);
-        vec3 col = mix(uWarmColor, vec3(0.92, 0.97, 1.0), smoothstep(0.35, 0.92, ndotv));
-        float alpha = clamp(coreCenter * uOpacity * pulse, 0.0, 0.95);
-        if (alpha < 0.005) discard;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-    transparent: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
+        void main() {
+          #include <logdepthbuf_fragment>
+          float ndotv = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
+          float coreCenter = pow(clamp(ndotv, 0.0, 1.0), mix(1.55, 2.35, uVacuumSoftness));
+          float pulse = 0.88 + 0.12 * sin(uTime * 56.0 + uPhaseOffset);
+          vec3 col = mix(uWarmColor, vec3(0.92, 0.97, 1.0), smoothstep(0.35, 0.92, ndotv));
+          float alpha = clamp(coreCenter * uOpacity * pulse, 0.0, 0.95);
+          if (alpha < 0.005) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+    })
+  );
 }
 
 function createX15RcsJetMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uActivity: { value: 0 },
-    },
-    vertexShader: `
-      varying float vAxial;
-      varying float vAngle;
-      varying vec3 vViewNormal;
-      varying vec3 vViewDir;
-      uniform float uTime;
-      uniform float uActivity;
-      void main() {
-        float axial = clamp(position.y, 0.0, 1.0);
-        vAxial = axial;
-        vAngle = atan(position.z, position.x);
-        float flare = 0.42 + pow(axial, 0.62) * (1.55 + uActivity * 0.75);
-        float buzz = 1.0 + 0.08 * sin(axial * 24.0 - uTime * 68.0);
-        vec3 p = position;
-        p.xz *= flare * buzz;
-        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
-        vViewNormal = normalize(normalMatrix * normal);
-        vViewDir = normalize(-mvPos.xyz);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: `
-      varying float vAxial;
-      varying float vAngle;
-      varying vec3 vViewNormal;
-      varying vec3 vViewDir;
-      uniform float uTime;
-      uniform float uActivity;
-      void main() {
-        float ndotv = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
-        float feather = pow(clamp(ndotv, 0.0, 1.0), 1.35);
-        float axialFade = smoothstep(0.0, 0.04, vAxial) * pow(1.0 - vAxial, 1.65);
-        float shockRing = 0.75 + 0.25 * cos(vAxial * 26.0 - uTime * 54.0);
-        vec3 col = mix(vec3(1.0, 1.0, 1.0), vec3(0.68, 0.90, 1.0), smoothstep(0.1, 0.85, vAxial));
-        float alpha = clamp(axialFade * feather * shockRing * (0.35 + uActivity * 0.65), 0.0, 0.92);
-        if (alpha < 0.004) discard;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-    transparent: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
+  return applyLuminousExhaustBlending(
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uActivity: { value: 0 },
+      },
+      vertexShader: `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
+        varying float vAxial;
+        varying float vAngle;
+        varying vec3 vViewNormal;
+        varying vec3 vViewDir;
+        uniform float uTime;
+        uniform float uActivity;
+        void main() {
+          float axial = clamp(position.y, 0.0, 1.0);
+          vAxial = axial;
+          vAngle = atan(position.z, position.x);
+          float flare = 0.42 + pow(axial, 0.62) * (1.55 + uActivity * 0.75);
+          float buzz = 1.0 + 0.08 * sin(axial * 24.0 - uTime * 68.0);
+          vec3 p = position;
+          p.xz *= flare * buzz;
+          vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+          vViewNormal = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+          #include <logdepthbuf_vertex>
+        }
+      `,
+      fragmentShader: `
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
+        varying float vAxial;
+        varying float vAngle;
+        varying vec3 vViewNormal;
+        varying vec3 vViewDir;
+        uniform float uTime;
+        uniform float uActivity;
+        void main() {
+          #include <logdepthbuf_fragment>
+          float ndotv = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
+          float feather = pow(clamp(ndotv, 0.0, 1.0), 1.35);
+          float axialFade = smoothstep(0.0, 0.04, vAxial) * pow(1.0 - vAxial, 1.65);
+          float shockRing = 0.75 + 0.25 * cos(vAxial * 26.0 - uTime * 54.0);
+          vec3 col = mix(vec3(1.0, 1.0, 1.0), vec3(0.68, 0.90, 1.0), smoothstep(0.1, 0.85, vAxial));
+          float alpha = clamp(axialFade * feather * shockRing * (0.35 + uActivity * 0.65), 0.0, 0.92);
+          if (alpha < 0.004) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
 }
 
 function createX15ThermalSheathMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uOpacity: { value: 0 },
-      uHeatColor: { value: new THREE.Color('#991b1b') },
-    },
-    vertexShader: `
-      varying vec3 vViewNormal;
-      varying vec3 vViewDir;
-      varying vec3 vLocalNormal;
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        vLocalNormal = normal;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        vViewNormal = normalize(normalMatrix * normal);
-        vViewDir = normalize(-mvPos.xyz);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: `
-      varying vec3 vViewNormal;
-      varying vec3 vViewDir;
-      varying vec3 vLocalNormal;
-      varying vec2 vUv;
-      uniform float uTime;
-      uniform float uOpacity;
-      uniform vec3 uHeatColor;
-      void main() {
-        if (uOpacity <= 0.002) discard;
-        float ndotv = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
-        // High-power edge feathering eliminates visible cylinder/sphere silhouette seams
-        float edgeFeather = pow(clamp(ndotv, 0.0, 1.0), 2.15);
-        float windwardMask = smoothstep(-0.35, 0.75, -normalize(vLocalNormal).z);
-        float pulse = 0.93 + 0.07 * sin(uTime * 17.0 + vUv.y * 10.0);
-        vec3 amberEdge = vec3(1.0, 0.42, 0.08);
-        vec3 col = mix(uHeatColor * 0.92, amberEdge, clamp(edgeFeather * 0.35, 0.0, 0.45));
-        float alpha = clamp(edgeFeather * (0.45 + 0.55 * windwardMask) * uOpacity * pulse, 0.0, 0.24);
-        if (alpha < 0.004) discard;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-    transparent: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
+  return applyLuminousExhaustBlending(
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uOpacity: { value: 0 },
+        uHeatColor: { value: new THREE.Color('#991b1b') },
+      },
+      vertexShader: `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
+        varying vec3 vViewNormal;
+        varying vec3 vViewDir;
+        varying vec3 vLocalNormal;
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          vLocalNormal = normal;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vViewNormal = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+          #include <logdepthbuf_vertex>
+        }
+      `,
+      fragmentShader: `
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
+        varying vec3 vViewNormal;
+        varying vec3 vViewDir;
+        varying vec3 vLocalNormal;
+        varying vec2 vUv;
+        uniform float uTime;
+        uniform float uOpacity;
+        uniform vec3 uHeatColor;
+        void main() {
+          #include <logdepthbuf_fragment>
+          if (uOpacity <= 0.002) discard;
+          float ndotv = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
+          // High-power edge feathering eliminates visible cylinder/sphere silhouette seams
+          float edgeFeather = pow(clamp(ndotv, 0.0, 1.0), 2.15);
+          float windwardMask = smoothstep(-0.35, 0.75, -normalize(vLocalNormal).z);
+          float pulse = 0.93 + 0.07 * sin(uTime * 17.0 + vUv.y * 10.0);
+          vec3 amberEdge = vec3(1.0, 0.42, 0.08);
+          vec3 col = mix(uHeatColor * 0.92, amberEdge, clamp(edgeFeather * 0.35, 0.0, 0.45));
+          float alpha = clamp(edgeFeather * (0.45 + 0.55 * windwardMask) * uOpacity * pulse, 0.0, 0.24);
+          if (alpha < 0.004) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
 }
 
 function applyX15BlackbodyThermalShader(
@@ -1756,13 +1793,18 @@ export function buildX15RocketPlaneMesh(
   nozzleBell.position.set(0, 0, 7.45);
   group.add(nozzleBell);
 
-  const aftGlowMat = new THREE.MeshBasicMaterial({
-    color: '#fb923c',
-    transparent: true,
-    opacity: 0.85,
-  });
+  const aftGlowMat = applyLuminousExhaustBlending(
+    new THREE.MeshBasicMaterial({
+      color: '#fb923c',
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    })
+  );
   const chamberCore = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20), aftGlowMat);
   chamberCore.position.set(0, 0, 7.91);
+  chamberCore.renderOrder = 6;
+  chamberCore.frustumCulled = false;
   group.add(chamberCore);
 
   const afterburnerFlames: THREE.Mesh[] = [];
@@ -1778,10 +1820,11 @@ export function buildX15RocketPlaneMesh(
   outerPlumeGeo.translate(0, 0.5, 0);
   outerPlumeGeo.rotateX(Math.PI / 2);
   outerPlumeGeo.computeVertexNormals();
-  const outerPlumeMat = createX15VacuumPlumeMaterial(false);
+  const outerPlumeMat = createX15VacuumPlumeMaterialSafe(false);
   const outerPlume = new THREE.Mesh(outerPlumeGeo, outerPlumeMat);
   outerPlume.name = 'x15_rocket_plume_outer';
-  outerPlume.renderOrder = 4;
+  outerPlume.renderOrder = 7;
+  outerPlume.frustumCulled = false;
   plumeAnchor.add(outerPlume);
   afterburnerFlames.push(outerPlume);
 
@@ -1789,10 +1832,11 @@ export function buildX15RocketPlaneMesh(
   innerCoreGeo.translate(0, 0.5, 0);
   innerCoreGeo.rotateX(Math.PI / 2);
   innerCoreGeo.computeVertexNormals();
-  const innerCoreMat = createX15VacuumPlumeMaterial(true);
+  const innerCoreMat = createX15VacuumPlumeMaterialSafe(true);
   const innerCore = new THREE.Mesh(innerCoreGeo, innerCoreMat);
   innerCore.name = 'x15_rocket_plume_core';
-  innerCore.renderOrder = 5;
+  innerCore.renderOrder = 8;
+  innerCore.frustumCulled = false;
   plumeAnchor.add(innerCore);
   afterburnerFlames.push(innerCore);
 
@@ -1808,7 +1852,8 @@ export function buildX15RocketPlaneMesh(
     dMesh.position.set(0, 0, 0.85 + d * 1.12);
     const shrink = Math.max(0.42, 1.0 - d * 0.13);
     dMesh.scale.set(shrink, shrink, shrink * 1.25);
-    dMesh.renderOrder = 6;
+    dMesh.renderOrder = 9;
+    dMesh.frustumCulled = false;
     plumeAnchor.add(dMesh);
     machDiamondMeshes.push(dMesh);
   }
@@ -1829,11 +1874,15 @@ export function buildX15RocketPlaneMesh(
     vertexShader: HeatDistortionShader.vertexShader,
     fragmentShader: HeatDistortionShader.fragmentShader,
     transparent: true,
+    depthTest: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.NormalBlending,
   });
   const heatMesh = new THREE.Mesh(heatGeo, heatMat);
+  heatMesh.name = 'exhaust_heat_haze';
+  heatMesh.renderOrder = 5;
+  heatMesh.frustumCulled = false;
   heatMesh.scale.set(1.0, 1.0, 6.2);
   plumeAnchor.add(heatMesh);
   heatHazeMeshes.push(heatMesh);
@@ -1847,6 +1896,8 @@ export function buildX15RocketPlaneMesh(
   noseThermalGlow.name = 'x15_thermal_glow_nose';
   noseThermalGlow.scale.set(1.02, 1.02, 2.15);
   noseThermalGlow.position.set(0, 0, -7.14);
+  noseThermalGlow.renderOrder = 5;
+  noseThermalGlow.frustumCulled = false;
   noseThermalGlow.visible = false;
   group.add(noseThermalGlow);
 
@@ -1857,6 +1908,8 @@ export function buildX15RocketPlaneMesh(
     wingLeadGlow.position.set(side * 2.08, -0.055, 1.80);
     wingLeadGlow.rotation.z = Math.PI / 2;
     wingLeadGlow.rotation.y = side * -0.64;
+    wingLeadGlow.renderOrder = 5;
+    wingLeadGlow.frustumCulled = false;
     wingLeadGlow.visible = false;
     group.add(wingLeadGlow);
   }
@@ -1865,6 +1918,8 @@ export function buildX15RocketPlaneMesh(
   upperFinThermalGlow.name = 'x15_thermal_glow_upper_fin';
   upperFinThermalGlow.position.set(0, 1.40, 5.14);
   upperFinThermalGlow.rotation.x = 0.72;
+  upperFinThermalGlow.renderOrder = 5;
+  upperFinThermalGlow.frustumCulled = false;
   upperFinThermalGlow.visible = false;
   group.add(upperFinThermalGlow);
 
@@ -1879,7 +1934,8 @@ export function buildX15RocketPlaneMesh(
     m.position.set(...pos);
     m.rotation.set(...rot);
     m.visible = false;
-    m.renderOrder = 5;
+    m.renderOrder = 6;
+    m.frustumCulled = false;
     group.add(m);
     return m;
   };
@@ -2126,12 +2182,16 @@ export function buildX15RocketPlaneMesh(
     }
   };
 
+  const _x15NozzleLocalDir = new THREE.Vector3(0, 0, 1);
+  const _x15DeflectAxis = new THREE.Vector3(-1, 0, 0);
+
   const updateExhaust = (
     throttle: number,
     mach: number,
     timeSec: number,
     airDensityRatio?: number,
-    altitudeMeters?: number
+    altitudeMeters?: number,
+    groundClearance?: ExhaustGroundClearanceContext
   ) => {
     const plume = computeX15VacuumPlumeParams(throttle, mach, airDensityRatio, altitudeMeters);
     const flicker = 0.95 + Math.sin(timeSec * 46) * 0.03 + Math.cos(timeSec * 73) * 0.02;
@@ -2142,7 +2202,29 @@ export function buildX15RocketPlaneMesh(
     outerPlume.visible = plume.firing;
     innerCore.visible = plume.firing;
 
-    const lenTotal = 7.6 * plume.plumeLengthScale * flicker;
+    const rawLenTotal = 7.6 * plume.plumeLengthScale * flicker;
+    const plumeRadius = 0.56 * plume.outerWidthScale;
+    let lengthScale = 1.0;
+    if (groundClearance) {
+      const deflection = computeTerrainPlumeDeflection(
+        plumeAnchor.position,
+        _x15NozzleLocalDir,
+        rawLenTotal,
+        plumeRadius,
+        groundClearance,
+        _x15DeflectAxis
+      );
+      lengthScale = deflection.lengthScale;
+      if (deflection.deflectAngleRad > 1e-4) {
+        plumeAnchor.quaternion.setFromAxisAngle(_x15DeflectAxis, deflection.deflectAngleRad);
+      } else {
+        plumeAnchor.quaternion.identity();
+      }
+    } else {
+      plumeAnchor.quaternion.identity();
+    }
+
+    const lenTotal = rawLenTotal * lengthScale;
     outerPlume.scale.set(plume.outerWidthScale, plume.outerWidthScale, lenTotal);
     innerCore.scale.set(plume.coreWidthScale, plume.coreWidthScale, lenTotal * 0.72);
 
@@ -2168,7 +2250,11 @@ export function buildX15RocketPlaneMesh(
       const mat = dm.material as THREE.ShaderMaterial;
       const nodeOpacity = plume.diamondSharpness * Math.max(0.24, 0.94 - i * 0.14);
       dm.visible = plume.firing && nodeOpacity > 0.04;
-      dm.position.z = (0.78 + i * 1.06) * Math.min(1.5, 0.70 + plume.throttleNorm * 0.62) * (1 + plume.vacuumExpansion * 0.25);
+      dm.position.z =
+        (0.78 + i * 1.06) *
+        Math.min(1.5, 0.70 + plume.throttleNorm * 0.62) *
+        (1 + plume.vacuumExpansion * 0.25) *
+        lengthScale;
       const shrink = Math.max(0.42, 1.0 - i * 0.13) * (1.0 + plume.vacuumExpansion * 0.45);
       dm.scale.set(shrink, shrink, shrink * (1.2 + plume.throttleNorm * 0.25));
       mat.uniforms.uTime.value = timeSec;
@@ -2184,7 +2270,7 @@ export function buildX15RocketPlaneMesh(
     heatMesh.scale.set(
       0.85 + plume.outerWidthScale * 0.45,
       0.85 + plume.outerWidthScale * 0.45,
-      5.8 * plume.plumeLengthScale
+      5.8 * plume.plumeLengthScale * lengthScale
     );
     heatMesh.visible = plume.firing && plume.vacuumExpansion < 0.92;
 

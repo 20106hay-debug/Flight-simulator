@@ -5,8 +5,11 @@ import { AircraftConfig } from '../types/flight';
 import {
   AircraftMeshBundle,
   CockpitUpdateParams,
+  ExhaustGroundClearanceContext,
   ExhaustNozzleSpec,
   AfterburnerRingParams,
+  applyLuminousExhaustBlending,
+  computeTerrainPlumeDeflection,
   computeLeadingEdgeFlapAngle,
   computeStabilatorPitchAngle,
   computeNozzlePetalPitch,
@@ -70,9 +73,12 @@ import { buildX15RocketPlaneMesh } from './x15RocketPlane';
 export {
   type AircraftMeshBundle,
   type CockpitUpdateParams,
+  type ExhaustGroundClearanceContext,
   type ExhaustNozzleSpec,
   type AfterburnerRingParams,
   type Su57TvcNozzleAngles,
+  applyLuminousExhaustBlending,
+  computeTerrainPlumeDeflection,
   computeLeadingEdgeFlapAngle,
   computeStabilatorPitchAngle,
   computeNozzlePetalPitch,
@@ -1069,8 +1075,15 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
     f16TailLightsRef.update(lastDaylight, timeSec, lastGearDown);
   };
 
-  const updateExhaustWithPetals = (throttle: number, mach: number, timeSec: number) => {
-    exhaust.update(throttle, mach, timeSec);
+  const updateExhaustWithPetals = (
+    throttle: number,
+    mach: number,
+    timeSec: number,
+    airDensityRatio?: number,
+    altitudeMeters?: number,
+    groundClearance?: ExhaustGroundClearanceContext
+  ) => {
+    exhaust.update(throttle, mach, timeSec, airDensityRatio, altitudeMeters, groundClearance);
     const targetPetalPitch = computeNozzlePetalPitch(throttle);
     if (Math.abs(targetPetalPitch - currentPetalPitch) > 0.0005) {
       currentPetalPitch = THREE.MathUtils.lerp(currentPetalPitch, targetPetalPitch, 0.25);
@@ -1820,9 +1833,16 @@ function buildF22RaptorMesh(paintSchemeIndex: number): AircraftMeshBundle {
     muzzleFlash,
     gearGroup: gearSystem.gearGroup,
     updateGear: gearSystem.update,
-    updateExhaust: (throttle: number, mach: number, timeSec: number) => {
+    updateExhaust: (
+      throttle: number,
+      mach: number,
+      timeSec: number,
+      airDensityRatio?: number,
+      altitudeMeters?: number,
+      groundClearance?: ExhaustGroundClearanceContext
+    ) => {
       currentThrottle = throttle;
-      exhaust.update(throttle, mach, timeSec);
+      exhaust.update(throttle, mach, timeSec, airDensityRatio, altitudeMeters, groundClearance);
     },
     updateSurfaces,
     updateCockpit: (params) => {

@@ -12,6 +12,7 @@ import {
 } from './geoTerrainSystem';
 import { GLOBAL_AIRPORTS } from '../data/globalAirports';
 import { latLonToVector3 } from './runwayModel';
+import { getQualityPreset } from '../utils/performanceSystems';
 
 test('latLonToTileXY <-> tileXYToBounds round-trip contains target RCTP coordinates at zoom 12', () => {
   const rctp = GLOBAL_AIRPORTS.find((a) => a.icao === 'RCTP')!;
@@ -337,6 +338,63 @@ test('GeoTerrainSystem enforces low-power mobile concurrency cap (4), expanded c
   assert.equal(internals.innerSlots[0].mesh.renderOrder, 0);
   assert.equal(internals.outerSlots[0].mesh.renderOrder, -1);
   assert.ok(internals.uInnerLonSpan.value.y > 0.05, 'Inner footprint cutout bounds must be active for outer skirt');
+
+  terrain.dispose();
+});
+
+test('GeoTerrainSystem reports map performance diagnostics, throttles small micro-moves, and evicts out-of-range tiles', () => {
+  const terrain = new GeoTerrainSystem(GLOBAL_AIRPORTS, 16, false);
+  const rctp = GLOBAL_AIRPORTS.find((a) => a.icao === 'RCTP')!;
+  const origin = latLonToVector3(rctp.lat, rctp.lon, 150);
+
+  (terrain as unknown as {
+    textureLoader: {
+      load: (url: string, onLoad?: (tex: THREE.Texture) => void) => void;
+    };
+  }).textureLoader.load = (_url, onLoad) => {
+    const tex = new THREE.Texture();
+    onLoad?.(tex);
+  };
+
+  // Initial populate & drain rebuild queue so steady-state throttling can engage
+  terrain.update(rctp.lat, rctp.lon, origin, true);
+  for (let i = 0; i < 4; i++) {
+    terrain.update(rctp.lat + 0.00001 * i, rctp.lon + 0.00001 * i, origin, true);
+  }
+
+  const beforeDiag = terrain.getMapPerformanceDiagnostics();
+  assert.equal(beforeDiag.activeMeshCount, 50);
+  assert.equal(beforeDiag.innerMeshCount, 25);
+  assert.equal(beforeDiag.outerMeshCount, 25);
+  assert.equal(beforeDiag.maxCacheSize, 240);
+  assert.ok(beforeDiag.cachedTiles > 0, 'Tiles should be cached after initial populate');
+  assert.ok(beforeDiag.updateDurationMs >= 0, 'Update duration metric should be recorded');
+  assert.ok(beforeDiag.throttledFramesCount >= 1, 'Small displacements within <35m and <75ms must trigger throttling');
+
+  // Inject distant out-of-range cached tiles (>4 tiles away from RCTP) and verify eviction
+  const internals = terrain as unknown as {
+    tileCache: Map<string, { key: string; texture: THREE.Texture; lastUsed: number }>;
+  };
+  for (let i = 0; i < 6; i++) {
+    const farKey = `osm_std:13/${100 + i}/100`;
+    internals.tileCache.set(farKey, {
+      key: farKey,
+      texture: new THREE.Texture(),
+      lastUsed: 1,
+    });
+  }
+  const cacheBeforeEvict = internals.tileCache.size;
+  const evicted = terrain.evictOutOfRangeTiles(rctp.lat, rctp.lon);
+  assert.equal(evicted, 6, 'All 6 far-away zoom-13 tiles should be evicted');
+  assert.equal(internals.tileCache.size, cacheBeforeEvict - 6);
+  const afterDiag = terrain.getMapPerformanceDiagnostics();
+  assert.ok(afterDiag.evictedOutOfRangeCount >= 6);
+  assert.ok(afterDiag.recentLogs.length >= 1, 'Runtime map diagnostic logs should be recorded');
+
+  terrain.setQualityConfig(
+    getQualityPreset('low', { isMobile: false, rawDpr: 1, isSoftwareGl: false })
+  );
+  assert.equal(terrain.getMapPerformanceDiagnostics().maxCacheSize, 48);
 
   terrain.dispose();
 });

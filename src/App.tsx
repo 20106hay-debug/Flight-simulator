@@ -33,7 +33,7 @@ import {
   createCloudDetailNoiseTexture,
   accumulateMesoscaleCloudWindUv,
 } from './models/cloudShadowShader';
-import { GeoTerrainSystem } from './models/geoTerrainSystem';
+import { GeoTerrainSystem, MapPerformanceDiagnostics } from './models/geoTerrainSystem';
 import { createVolumetricClouds360System } from './models/volumetricClouds360';
 import {
   VfxObjectPool,
@@ -42,6 +42,10 @@ import {
   MachVaporConeSystem,
   AdaptiveQualityController,
   QualityPresetConfig,
+  QualitySettingMode,
+  EffectiveQualityLevel,
+  QUALITY_MODE_STORAGE_KEY,
+  parseQualitySettingMode,
   computeTireSkidTrigger,
   computeAeroVaporState,
   computeLowAltWakeTrigger,
@@ -59,6 +63,10 @@ import {
   createChaseCameraState,
   updateChaseCameraRig,
   computeSmoothChaseTargetFov,
+  applyCameraDragDelta,
+  wrapSignedCameraDeg,
+  computeFreeOrbitCameraFrame,
+  applyFlybyLookOffsets,
 } from './physics/chaseCamera';
 import {
   AircraftUpgradeLevel,
@@ -172,6 +180,11 @@ import {
   CollimatedHudOpticsState,
   NdcCorner,
 } from './physics/cockpitOptics';
+import {
+  finishBootSplash,
+  reportBootError,
+  reportBootMilestone,
+} from './utils/bootProgress';
 
 const GOOGLE_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 
@@ -369,6 +382,17 @@ export default function App() {
   const [antiIceEnabled, setAntiIceEnabled] = useState(false);
   const antiIceRef = useRef(false);
   const [audioVolume, setAudioVolume] = useState<number>(() => soundEngine.getVolume());
+  const [qualityMode, setQualityMode] = useState<QualitySettingMode>(() =>
+    parseQualitySettingMode(safeReadStorage(QUALITY_MODE_STORAGE_KEY))
+  );
+  const qualityModeRef = useRef<QualitySettingMode>(qualityMode);
+  qualityModeRef.current = qualityMode;
+  const [effectiveQualityLevel, setEffectiveQualityLevel] = useState<EffectiveQualityLevel>(() =>
+    qualityMode === 'low' ? 'LOW' : qualityMode === 'med' ? 'MED' : 'HIGH'
+  );
+  const effectiveQualityLevelRef = useRef<EffectiveQualityLevel>(effectiveQualityLevel);
+  const qualityControllerRef = useRef<AdaptiveQualityController | null>(null);
+  const [mapDiagnostics, setMapDiagnostics] = useState<MapPerformanceDiagnostics | null>(null);
   const [cockpitOptics, setCockpitOptics] = useState<CollimatedHudOpticsState | null>(null);
   const pilotHeadStateRef = useRef(createPilotHeadState());
 
@@ -544,6 +568,10 @@ export default function App() {
     yawOffset: 0,
     pitchOffset: 0.22,
     distance: getAircraftProfile(currentAircraftId).chaseDistanceM ?? 34,
+  });
+  const flybyLookRef = useRef({
+    yawOffset: 0,
+    pitchOffset: 0,
   });
 
   const cameraModeRef = useRef<CameraViewMode>(cameraMode);
@@ -850,6 +878,29 @@ export default function App() {
     safeWriteStorage('sim_paints', JSON.stringify(selectedPaintMap));
   }, [selectedPaintMap]);
 
+  const handleSelectQualityMode = useCallback((nextMode: QualitySettingMode) => {
+    setQualityMode(nextMode);
+    qualityModeRef.current = nextMode;
+    safeWriteStorage(QUALITY_MODE_STORAGE_KEY, nextMode);
+    const controller = qualityControllerRef.current;
+    if (controller) {
+      controller.setQualityMode(nextMode);
+    } else if (nextMode !== 'auto') {
+      const level: EffectiveQualityLevel =
+        nextMode === 'low' ? 'LOW' : nextMode === 'med' ? 'MED' : 'HIGH';
+      effectiveQualityLevelRef.current = level;
+      setEffectiveQualityLevel(level);
+    }
+    const latestDiag = geoTerrainRef.current?.getMapPerformanceDiagnostics();
+    if (latestDiag) {
+      if (typeof window !== 'undefined') {
+        (window as unknown as { __flightMapDiagnostics?: MapPerformanceDiagnostics }).__flightMapDiagnostics =
+          latestDiag;
+      }
+      setMapDiagnostics(latestDiag);
+    }
+  }, []);
+
   useEffect(() => {
     const handleQuota = () => setQuotaExceeded(true);
     const handleExternalMapScriptError = () => {
@@ -980,6 +1031,7 @@ export default function App() {
       pitchOffset: isCockpit ? 0 : 0.22,
       distance: defaultDist,
     };
+    flybyLookRef.current = { yawOffset: 0, pitchOffset: 0 };
     setCameraOrbitDeg({ azimuth: 0, elevation: isCockpit ? 0 : 13 });
   }, []);
 
@@ -988,301 +1040,387 @@ export default function App() {
     const mountEl = canvasMountRef.current;
     if (!mountEl) return;
 
-    const isSoftwareGl = (() => {
-      const gl = document.createElement('canvas').getContext('webgl2');
-      if (!gl) return true;
-      const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-      const gpu = String(gl.getParameter(param));
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-    })();
-    const isMobileViewport =
-      isSoftwareGl ||
-      /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) ||
-      ((navigator.maxTouchPoints ?? 0) > 0 && Math.min(window.innerWidth || 9999, window.innerHeight || 9999) < 900);
+    reportBootMilestone(28, 'React 應用掛載與控制介面就緒');
 
     let disposed = false;
     let rafId = 0;
     let softwareTimerId = 0;
+    const cleanups: Array<() => void> = [];
 
-    const afterDraw = isSoftwareGl
-      ? (fn: FrameRequestCallback) => {
-          const gl = renderer.getContext() as WebGL2RenderingContext;
-          const sync = typeof gl.fenceSync === 'function' ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
-          gl.flush();
-          if (!sync) {
-            softwareTimerId = window.setTimeout(() => {
-              if (!disposed) rafId = requestAnimationFrame(fn);
-            }, 16);
-            return softwareTimerId;
-          }
-          const poll = () => {
-            if (disposed) {
-              gl.deleteSync(sync);
-              return;
-            }
-            const status = gl.getSyncParameter(sync, gl.SYNC_STATUS);
-            if (status === gl.UNSIGNALED) {
-              softwareTimerId = window.setTimeout(poll, 4);
-            } else {
-              gl.deleteSync(sync);
-              softwareTimerId = window.setTimeout(() => {
-                if (!disposed) rafId = requestAnimationFrame(fn);
-              }, 16);
-            }
-          };
-          softwareTimerId = window.setTimeout(poll, 4);
-          return softwareTimerId;
+    const yieldBootFrame = () =>
+      new Promise<void>((resolve) => {
+        if (disposed) {
+          resolve();
+          return;
         }
-      : (fn: FrameRequestCallback) => {
-          rafId = requestAnimationFrame(fn);
-          return rafId;
+        if (document.visibilityState === 'hidden') {
+          window.setTimeout(resolve, 0);
+          return;
+        }
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          resolve();
         };
-
-    const scene = new THREE.Scene();
-    const sceneFog = new THREE.FogExp2(0x9fd2f9, 0.000014);
-    scene.fog = sceneFog;
-    sceneRef.current = scene;
-
-    const vw = Math.max(1, window.innerWidth || 390);
-    const vh = Math.max(1, window.innerHeight || 667);
-
-    const camera = new THREE.PerspectiveCamera(
-      65,
-      vw / vh,
-      0.5,
-      25000000
-    );
-    camera.position.set(0, 7.5, 33);
-    const chaseCamState = createChaseCameraState();
-
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl,
-        alpha: true,
-        logarithmicDepthBuffer: true,
-        powerPreference: 'high-performance',
+        requestAnimationFrame(finish);
+        window.setTimeout(finish, 34);
       });
-    } catch {
+
+    const bootSimulation = async () => {
       try {
-        renderer = new THREE.WebGLRenderer({
-          antialias: false,
-          alpha: true,
-          powerPreference: 'default',
+        await yieldBootFrame();
+        if (disposed) return;
+
+        const isSoftwareGl = (() => {
+          const gl = document.createElement('canvas').getContext('webgl2');
+          if (!gl) return true;
+          const ext = gl.getExtension('WEBGL_debug_renderer_info');
+          const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+          const gpu = String(gl.getParameter(param));
+          gl.getExtension('WEBGL_lose_context')?.loseContext();
+          return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+        })();
+        const isMobileViewport =
+          isSoftwareGl ||
+          /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) ||
+          ((navigator.maxTouchPoints ?? 0) > 0 && Math.min(window.innerWidth || 9999, window.innerHeight || 9999) < 900);
+
+        let renderer: THREE.WebGLRenderer;
+
+        const afterDraw = isSoftwareGl
+          ? (fn: FrameRequestCallback) => {
+              const gl = renderer.getContext() as WebGL2RenderingContext;
+              const sync = typeof gl.fenceSync === 'function' ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+              gl.flush();
+              if (!sync) {
+                softwareTimerId = window.setTimeout(() => {
+                  if (!disposed) rafId = requestAnimationFrame(fn);
+                }, 16);
+                return softwareTimerId;
+              }
+              const poll = () => {
+                if (disposed) {
+                  gl.deleteSync(sync);
+                  return;
+                }
+                const status = gl.getSyncParameter(sync, gl.SYNC_STATUS);
+                if (status === gl.UNSIGNALED) {
+                  softwareTimerId = window.setTimeout(poll, 4);
+                } else {
+                  gl.deleteSync(sync);
+                  softwareTimerId = window.setTimeout(() => {
+                    if (!disposed) rafId = requestAnimationFrame(fn);
+                  }, 16);
+                }
+              };
+              softwareTimerId = window.setTimeout(poll, 4);
+              return softwareTimerId;
+            }
+          : (fn: FrameRequestCallback) => {
+              rafId = requestAnimationFrame(fn);
+              return rafId;
+            };
+
+        const scene = new THREE.Scene();
+        const sceneFog = new THREE.FogExp2(0x9fd2f9, 0.000014);
+        scene.fog = sceneFog;
+        sceneRef.current = scene;
+
+        const vw = Math.max(1, window.innerWidth || 390);
+        const vh = Math.max(1, window.innerHeight || 667);
+
+        const camera = new THREE.PerspectiveCamera(
+          65,
+          vw / vh,
+          0.5,
+          25000000
+        );
+        camera.position.set(0, 7.5, 33);
+        const chaseCamState = createChaseCameraState();
+
+        try {
+          renderer = new THREE.WebGLRenderer({
+            antialias: !isSoftwareGl,
+            alpha: true,
+            logarithmicDepthBuffer: true,
+            powerPreference: 'high-performance',
+          });
+        } catch {
+          try {
+            renderer = new THREE.WebGLRenderer({
+              antialias: false,
+              alpha: true,
+              powerPreference: 'default',
+            });
+          } catch {
+            reportBootError('瀏覽器 WebGL 無法初始化，請啟用硬體加速後重新整理');
+            showHudNotice('⚠️ 瀏覽器 WebGL 無法初始化，請啟用硬體加速後重新整理', 'amber', 6000);
+            return;
+          }
+        }
+        cleanups.push(() => renderer.dispose());
+
+        renderer.setClearColor(0x000000, 0);
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.15;
+        renderer.shadowMap.enabled = !isSoftwareGl;
+        renderer.shadowMap.type = THREE.PCFShadowMap ?? THREE.BasicShadowMap;
+        setMaxAircraftTextureAnisotropy(renderer.capabilities.getMaxAnisotropy());
+        renderer.setPixelRatio(
+          isSoftwareGl ? 1.0 : Math.min(window.devicePixelRatio || 1, isMobileViewport ? 1.25 : 1.5)
+        );
+        renderer.setSize(vw, vh);
+        renderer.domElement.style.touchAction = 'none';
+
+        mountEl.innerHTML = '';
+        mountEl.appendChild(renderer.domElement);
+
+        // High Dynamic Range (HDR) RoomEnvironment + Outdoor PBR Reflections (active on both GPU & Software WebGL)
+        let envRT: THREE.WebGLRenderTarget | null = null;
+        try {
+          const pmremGenerator = new THREE.PMREMGenerator(renderer);
+          const roomEnv = new RoomEnvironment();
+          envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+          scene.environment = envRT.texture;
+          scene.environmentIntensity = 0.72;
+          roomEnv.dispose();
+          pmremGenerator.dispose();
+        } catch {
+          envRT = null;
+        }
+        if (envRT) {
+          const createdEnvRT = envRT;
+          cleanups.push(() => createdEnvRT.dispose());
+        }
+
+        // Lighting
+        const sunLight = new THREE.DirectionalLight(0xfffaed, 2.2);
+        sunLight.position.set(50, 75, 40);
+        sunLight.target.position.set(0, 0, 0);
+        sunLight.castShadow = !isSoftwareGl;
+        const shadowSize = isMobileViewport ? 1024 : 2048;
+        sunLight.shadow.mapSize.set(shadowSize, shadowSize);
+        sunLight.shadow.camera.near = 5;
+        sunLight.shadow.camera.far = 220;
+        const d = 48;
+        sunLight.shadow.camera.left = -d;
+        sunLight.shadow.camera.right = d;
+        sunLight.shadow.camera.top = d;
+        sunLight.shadow.camera.bottom = -d;
+        sunLight.shadow.bias = -0.0004;
+        sunLight.shadow.normalBias = 0.03;
+        sunLight.shadow.radius = 2.0;
+        sunLightRef.current = sunLight;
+        scene.add(sunLight);
+        scene.add(sunLight.target);
+
+        const hemiLight = new THREE.HemisphereLight(0x7dd3fc, 0x334155, 1.15);
+        hemiLightRef.current = hemiLight;
+        scene.add(hemiLight);
+
+        const ambientFill = new THREE.AmbientLight(0xe2e8f0, 0.48);
+        scene.add(ambientFill);
+
+        // 0. Physical Rayleigh + Mie Atmospheric Scattering Sky Dome
+        const skyDome = createSkyDomeMesh();
+        scene.add(skyDome.mesh);
+
+        reportBootMilestone(42, 'WebGL 渲染器、相機與場景光影建立');
+        await yieldBootFrame();
+        if (disposed) return;
+
+        // 1. Physics & Initial Fighter Jet / Cockpit
+        const demManager = new GlobalTerrariumDemManager();
+        cleanups.push(() => demManager.dispose());
+
+        const initId = currentAircraftId;
+        const initialJet = AIRCRAFT_REGISTRY.find((a) => a.id === initId) || AIRCRAFT_REGISTRY[0];
+        const initialUpgrades = upgradesMap[initId] || { engine: 1, aerodynamics: 1, durability: 1, weapons: 1 };
+        const physics = new FlightPhysics(initialJet, initialUpgrades);
+        const elevTracker = new GoogleElevationTerrainTracker(
+          GLOBAL_AIRPORTS,
+          navAirportRef.current?.elevationMeters ?? 33
+        );
+        elevTrackerRef.current = elevTracker;
+        physics.setRenderedTileSegs(isSoftwareGl ? 24 : 48);
+        physics.setTerrainBiomeSampler((lat, lon, airports) =>
+          demManager.sampleBiomeAt(lat, lon, airports)
+        );
+        physics.setExternalSurfaceProvider((lat, lon) => elevTracker.sampleAt(lat, lon));
+        physicsRef.current = physics;
+
+        const initialPaintIdx = selectedPaintMap[initId] || 0;
+        const jetBundle = buildAircraftMesh(initId, initialPaintIdx);
+        jetBundle.setCockpitMode(cameraModeRef.current === 'cockpit');
+        jetBundleRef.current = jetBundle;
+        scene.add(jetBundle.group);
+
+        // Soft Ground Contact Shadow projected flush onto runway / terrain beneath aircraft
+        const groundShadow = createAircraftGroundShadow();
+        scene.add(groundShadow.mesh);
+
+        // Zero-GC VFX Object Pool (bullets, missiles, flares, explosions, smoke puffs & sonic shockwaves)
+        const vfxPool = new VfxObjectPool(scene);
+        vfxPoolRef.current = vfxPool;
+        cleanups.push(() => vfxPool.dispose());
+        const lowAltWakeSystem = new LowAltWakeInstancedSystem(scene);
+        cleanups.push(() => lowAltWakeSystem.dispose());
+        const wingtipVortexRibbons = new WingtipVortexRibbonSystem(scene);
+        wingtipVortexRef.current = wingtipVortexRibbons;
+        cleanups.push(() => {
+          wingtipVortexRef.current = null;
+          wingtipVortexRibbons.dispose();
         });
-      } catch {
-        showHudNotice('⚠️ 瀏覽器 WebGL 無法初始化，請啟用硬體加速後重新整理', 'amber', 6000);
-        return;
-      }
-    }
-    renderer.setClearColor(0x000000, 0);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
-    renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFShadowMap ?? THREE.BasicShadowMap;
-    setMaxAircraftTextureAnisotropy(renderer.capabilities.getMaxAnisotropy());
-    renderer.setPixelRatio(
-      isSoftwareGl ? 1.0 : Math.min(window.devicePixelRatio || 1, isMobileViewport ? 1.25 : 1.5)
-    );
-    renderer.setSize(vw, vh);
-    renderer.domElement.style.touchAction = 'none';
+        const machVaporCone = new MachVaporConeSystem(scene);
+        cleanups.push(() => machVaporCone.dispose());
 
-    mountEl.innerHTML = '';
-    mountEl.appendChild(renderer.domElement);
+        reportBootMilestone(56, '飛機模型／座艙與飛行物理模組初始化');
+        await yieldBootFrame();
+        if (disposed) return;
 
-    // High Dynamic Range (HDR) RoomEnvironment + Outdoor PBR Reflections (active on both GPU & Software WebGL)
-    let envRT: THREE.WebGLRenderTarget | null = null;
-    try {
-      const pmremGenerator = new THREE.PMREMGenerator(renderer);
-      const roomEnv = new RoomEnvironment();
-      envRT = pmremGenerator.fromScene(roomEnv, 0.04);
-      scene.environment = envRT.texture;
-      scene.environmentIntensity = 0.72;
-      roomEnv.dispose();
-      pmremGenerator.dispose();
-    } catch {
-      envRT = null;
-    }
+        // 2. 1:1 Global Earth Sphere, GeoTerrainSystem, Runways & Weather Systems
+        const earthTexture = createProceduralEarthTexture();
+        const earthBumpTexture = createProceduralBumpTexture();
+        const cloudsTexture = createProceduralCloudsTexture();
+        const cloudDetailTexture = createCloudDetailNoiseTexture(256);
+        cleanups.push(() => {
+          cloudsTexture.dispose();
+          cloudDetailTexture.dispose();
+        });
+        const planetEarth = createPlanetEarthMaterial(
+          earthTexture,
+          earthBumpTexture,
+          isSoftwareGl,
+          cloudsTexture,
+          cloudDetailTexture
+        );
+        const earthMat = planetEarth.material;
+        earthMat.polygonOffset = true;
+        earthMat.polygonOffsetFactor = 6;
+        earthMat.polygonOffsetUnits = 6;
+        const earthMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(
+            EARTH_RADIUS - 2200,
+            isMobileViewport ? 96 : 160,
+            isMobileViewport ? 64 : 112
+          ),
+          earthMat
+        );
+        earthMesh.name = 'planet_earth';
+        earthMesh.renderOrder = -3;
+        earthMesh.frustumCulled = false;
+        scene.add(earthMesh);
 
-    // Lighting
-    const sunLight = new THREE.DirectionalLight(0xfffaed, 2.2);
-    sunLight.position.set(50, 75, 40);
-    sunLight.target.position.set(0, 0, 0);
-    sunLight.castShadow = !isSoftwareGl;
-    if (sunLight.castShadow) {
-      const shadowSize = isMobileViewport ? 1024 : 2048;
-      sunLight.shadow.mapSize.set(shadowSize, shadowSize);
-      sunLight.shadow.camera.near = 5;
-      sunLight.shadow.camera.far = 220;
-      const d = 48;
-      sunLight.shadow.camera.left = -d;
-      sunLight.shadow.camera.right = d;
-      sunLight.shadow.camera.top = d;
-      sunLight.shadow.camera.bottom = -d;
-      sunLight.shadow.bias = -0.0004;
-      sunLight.shadow.normalBias = 0.03;
-      sunLight.shadow.radius = 2.0;
-    }
-    sunLightRef.current = sunLight;
-    scene.add(sunLight);
-    scene.add(sunLight.target);
+        const geoTerrain = new GeoTerrainSystem(
+          GLOBAL_AIRPORTS,
+          renderer.capabilities.getMaxAnisotropy(),
+          isSoftwareGl,
+          { cloudsTexture, cloudDetailTexture },
+          demManager
+        );
+        geoTerrainRef.current = geoTerrain;
+        cleanups.push(() => {
+          geoTerrainRef.current = null;
+          geoTerrain.dispose();
+        });
 
-    const hemiLight = new THREE.HemisphereLight(0x7dd3fc, 0x334155, 1.15);
-    hemiLightRef.current = hemiLight;
-    scene.add(hemiLight);
+        let activeQualityPreset!: QualityPresetConfig;
+        const applyQualityPreset = (preset: QualityPresetConfig) => {
+          activeQualityPreset = preset;
+          geoTerrain.setQualityConfig(preset);
+          vfxPool.setParticleBudgetScale(preset.particleCapScale);
+          lowAltWakeSystem.setParticleBudgetScale(preset.particleCapScale);
+          const shadowEnabled = !isSoftwareGl && preset.enableShadows;
+          if (renderer.shadowMap.enabled !== shadowEnabled) {
+            renderer.shadowMap.enabled = shadowEnabled;
+            renderer.shadowMap.needsUpdate = true;
+          }
+          sunLight.castShadow = shadowEnabled;
+          if (effectiveQualityLevelRef.current !== preset.effectiveLevel) {
+            effectiveQualityLevelRef.current = preset.effectiveLevel;
+            setEffectiveQualityLevel(preset.effectiveLevel);
+          }
+        };
+        const qualityController = new AdaptiveQualityController(renderer, {
+          isSoftwareGl,
+          initialMode: qualityModeRef.current,
+          onTierChange: (preset) => applyQualityPreset(preset),
+        });
+        qualityControllerRef.current = qualityController;
+        cleanups.push(() => {
+          qualityControllerRef.current = null;
+        });
+        activeQualityPreset = qualityController.getPreset();
+        applyQualityPreset(activeQualityPreset);
 
-    const ambientFill = new THREE.AmbientLight(0xe2e8f0, 0.48);
-    scene.add(ambientFill);
+        // Real-World 1:1 Meter Airport Runways (terrain-aligned height + pulsating additive lights)
+        const airportBundles = buildGlobalAirportRunwayBundles(GLOBAL_AIRPORTS, {
+          getGroundElevationMeters: (lat, lon) => sampleProceduralTerrainElevation(lat, lon, GLOBAL_AIRPORTS),
+        });
+        airportBundlesRef.current = airportBundles;
+        cleanups.push(() => disposeRunwayBundles(airportBundles));
+        for (const bundle of airportBundles) {
+          bundle.group.frustumCulled = false;
+          scene.add(bundle.group);
+        }
 
-    // 0. Physical Rayleigh + Mie Atmospheric Scattering Sky Dome
-    const skyDome = createSkyDomeMesh();
-    scene.add(skyDome.mesh);
+        // Volumetric 14 km Cloud Deck, 360° Multi-Layer Cloud Sea & Precipitation Particles
+        const cloudLayer = createVolumetricCloudLayerMesh(cloudsTexture, isSoftwareGl, cloudDetailTexture);
+        const cloudsMesh = cloudLayer.mesh;
+        cloudsMeshRef.current = cloudsMesh;
+        scene.add(cloudsMesh);
+        cleanups.push(() => cloudLayer.dispose());
 
-    // 1. 1:1 Global Earth Sphere (1:1 horizon atmospheric haze + volumetric cloud shadows + night city lights)
-    const earthTexture = createProceduralEarthTexture();
-    const earthBumpTexture = createProceduralBumpTexture();
-    const cloudsTexture = createProceduralCloudsTexture();
-    const cloudDetailTexture = createCloudDetailNoiseTexture(256);
-    const planetEarth = createPlanetEarthMaterial(
-      earthTexture,
-      earthBumpTexture,
-      isSoftwareGl,
-      cloudsTexture,
-      cloudDetailTexture
-    );
-    const earthMat = planetEarth.material;
-    earthMat.polygonOffset = true;
-    earthMat.polygonOffsetFactor = 6;
-    earthMat.polygonOffsetUnits = 6;
-    const earthMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(
-        EARTH_RADIUS - 2200,
-        isMobileViewport ? 96 : 160,
-        isMobileViewport ? 64 : 112
-      ),
-      earthMat
-    );
-    earthMesh.name = 'planet_earth';
-    earthMesh.renderOrder = -3;
-    earthMesh.frustumCulled = false;
-    scene.add(earthMesh);
+        const volumetricClouds360 = createVolumetricClouds360System(isSoftwareGl, isMobileViewport);
+        scene.add(volumetricClouds360.mesh);
+        cleanups.push(() => volumetricClouds360.dispose());
 
-    // 1b. GeoTerrainSystem + Keyless Global Terrarium DEM: Slippy Map Tiles, Real Elevation & InstancedMesh City Scenery
-    const demManager = new GlobalTerrariumDemManager();
-    const geoTerrain = new GeoTerrainSystem(
-      GLOBAL_AIRPORTS,
-      renderer.capabilities.getMaxAnisotropy(),
-      isSoftwareGl,
-      { cloudsTexture, cloudDetailTexture },
-      demManager
-    );
-    geoTerrainRef.current = geoTerrain;
-    const initCfg = resolveEffectiveMapConfig(25.08, 121.23, mapSourcePrefsRef.current);
-    geoTerrain.setMapSourceConfig(
-      initCfg.activeMapSource,
-      initCfg.mapFallbackChain,
-      initCfg.activeBuildingSource
-    );
-    geoTerrain.setMapFallbackListener(({ failedSource, fallbackSource }) => {
-      setMapFallbackNotice(
-        `圖磚自動備援：${OPEN_MAP_SOURCES[failedSource].shortLabel} → ${OPEN_MAP_SOURCES[fallbackSource].shortLabel}`
-      );
-    });
-    geoTerrain.setDynamicBuildings(dynamicBuildingsRef.current);
-    scene.add(geoTerrain.group);
+        const precipSystem = createPrecipitationSystem(isSoftwareGl);
+        scene.add(precipSystem.group);
+        cleanups.push(() => precipSystem.dispose());
 
-    let activeQualityPreset!: QualityPresetConfig;
-    const applyQualityPreset = (preset: QualityPresetConfig) => {
-      activeQualityPreset = preset;
-      geoTerrain.setQualityConfig(preset);
-      const shadowEnabled = !isSoftwareGl && preset.enableShadows;
-      renderer.shadowMap.enabled = shadowEnabled;
-      sunLight.castShadow = shadowEnabled;
-    };
-    const qualityController = new AdaptiveQualityController(renderer, {
-      isSoftwareGl,
-      onTierChange: (preset) => applyQualityPreset(preset),
-    });
-    activeQualityPreset = qualityController.getPreset();
+        // Rayleigh Atmosphere Halo (exact 100 km Kármán Line boundary)
+        const atmosphereMesh = createAtmosphereGlowMesh();
+        scene.add(atmosphereMesh);
 
-    // 1c. Real-World 1:1 Meter Airport Runways (terrain-aligned height + pulsating additive lights)
-    const airportBundles = buildGlobalAirportRunwayBundles(GLOBAL_AIRPORTS, {
-      getGroundElevationMeters: (lat, lon) => sampleProceduralTerrainElevation(lat, lon, GLOBAL_AIRPORTS),
-    });
-    airportBundlesRef.current = airportBundles;
-    for (const bundle of airportBundles) {
-      bundle.group.frustumCulled = false;
-      scene.add(bundle.group);
-    }
+        // Distant Cosmic Starfield
+        const starfield = createStarfield();
+        scene.add(starfield);
 
-    // 2. Volumetric 14 km Cloud Deck, 360° Multi-Layer Cloud Sea & Precipitation Particles
-    const cloudLayer = createVolumetricCloudLayerMesh(cloudsTexture, isSoftwareGl, cloudDetailTexture);
-    const cloudsMesh = cloudLayer.mesh;
-    cloudsMeshRef.current = cloudsMesh;
-    scene.add(cloudsMesh);
+        reportBootMilestone(70, '地形、高程與天氣系統初始化');
+        await yieldBootFrame();
+        if (disposed) return;
 
-    const volumetricClouds360 = createVolumetricClouds360System(isSoftwareGl, isMobileViewport);
-    scene.add(volumetricClouds360.mesh);
+        // 3. Radar/Minimap Entities & Non-Blocking Background Map Tile Streaming
+        const { droneTargets, droneGroup, waypointRings, ringGroup } = createEarthAirSpaceEntities();
+        dronesRef.current = droneTargets;
+        ringsRef.current = waypointRings;
+        droneGroupRef.current = droneGroup;
+        ringGroupRef.current = ringGroup;
+        setDroneTargetsList([...droneTargets]);
+        setWaypointRingsList([...waypointRings]);
+        scene.add(droneGroup);
+        scene.add(ringGroup);
 
-    const precipSystem = createPrecipitationSystem(isSoftwareGl);
-    scene.add(precipSystem.group);
+        const initCfg = resolveEffectiveMapConfig(25.08, 121.23, mapSourcePrefsRef.current);
+        geoTerrain.setMapSourceConfig(
+          initCfg.activeMapSource,
+          initCfg.mapFallbackChain,
+          initCfg.activeBuildingSource
+        );
+        geoTerrain.setMapFallbackListener(({ failedSource, fallbackSource }) => {
+          setMapFallbackNotice(
+            `圖磚自動備援：${OPEN_MAP_SOURCES[failedSource].shortLabel} → ${OPEN_MAP_SOURCES[fallbackSource].shortLabel}`
+          );
+        });
+        geoTerrain.setDynamicBuildings(dynamicBuildingsRef.current);
+        scene.add(geoTerrain.group);
 
-    // 3. Rayleigh Atmosphere Halo (exact 100 km Kármán Line boundary)
-    const atmosphereMesh = createAtmosphereGlowMesh();
-    scene.add(atmosphereMesh);
-
-    // 4. Distant Cosmic Starfield
-    const starfield = createStarfield();
-    scene.add(starfield);
-
-    // 5. 1:1 Meter Drones & Supersonic Waypoint Rings
-    const { droneTargets, droneGroup, waypointRings, ringGroup } = createEarthAirSpaceEntities();
-    dronesRef.current = droneTargets;
-    ringsRef.current = waypointRings;
-    droneGroupRef.current = droneGroup;
-    ringGroupRef.current = ringGroup;
-    setDroneTargetsList([...droneTargets]);
-    setWaypointRingsList([...waypointRings]);
-    scene.add(droneGroup);
-    scene.add(ringGroup);
-
-    // 6. Physics & Initial Fighter Jet
-    const initId = currentAircraftId;
-    const initialJet = AIRCRAFT_REGISTRY.find((a) => a.id === initId) || AIRCRAFT_REGISTRY[0];
-    const initialUpgrades = upgradesMap[initId] || { engine: 1, aerodynamics: 1, durability: 1, weapons: 1 };
-    const physics = new FlightPhysics(initialJet, initialUpgrades);
-    const elevTracker = new GoogleElevationTerrainTracker(
-      GLOBAL_AIRPORTS,
-      navAirportRef.current?.elevationMeters ?? 33
-    );
-    elevTrackerRef.current = elevTracker;
-    physics.setRenderedTileSegs(isSoftwareGl ? 24 : 48);
-    physics.setTerrainBiomeSampler((lat, lon, airports) =>
-      demManager.sampleBiomeAt(lat, lon, airports)
-    );
-    physics.setExternalSurfaceProvider((lat, lon) => elevTracker.sampleAt(lat, lon));
-    physicsRef.current = physics;
-
-    const initialPaintIdx = selectedPaintMap[initId] || 0;
-    const jetBundle = buildAircraftMesh(initId, initialPaintIdx);
-    jetBundle.setCockpitMode(cameraModeRef.current === 'cockpit');
-    jetBundleRef.current = jetBundle;
-    scene.add(jetBundle.group);
-
-    // 6b. Soft Ground Contact Shadow projected flush onto runway / terrain beneath aircraft
-    const groundShadow = createAircraftGroundShadow();
-    scene.add(groundShadow.mesh);
-
-    // Zero-GC VFX Object Pool (bullets, missiles, flares, explosions, smoke puffs & sonic shockwaves)
-    const vfxPool = new VfxObjectPool(scene);
-    vfxPoolRef.current = vfxPool;
-    const lowAltWakeSystem = new LowAltWakeInstancedSystem(scene);
-    const wingtipVortexRibbons = new WingtipVortexRibbonSystem(scene);
-    wingtipVortexRef.current = wingtipVortexRibbons;
-    const machVaporCone = new MachVaporConeSystem(scene);
+        reportBootMilestone(84, '雷達／小地圖與背景非同步圖資載入啟動');
+        await yieldBootFrame();
+        if (disposed) return;
 
     const _tmpDroneVec = new THREE.Vector3();
     const _projTargetVec = new THREE.Vector3();
@@ -1297,6 +1435,11 @@ export default function App() {
     const _tmpTiltQuat = new THREE.Quaternion();
     const _invJetQuat = new THREE.Quaternion();
     const _tmpSunLocal = new THREE.Vector3();
+    const _localGroundNorm = new THREE.Vector3(0, 1, 0);
+    const _exhaustGroundClearance = {
+      cgHeightAboveGroundM: 0,
+      localGroundNormal: _localGroundNorm,
+    };
     const _axisY = new THREE.Vector3(0, 1, 0);
     const _axisX = new THREE.Vector3(1, 0, 0);
     const _axisZ = new THREE.Vector3(0, 0, 1);
@@ -1350,7 +1493,7 @@ export default function App() {
       setDroneTargetsList([...dronesRef.current]);
     };
 
-    // 7. GeoFS-style Touch/Mouse Drag Camera Orbit & Zoom Listeners on Canvas
+    // 7. GeoFS-style Unrestricted 360° Touch/Mouse Drag Camera Orbit & Zoom Listeners on Canvas
     const domEl = renderer.domElement;
     let isDraggingMouse = false;
     let lastMouseX = 0;
@@ -1361,8 +1504,27 @@ export default function App() {
     let pinchStartDist = 0;
     let pinchStartZoom = 34;
 
+    const clearDragInteractionState = () => {
+      isDraggingMouse = false;
+      activeTouchId = null;
+      pinchStartDist = 0;
+    };
+
+    const applyActiveCameraDrag = (dx: number, dy: number, yawSens: number, pitchSens: number) => {
+      const activeMode =
+        replayActiveRef.current && replayCameraSourceRef.current === 'free'
+          ? 'orbit'
+          : cameraModeRef.current;
+      if (activeMode === 'flyby') {
+        applyCameraDragDelta(flybyLookRef.current, dx, dy, yawSens, pitchSens);
+      } else {
+        applyCameraDragDelta(camOrbitRef.current, dx, dy, yawSens, pitchSens);
+      }
+    };
+
     const onMouseDown = (e: MouseEvent) => {
       if (e.button !== 0 && e.button !== 2) return;
+      if (activeTouchId !== null) return;
       isDraggingMouse = true;
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
@@ -1370,19 +1532,23 @@ export default function App() {
 
     const onMouseMove = (e: MouseEvent) => {
       if (!isDraggingMouse) return;
+      if ((e.buttons & 5) === 0) {
+        isDraggingMouse = false;
+        return;
+      }
       const dx = e.clientX - lastMouseX;
       const dy = e.clientY - lastMouseY;
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
-      camOrbitRef.current.yawOffset -= dx * 0.006;
-      camOrbitRef.current.pitchOffset = Math.max(
-        -1.25,
-        Math.min(1.35, camOrbitRef.current.pitchOffset + dy * 0.005)
-      );
+      applyActiveCameraDrag(dx, dy, 0.006, 0.005);
     };
 
     const onMouseUp = () => {
       isDraggingMouse = false;
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -1397,16 +1563,18 @@ export default function App() {
       const isCockpit = cameraModeRef.current === 'cockpit';
       const defaultDist = getAircraftProfile(currentAircraftIdRef.current).chaseDistanceM ?? 34;
       camOrbitRef.current = { yawOffset: 0, pitchOffset: isCockpit ? 0 : 0.22, distance: defaultDist };
+      flybyLookRef.current = { yawOffset: 0, pitchOffset: 0 };
       setCameraOrbitDeg({ azimuth: 0, elevation: isCockpit ? 0 : 13 });
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (e.targetTouches.length === 1 && activeTouchId === null) {
+      if (e.targetTouches.length === 1) {
         const t = e.targetTouches[0];
+        pinchStartDist = 0;
         activeTouchId = t.identifier;
         lastTouchX = t.clientX;
         lastTouchY = t.clientY;
-      } else if (e.targetTouches.length === 2) {
+      } else if (e.targetTouches.length >= 2) {
         activeTouchId = null;
         const dx = e.targetTouches[0].clientX - e.targetTouches[1].clientX;
         const dy = e.targetTouches[0].clientY - e.targetTouches[1].clientY;
@@ -1416,22 +1584,19 @@ export default function App() {
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (e.targetTouches.length === 1 && activeTouchId !== null) {
-        for (let i = 0; i < e.targetTouches.length; i++) {
-          const t = e.targetTouches[i];
-          if (t.identifier === activeTouchId) {
-            const dx = t.clientX - lastTouchX;
-            const dy = t.clientY - lastTouchY;
-            lastTouchX = t.clientX;
-            lastTouchY = t.clientY;
-            camOrbitRef.current.yawOffset -= dx * 0.007;
-            camOrbitRef.current.pitchOffset = Math.max(
-              -1.25,
-              Math.min(1.35, camOrbitRef.current.pitchOffset + dy * 0.006)
-            );
-            break;
-          }
+      if (e.targetTouches.length === 1) {
+        const t = e.targetTouches[0];
+        if (activeTouchId === null || t.identifier !== activeTouchId) {
+          activeTouchId = t.identifier;
+          lastTouchX = t.clientX;
+          lastTouchY = t.clientY;
+          return;
         }
+        const dx = t.clientX - lastTouchX;
+        const dy = t.clientY - lastTouchY;
+        lastTouchX = t.clientX;
+        lastTouchY = t.clientY;
+        applyActiveCameraDrag(dx, dy, 0.007, 0.006);
       } else if (e.targetTouches.length === 2 && pinchStartDist > 10) {
         const dx = e.targetTouches[0].clientX - e.targetTouches[1].clientX;
         const dy = e.targetTouches[0].clientY - e.targetTouches[1].clientY;
@@ -1441,24 +1606,72 @@ export default function App() {
       }
     };
 
-    const onTouchEnd = (e: TouchEvent) => {
+    const onTouchEndOrCancel = (e: TouchEvent) => {
       if (e.targetTouches.length === 0) {
         activeTouchId = null;
+        pinchStartDist = 0;
+        return;
+      }
+      if (e.targetTouches.length === 1) {
+        pinchStartDist = 0;
+        const remaining = e.targetTouches[0];
+        if (activeTouchId !== remaining.identifier) {
+          activeTouchId = remaining.identifier;
+          lastTouchX = remaining.clientX;
+          lastTouchY = remaining.clientY;
+        }
+        return;
+      }
+      let stillActive = false;
+      for (let i = 0; i < e.targetTouches.length; i++) {
+        if (e.targetTouches[i].identifier === activeTouchId) {
+          stillActive = true;
+          break;
+        }
+      }
+      if (!stillActive) {
+        activeTouchId = null;
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        clearDragInteractionState();
       }
     };
 
     domEl.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    domEl.addEventListener('contextmenu', onContextMenu);
     domEl.addEventListener('wheel', onWheel, { passive: false });
     domEl.addEventListener('dblclick', onDblClick);
     domEl.addEventListener('touchstart', onTouchStart, { passive: true });
     domEl.addEventListener('touchmove', onTouchMove, { passive: true });
-    domEl.addEventListener('touchend', onTouchEnd);
+    domEl.addEventListener('touchend', onTouchEndOrCancel);
+    domEl.addEventListener('touchcancel', onTouchEndOrCancel);
+    window.addEventListener('blur', clearDragInteractionState);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    cleanups.push(() => {
+      domEl.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      domEl.removeEventListener('contextmenu', onContextMenu);
+      domEl.removeEventListener('wheel', onWheel);
+      domEl.removeEventListener('dblclick', onDblClick);
+      domEl.removeEventListener('touchstart', onTouchStart);
+      domEl.removeEventListener('touchmove', onTouchMove);
+      domEl.removeEventListener('touchend', onTouchEndOrCancel);
+      domEl.removeEventListener('touchcancel', onTouchEndOrCancel);
+      window.removeEventListener('blur', clearDragInteractionState);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    });
 
     // Scratch vectors inside animation loop
     const _camTarget = new THREE.Vector3();
     const _camPos = new THREE.Vector3();
+    const _orbitCamUp = new THREE.Vector3(0, 1, 0);
+    const _flybyRelPos = new THREE.Vector3();
     const _vForward = new THREE.Vector3();
     const _vUp = new THREE.Vector3();
     const _vRight = new THREE.Vector3();
@@ -1563,6 +1776,7 @@ export default function App() {
 
     function tick() {
       if (disposed) return;
+      try {
       const now = performance.now();
       const rawDtSec = (now - lastTime) / 1000;
       const dt = Number.isFinite(rawDtSec) ? Math.max(0.001, Math.min(rawDtSec, 0.05)) : 1 / 60;
@@ -2179,7 +2393,9 @@ export default function App() {
       } else if (isMapBg) {
         earthOpacity = orbitalBlend * 0.94;
         earthMesh.visible = orbitalBlend > 0.02;
-        const showAtmosphereInBg = orbitalBlend > 0.04 || state.altitudeMeters > 8800;
+        const showAtmosphereInBg =
+          activeQualityPreset.enableAtmosphereHalo &&
+          (orbitalBlend > 0.04 || state.altitudeMeters > 8800);
         atmosphereMesh.visible = showAtmosphereInBg;
         if (showAtmosphereInBg) {
           atmosphereMesh.userData.setOpacity?.(orbitalBlend * orbitalBlend * atmoDayFactor);
@@ -2192,7 +2408,8 @@ export default function App() {
         earthOpacity = 1.0;
         earthMesh.visible = true;
         terrainVisible = orbitalBlend < 0.85;
-        const showAtmosphereOrbitalLimb = state.altitudeMeters > 8800;
+        const showAtmosphereOrbitalLimb =
+          activeQualityPreset.enableAtmosphereHalo && state.altitudeMeters > 8800;
         atmosphereMesh.visible = showAtmosphereOrbitalLimb;
         if (showAtmosphereOrbitalLimb) {
           atmosphereMesh.userData.setOpacity?.(atmoDayFactor);
@@ -2269,7 +2486,10 @@ export default function App() {
         cloudWeatherArg
       );
 
-      const clouds360Visible = orbitalBlend < 0.85 && postWx.cloudCoverage > 0.025;
+      const clouds360Visible =
+        activeQualityPreset.enableVolumetricClouds360 &&
+        orbitalBlend < 0.85 &&
+        postWx.cloudCoverage > 0.025;
       const clouds360OpacityScale = isMapBg ? Math.max(0, 1 - orbitalBlend * 1.15) * (isMap3d ? 0.92 : 0.85) : 1.0;
       const cloud360Immersion = volumetricClouds360.update({
         originPos: origin,
@@ -2436,8 +2656,25 @@ export default function App() {
           state.noseGearCompression,
           state.brakeTempRatio ?? 0
         );
+        _invJetQuat.copy(_activeJetQuat).invert();
+        _localGroundNorm.copy(_groundNormal).applyQuaternion(_invJetQuat).normalize();
+        const exhaustSlopeCos = Math.max(0.45, _groundNormal.dot(_earthUp));
+        _exhaustGroundClearance.cgHeightAboveGroundM =
+          state.altitudeMeters * exhaustSlopeCos + effectiveDrop;
         const liveAirDensity = state.airDensityRatio ?? computeAtmosphere(state.altitudeMeters).densityRatio;
-        updateExhaust(state.throttle, state.mach, now * 0.001, liveAirDensity, state.altitudeMeters);
+        updateExhaust(
+          state.throttle,
+          state.mach,
+          now * 0.001,
+          liveAirDensity,
+          state.altitudeMeters,
+          _exhaustGroundClearance
+        );
+        if (!activeQualityPreset.enableHeatHaze) {
+          for (let i = 0; i < jetBundleRef.current.heatHazeMeshes.length; i++) {
+            jetBundleRef.current.heatHazeMeshes[i].visible = false;
+          }
+        }
         updateSurfaces(
           ctrlPitch,
           ctrlRoll,
@@ -2481,7 +2718,6 @@ export default function App() {
           icingLevel: state.icingLevel ?? 0,
           antiIceEnabled: Boolean(state.antiIceEnabled),
         });
-        _invJetQuat.copy(_activeJetQuat).invert();
         _tmpSunLocal.copy(_sunDir).applyQuaternion(_invJetQuat).normalize();
         const cockpitGpws =
           !state.isOnGround &&
@@ -2637,7 +2873,7 @@ export default function App() {
       const estLengthM = Math.max(15, Math.abs(aeroGeo.gearGeometry.noseZ) * 2.25);
       machVaporCone.update(
         {
-          isOnGround: state.isOnGround,
+          isOnGround: state.isOnGround || !activeQualityPreset.enableMachVaporCone,
           mach: state.mach,
           altitudeMeters: state.altitudeMeters,
           airDensityRatio: state.airDensityRatio,
@@ -2665,8 +2901,9 @@ export default function App() {
         currentAircraftIdRef.current === 'su57' && (Boolean(state.cobraMode) || Math.abs(state.aoaDeg) > wingtipTriggerDeg);
 
       const emitWingtip =
-        vaporState.emitWingtipVortex ||
-        (!state.isOnGround && Math.abs(state.aoaDeg) > wingtipTriggerDeg && (state.iasKnots > 110 || Boolean(state.cobraMode)));
+        activeQualityPreset.enableWingtipVortex &&
+        (vaporState.emitWingtipVortex ||
+          (!state.isOnGround && Math.abs(state.aoaDeg) > wingtipTriggerDeg && (state.iasKnots > 110 || Boolean(state.cobraMode))));
       const contrailStepModulo = Math.max(2, activeQualityPreset.contrailStepModulo);
       if (emitWingtip) {
         const effVortexInt = Math.max(vaporState.vortexIntensity, Math.min(1, (Math.abs(state.aoaDeg) - wingtipTriggerDeg) / 10));
@@ -3017,32 +3254,25 @@ export default function App() {
           camera.lookAt(chaseCamState.camTarget);
         } else if (mode === 'orbit') {
           chaseCamState.initialized = false;
-          // Horizon-level free spherical orbit (doesn't roll upside down with wings)
-          _horizFwd.copy(_vForward).addScaledVector(_earthUp, -_vForward.dot(_earthUp));
-          if (_horizFwd.lengthSq() < 1e-5) _horizFwd.set(0, 0, -1);
-          else _horizFwd.normalize();
-          _horizRight.copy(_horizFwd).cross(_earthUp).normalize();
-
-          const effDist = state.isOnGround ? Math.max(16, distance * 0.92) : distance;
-          const cosP = Math.cos(pitchOffset);
-          const sinP = Math.sin(pitchOffset);
-          const sinY = Math.sin(yawOffset);
-          const cosY = Math.cos(yawOffset);
-
-          _camPos
-            .copy(_horizFwd)
-            .multiplyScalar(-cosP * cosY * effDist)
-            .addScaledVector(_horizRight, cosP * sinY * effDist)
-            .addScaledVector(_earthUp, sinP * effDist);
-
-          const minCamAboveSlope = -(state.altitudeMeters * slopeCos + effectiveDrop) + 0.70;
-          const camGroundDot = _camPos.dot(_groundNormal);
-          if (camGroundDot < minCamAboveSlope) {
-            _camPos.addScaledVector(_groundNormal, minCamAboveSlope - camGroundDot);
-          }
-
+          // Horizon-level unrestricted 360° spherical orbit (continuous pitch & yaw without pole flip)
+          computeFreeOrbitCameraFrame(
+            {
+              distance,
+              yawOffset,
+              pitchOffset,
+              isOnGround: state.isOnGround,
+              altitudeMeters: state.altitudeMeters,
+              slopeCos,
+              effectiveDrop,
+              vForward: _vForward,
+              earthUp: _earthUp,
+              groundNormal: _groundNormal,
+            },
+            _camPos,
+            _orbitCamUp
+          );
           camera.position.copy(_camPos);
-          camera.up.copy(_earthUp);
+          camera.up.copy(_orbitCamUp);
           camera.lookAt(0, 0, 0);
         } else if (mode === 'cockpit') {
           chaseCamState.initialized = false;
@@ -3118,7 +3348,7 @@ export default function App() {
             .multiply(_tmpTiltQuat);
         } else {
           chaseCamState.initialized = false;
-          // Fly-by tower/trackside camera: places static spot ahead-right of jet & tracks pass
+          // Fly-by tower/trackside camera: tracks pass by default and supports free 360° look pan/tilt on drag
           if (
             !flybyStationWorldRef.current ||
             flybyStationWorldRef.current.distanceTo(origin) > 850
@@ -3129,9 +3359,14 @@ export default function App() {
               .addScaledVector(_vRight, 42)
               .addScaledVector(_earthUp, 14);
           }
-          camera.position.copy(flybyStationWorldRef.current).sub(origin);
-          camera.up.copy(_earthUp);
-          camera.lookAt(0, 0, 0);
+          _flybyRelPos.copy(flybyStationWorldRef.current).sub(origin);
+          applyFlybyLookOffsets(
+            camera,
+            _flybyRelPos,
+            flybyLookRef.current.yawOffset,
+            flybyLookRef.current.pitchOffset,
+            _earthUp
+          );
         }
 
         // Dynamic FOV & near-plane scaling (tighter 0.08m near clip in cockpit prevents slicing close gauges/sills)
@@ -3375,7 +3610,10 @@ export default function App() {
         map3dPoseRef.current.tilt = tiltDeg;
         map3dPoseRef.current.roll = rollDeg;
         map3dPoseRef.current.fov = camera.fov;
-        map3dSyncTickRef.current?.();
+        const mapBgModulo = Math.max(1, activeQualityPreset.mapBgUpdateIntervalFrames);
+        if (mapBgModulo === 1 || contrailCounter % mapBgModulo === 0) {
+          map3dSyncTickRef.current?.();
+        }
       }
 
       // 11. Throttled React HUD Sync (~20Hz desktop / ~10Hz mobile)
@@ -3388,8 +3626,10 @@ export default function App() {
           setReplayCursorOffsetSec(
             Math.max(0, replayCursorSecRef.current - replayStartSecRef.current)
           );
-          const nextAz = Math.round((yawOffset * THREE.MathUtils.RAD2DEG) % 360);
-          const nextEl = Math.round(pitchOffset * THREE.MathUtils.RAD2DEG);
+          const activeAzRad = mode === 'flyby' ? flybyLookRef.current.yawOffset : yawOffset;
+          const activeElRad = mode === 'flyby' ? flybyLookRef.current.pitchOffset : pitchOffset;
+          const nextAz = wrapSignedCameraDeg(activeAzRad);
+          const nextEl = wrapSignedCameraDeg(activeElRad);
           if (nextAz !== lastOrbitAz || nextEl !== lastOrbitEl) {
             lastOrbitAz = nextAz;
             lastOrbitEl = nextEl;
@@ -3430,13 +3670,23 @@ export default function App() {
           ) {
             void syncOpen3dHkBuildings(curLatDeg, curLonDeg);
           }
-          if (hudSyncTick % 4 === 0) {
+          if (hudSyncTick === 1 || hudSyncTick % 4 === 0) {
             const liveMapCfg = resolveEffectiveMapConfig(
               curLatDeg,
               curLonDeg,
               mapSourcePrefsRef.current
             );
             const terrainMapStatus = geoTerrainRef.current?.getMapTileStatus();
+            const mapDiag = geoTerrainRef.current?.getMapPerformanceDiagnostics();
+            if (mapDiag) {
+              if (typeof window !== 'undefined') {
+                (window as unknown as { __flightMapDiagnostics?: MapPerformanceDiagnostics }).__flightMapDiagnostics =
+                  mapDiag;
+              }
+              if (hudSyncTick === 1 || hudSyncTick % 8 === 0) {
+                setMapDiagnostics(mapDiag);
+              }
+            }
             if (
               terrainMapStatus &&
               (terrainMapStatus.activeMapSource !== liveMapCfg.activeMapSource ||
@@ -3554,8 +3804,10 @@ export default function App() {
           } else {
             setTargetScreenPos(null);
           }
-          const nextAz = Math.round((yawOffset * THREE.MathUtils.RAD2DEG) % 360);
-          const nextEl = Math.round(pitchOffset * THREE.MathUtils.RAD2DEG);
+          const activeAzRad = mode === 'flyby' ? flybyLookRef.current.yawOffset : yawOffset;
+          const activeElRad = mode === 'flyby' ? flybyLookRef.current.pitchOffset : pitchOffset;
+          const nextAz = wrapSignedCameraDeg(activeAzRad);
+          const nextEl = wrapSignedCameraDeg(activeElRad);
           if (nextAz !== lastOrbitAz || nextEl !== lastOrbitEl) {
             lastOrbitAz = nextAz;
             lastOrbitEl = nextEl;
@@ -3596,47 +3848,68 @@ export default function App() {
       skyDome.mesh.position.copy(camera.position);
       qualityController.sampleFrame(dt);
       renderer.render(scene, camera);
+      if (!firstFrameBootReported) {
+        firstFrameBootReported = true;
+        const onFirstFramePainted = () => {
+          if (disposed) return;
+          finishBootSplash();
+        };
+        if (isSoftwareGl) {
+          window.setTimeout(onFirstFramePainted, 0);
+        } else {
+          requestAnimationFrame(onFirstFramePainted);
+        }
+      }
       afterDraw(tick);
+      } catch (tickErr) {
+        if (!firstFrameBootReported) {
+          disposed = true;
+          const msg = tickErr instanceof Error ? tickErr.message : String(tickErr || 'WebGL 首幀繪製失敗');
+          reportBootError(msg);
+          return;
+        }
+        throw tickErr;
+      }
     }
 
-    afterDraw(tick);
-
+    let firstFrameBootReported = false;
     const handleResize = () => {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
+      qualityController.refreshRawDpr(window.devicePixelRatio || 1);
       renderer.setSize(window.innerWidth, window.innerHeight);
     };
     window.addEventListener('resize', handleResize);
+    cleanups.push(() => window.removeEventListener('resize', handleResize));
+
+    try {
+      renderer.compile(scene, camera);
+    } catch {
+      // Non-fatal fallback: WebGL will lazily compile remaining programs on first draw
+    }
+    reportBootMilestone(95, '著色器／材質編譯完成，等待首幀繪製');
+
+    rafId = requestAnimationFrame(tick);
+      } catch (bootErr) {
+        if (disposed) return;
+        const msg = bootErr instanceof Error ? bootErr.message : String(bootErr || '3D 模擬器初始化失敗');
+        reportBootError(msg);
+      }
+    };
+
+    void bootSimulation();
 
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
       clearTimeout(softwareTimerId);
-      window.removeEventListener('resize', handleResize);
-      domEl.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      domEl.removeEventListener('wheel', onWheel);
-      domEl.removeEventListener('dblclick', onDblClick);
-      domEl.removeEventListener('touchstart', onTouchStart);
-      domEl.removeEventListener('touchmove', onTouchMove);
-      domEl.removeEventListener('touchend', onTouchEnd);
-      geoTerrainRef.current = null;
-      geoTerrain.dispose();
-      demManager.dispose();
-      cloudLayer.dispose();
-      volumetricClouds360.dispose();
-      cloudsTexture.dispose();
-      cloudDetailTexture.dispose();
-      precipSystem.dispose();
-      disposeRunwayBundles(airportBundles);
-      vfxPool.dispose();
-      lowAltWakeSystem.dispose();
-      wingtipVortexRibbons.dispose();
-      wingtipVortexRef.current = null;
-      machVaporCone.dispose();
-      envRT?.dispose();
-      renderer.dispose();
+      for (let i = cleanups.length - 1; i >= 0; i--) {
+        try {
+          cleanups[i]();
+        } catch {
+          // Ignore individual disposal errors during teardown
+        }
+      }
     };
   }, []);
 
@@ -4637,14 +4910,8 @@ export default function App() {
           engineN1={flightState.throttle}
           cameraMode={cameraMode}
           onSelectCameraMode={(m) => {
-            if (m === 'cockpit') {
-              camOrbitRef.current.yawOffset = 0;
-              camOrbitRef.current.pitchOffset = 0;
-              setCameraOrbitDeg({ azimuth: 0, elevation: 0 });
-            } else if (cameraModeRef.current === 'cockpit') {
-              camOrbitRef.current.yawOffset = 0;
-              camOrbitRef.current.pitchOffset = 0.22;
-              setCameraOrbitDeg({ azimuth: 0, elevation: 13 });
+            if (m === 'flyby') {
+              flybyLookRef.current = { yawOffset: 0, pitchOffset: 0 };
             }
             setCameraMode(m);
             flybyStationWorldRef.current = null;
@@ -4652,14 +4919,8 @@ export default function App() {
           onToggleCamera={() => {
             const order: CameraViewMode[] = ['chase', 'cockpit', 'orbit', 'flyby'];
             const next = order[(order.indexOf(cameraModeRef.current) + 1) % order.length];
-            if (next === 'cockpit') {
-              camOrbitRef.current.yawOffset = 0;
-              camOrbitRef.current.pitchOffset = 0;
-              setCameraOrbitDeg({ azimuth: 0, elevation: 0 });
-            } else if (cameraModeRef.current === 'cockpit') {
-              camOrbitRef.current.yawOffset = 0;
-              camOrbitRef.current.pitchOffset = 0.22;
-              setCameraOrbitDeg({ azimuth: 0, elevation: 13 });
+            if (next === 'flyby') {
+              flybyLookRef.current = { yawOffset: 0, pitchOffset: 0 };
             }
             setCameraMode(next);
             flybyStationWorldRef.current = null;
@@ -4709,6 +4970,10 @@ export default function App() {
           reverseThrustActive={Boolean(flightState.reverseThrustActive)}
           onToggleReverseThrust={handleToggleReverseThrust}
           isMinimapOpen={isMinimapOpen}
+          qualityMode={qualityMode}
+          effectiveQualityLevel={effectiveQualityLevel}
+          onSelectQualityMode={handleSelectQualityMode}
+          mapDiagnostics={mapDiagnostics}
           onToggleMinimap={() =>
             setIsMinimapOpen((v) => {
               const next = !v;

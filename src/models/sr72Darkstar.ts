@@ -3,6 +3,7 @@ import { AircraftConfig } from '../types/flight';
 import { getAircraftProfile } from '../data/aircraftConfigs';
 import {
   AircraftMeshBundle,
+  applyLuminousExhaustBlending,
   buildCockpitDetailGroup,
   computeStabilatorPitchAngle,
   createAircraftExternalLightsSystem,
@@ -49,6 +50,8 @@ export const PlasmaSheathShader = {
     uHeatIntensity: { value: 0 },
   },
   vertexShader: `
+    #include <common>
+    #include <logdepthbuf_pars_vertex>
     varying vec2 vUv;
     varying vec3 vNormalView;
     varying vec3 vViewDir;
@@ -59,9 +62,12 @@ export const PlasmaSheathShader = {
       vNormalView = normalize(normalMatrix * normal);
       vViewDir = normalize(-mvPos.xyz);
       gl_Position = projectionMatrix * mvPos;
+      #include <logdepthbuf_vertex>
     }
   `,
   fragmentShader: `
+    #include <common>
+    #include <logdepthbuf_pars_fragment>
     varying vec2 vUv;
     varying vec3 vNormalView;
     varying vec3 vViewDir;
@@ -88,6 +94,7 @@ export const PlasmaSheathShader = {
     }
 
     void main() {
+      #include <logdepthbuf_fragment>
       if (uHeatIntensity <= 0.004) discard;
 
       float flow = uTime * (12.0 + uMach * 3.5);
@@ -498,15 +505,17 @@ export function buildSr72DarkstarMesh(
 
   // 6. Hypersonic Aerodynamic Plasma Sheath Glow Mesh (> Mach 4.5)
   const plasmaUniforms = THREE.UniformsUtils.clone(PlasmaSheathShader.uniforms);
-  const plasmaMat = new THREE.ShaderMaterial({
-    uniforms: plasmaUniforms,
-    vertexShader: PlasmaSheathShader.vertexShader,
-    fragmentShader: PlasmaSheathShader.fragmentShader,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-  });
+  const plasmaMat = applyLuminousExhaustBlending(
+    new THREE.ShaderMaterial({
+      uniforms: plasmaUniforms,
+      vertexShader: PlasmaSheathShader.vertexShader,
+      fragmentShader: PlasmaSheathShader.fragmentShader,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
 
   const plasmaSheathGroup = new THREE.Group();
   plasmaSheathGroup.name = 'darkstar_plasma_sheath';
@@ -551,6 +560,12 @@ export function buildSr72DarkstarMesh(
     lipPlasma.position.set(side * 1.56, -0.50, 0.36);
     plasmaSheathGroup.add(lipPlasma);
   }
+  plasmaSheathGroup.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      child.renderOrder = 5;
+      child.frustumCulled = false;
+    }
+  });
   group.add(plasmaSheathGroup);
 
   // Nav, Strobe, Beacon Lights + Long Blue Hypersonic Ion Exhaust Plume

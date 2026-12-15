@@ -92,7 +92,8 @@ export interface AircraftMeshBundle {
     mach: number,
     timeSec: number,
     airDensityRatio?: number,
-    altitudeMeters?: number
+    altitudeMeters?: number,
+    groundClearance?: ExhaustGroundClearanceContext
   ) => void;
   updateSurfaces: (
     pitch: number,
@@ -127,6 +128,128 @@ export interface ExhaustNozzleSpec {
   position: THREE.Vector3;
   radius: number;
   length: number;
+}
+
+export interface ExhaustGroundClearanceContext {
+  cgHeightAboveGroundM: number;
+  localGroundNormal: THREE.Vector3;
+}
+
+export interface PlumeGroundDeflectionResult {
+  deflectAngleRad: number;
+  lengthScale: number;
+  rotAxis: THREE.Vector3;
+  minTipHeightM: number;
+}
+
+export function applyLuminousExhaustBlending<T extends THREE.Material>(material: T): T {
+  material.transparent = true;
+  material.depthTest = true;
+  material.depthWrite = false;
+  material.blending = THREE.CustomBlending;
+  material.blendEquation = THREE.AddEquation;
+  material.blendSrc = THREE.SrcAlphaFactor;
+  material.blendDst = THREE.OneFactor;
+  material.blendEquationAlpha = THREE.AddEquation;
+  material.blendSrcAlpha = THREE.OneFactor;
+  material.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
+  if ('fog' in material) {
+    (material as unknown as { fog: boolean }).fog = false;
+  }
+  return material;
+}
+
+export function computeTerrainPlumeDeflection(
+  nozzlePosInAircraft: { x: number; y: number; z: number },
+  plumeDirInAircraft: { x: number; y: number; z: number },
+  plumeLengthM: number,
+  plumeRadiusM: number,
+  groundClearance?: ExhaustGroundClearanceContext,
+  outAxis: THREE.Vector3 = new THREE.Vector3(-1, 0, 0)
+): PlumeGroundDeflectionResult {
+  outAxis.set(-1, 0, 0);
+  if (
+    !groundClearance ||
+    !Number.isFinite(groundClearance.cgHeightAboveGroundM) ||
+    !Number.isFinite(plumeLengthM) ||
+    plumeLengthM <= 0.05
+  ) {
+    return {
+      deflectAngleRad: 0,
+      lengthScale: 1,
+      rotAxis: outAxis,
+      minTipHeightM: Number.POSITIVE_INFINITY,
+    };
+  }
+
+  const nx = groundClearance.localGroundNormal.x;
+  const ny = groundClearance.localGroundNormal.y;
+  const nz = groundClearance.localGroundNormal.z;
+  const nLen = Math.hypot(nx, ny, nz);
+  if (
+    nLen < 1e-4 ||
+    groundClearance.cgHeightAboveGroundM > plumeLengthM + Math.abs(nozzlePosInAircraft.z) + 6.0
+  ) {
+    return {
+      deflectAngleRad: 0,
+      lengthScale: 1,
+      rotAxis: outAxis,
+      minTipHeightM: groundClearance.cgHeightAboveGroundM,
+    };
+  }
+
+  const invN = 1 / nLen;
+  const unx = nx * invN;
+  const uny = ny * invN;
+  const unz = nz * invN;
+
+  const dx = plumeDirInAircraft.x;
+  const dy = plumeDirInAircraft.y;
+  const dz = plumeDirInAircraft.z;
+  const dLen = Math.hypot(dx, dy, dz) || 1;
+  const udx = dx / dLen;
+  const udy = dy / dLen;
+  const udz = dz / dLen;
+
+  const hExit =
+    groundClearance.cgHeightAboveGroundM +
+    nozzlePosInAircraft.x * unx +
+    nozzlePosInAircraft.y * uny +
+    nozzlePosInAircraft.z * unz;
+
+  const dirDotN = Math.max(-0.999, Math.min(0.999, udx * unx + udy * uny + udz * unz));
+  const safeMargin = Math.max(0.22, plumeRadiusM * 0.65);
+  const rawTipHeight = hExit + plumeLengthM * dirDotN;
+
+  if (rawTipHeight >= safeMargin) {
+    return { deflectAngleRad: 0, lengthScale: 1, rotAxis: outAxis, minTipHeightM: rawTipHeight };
+  }
+
+  const ax = udy * unz - udz * uny;
+  const ay = udz * unx - udx * unz;
+  const az = udx * uny - udy * unx;
+  const axLen = Math.hypot(ax, ay, az);
+  if (axLen > 1e-4) {
+    outAxis.set(ax / axLen, ay / axLen, az / axLen);
+  } else {
+    outAxis.set(-1, 0, 0);
+  }
+
+  const lengthScale =
+    hExit < 0.12 ? Math.max(0.62, Math.min(1.0, 0.72 + Math.max(0, hExit) * 2.3)) : 1.0;
+  const effectiveLen = Math.max(plumeLengthM * lengthScale, 0.6);
+  const clampedExit = Math.max(-0.25, hExit);
+  const neededSin = Math.max(
+    -0.95,
+    Math.min(0.68, (safeMargin - clampedExit) / effectiveLen)
+  );
+  const curAngle = Math.asin(dirDotN);
+  const targetAngle = Math.asin(neededSin);
+  const deflectAngleRad = Math.max(0, Math.min(0.68, targetAngle - curAngle));
+
+  const minTipHeightM = hExit + plumeLengthM * lengthScale * Math.sin(curAngle + deflectAngleRad);
+
+  return { deflectAngleRad, lengthScale, rotAxis: outAxis, minTipHeightM };
 }
 
 export interface AfterburnerRingParams {
@@ -374,6 +497,8 @@ export const HeatDistortionShader = {
     uHazeColor: { value: new THREE.Color('#bae6fd') },
   },
   vertexShader: `
+    #include <common>
+    #include <logdepthbuf_pars_vertex>
     varying vec2 vUv;
     varying vec3 vViewNormal;
     varying vec3 vViewDir;
@@ -420,9 +545,12 @@ export const HeatDistortionShader = {
       vViewDir = normalize(-mvPosition.xyz);
 
       gl_Position = projectionMatrix * mvPosition;
+      #include <logdepthbuf_vertex>
     }
   `,
   fragmentShader: `
+    #include <common>
+    #include <logdepthbuf_pars_fragment>
     varying vec2 vUv;
     varying vec3 vViewNormal;
     varying vec3 vViewDir;
@@ -466,6 +594,7 @@ export const HeatDistortionShader = {
     }
 
     void main() {
+      #include <logdepthbuf_fragment>
       float axial = clamp(vUv.x, 0.0, 1.0);
       float angle = vUv.y * 6.2831853;
 
@@ -537,6 +666,7 @@ export function createHeatDistortionMaterial(
     vertexShader: HeatDistortionShader.vertexShader,
     fragmentShader: HeatDistortionShader.fragmentShader,
     transparent: true,
+    depthTest: true,
     depthWrite: false,
     side: THREE.DoubleSide,
     blending: THREE.NormalBlending,
@@ -557,7 +687,8 @@ export function createRealisticExhaustSystem(
     mach: number,
     timeSec: number,
     airDensityRatio?: number,
-    altitudeMeters?: number
+    altitudeMeters?: number,
+    groundClearance?: ExhaustGroundClearanceContext
   ) => void;
 } {
   const isHypersonic = primaryColorHex.toLowerCase() === '#38bdf8';
@@ -566,6 +697,9 @@ export function createRealisticExhaustSystem(
   const heatHazeMeshes: THREE.Mesh[] = [];
 
   interface NozzleRuntime {
+    nozzleGroup: THREE.Group;
+    attachTarget: THREE.Object3D;
+    basePosition: THREE.Vector3;
     outerMesh: THREE.Mesh;
     outerMat: THREE.MeshBasicMaterial;
     innerMesh: THREE.Mesh;
@@ -622,16 +756,19 @@ export function createRealisticExhaustSystem(
     const attachTarget = nozzleAttachParents?.[idx] || parent;
     attachTarget.add(nozzleGroup);
 
-    const glowDiscMat = new THREE.MeshBasicMaterial({
-      color: isHypersonic ? '#e0f2fe' : '#ffedd5',
-      transparent: true,
-      opacity: 0.6,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+    const glowDiscMat = applyLuminousExhaustBlending(
+      new THREE.MeshBasicMaterial({
+        color: isHypersonic ? '#e0f2fe' : '#ffedd5',
+        transparent: true,
+        opacity: 0.6,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
     const glowDisc = new THREE.Mesh(new THREE.CircleGeometry(spec.radius * 0.82, 16), glowDiscMat);
     glowDisc.position.set(0, 0, -0.05);
+    glowDisc.renderOrder = 6;
+    glowDisc.frustumCulled = false;
     nozzleGroup.add(glowDisc);
 
     const irisMat = new THREE.MeshStandardMaterial({
@@ -648,31 +785,37 @@ export function createRealisticExhaustSystem(
     irisRing.position.set(0, 0, -0.02);
     nozzleGroup.add(irisRing);
 
-    const outerMat = new THREE.MeshBasicMaterial({
-      map: plumeTex,
-      color: '#ffffff',
-      transparent: true,
-      opacity: 0.72,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+    const outerMat = applyLuminousExhaustBlending(
+      new THREE.MeshBasicMaterial({
+        map: plumeTex,
+        color: '#ffffff',
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
     const outerMesh = new THREE.Mesh(unitPlumeGeo, outerMat);
     outerMesh.scale.set(spec.radius, spec.radius, spec.length);
+    outerMesh.renderOrder = 7;
+    outerMesh.frustumCulled = false;
     nozzleGroup.add(outerMesh);
     flames.push(outerMesh);
 
-    const innerMat = new THREE.MeshBasicMaterial({
-      map: plumeTex,
-      color: isHypersonic ? '#e0f2fe' : '#fffbeb',
-      transparent: true,
-      opacity: 0.9,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+    const innerMat = applyLuminousExhaustBlending(
+      new THREE.MeshBasicMaterial({
+        map: plumeTex,
+        color: isHypersonic ? '#e0f2fe' : '#fffbeb',
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
     const innerMesh = new THREE.Mesh(unitPlumeGeo, innerMat);
     innerMesh.scale.set(spec.radius * 0.54, spec.radius * 0.54, spec.length * 0.72);
+    innerMesh.renderOrder = 8;
+    innerMesh.frustumCulled = false;
     nozzleGroup.add(innerMesh);
     flames.push(innerMesh);
 
@@ -682,30 +825,37 @@ export function createRealisticExhaustSystem(
     );
     const heatHazeMesh = new THREE.Mesh(unitHeatHazeGeo, heatHazeMat);
     heatHazeMesh.name = 'exhaust_heat_haze';
-    heatHazeMesh.renderOrder = 3;
+    heatHazeMesh.renderOrder = 5;
+    heatHazeMesh.frustumCulled = false;
     heatHazeMesh.scale.set(spec.radius * 1.15, spec.radius * 1.15, spec.length * 1.5);
     nozzleGroup.add(heatHazeMesh);
     heatHazeMeshes.push(heatHazeMesh);
 
     const diamonds: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; baseOffset: number }[] = [];
     for (let d = 0; d < 5; d++) {
-      const dMat = new THREE.MeshBasicMaterial({
-        color: d <= 1 ? '#fff7ed' : diamondColorHex,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
+      const dMat = applyLuminousExhaustBlending(
+        new THREE.MeshBasicMaterial({
+          color: d <= 1 ? '#fff7ed' : diamondColorHex,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+        })
+      );
       const dMesh = new THREE.Mesh(diamondGeo, dMat);
       const frac = 0.11 + d * 0.16;
       dMesh.position.set(0, 0, spec.length * frac);
       const shrink = 1 - d * 0.14;
       dMesh.scale.setScalar(spec.radius * 0.45 * shrink);
+      dMesh.renderOrder = 9;
+      dMesh.frustumCulled = false;
       nozzleGroup.add(dMesh);
       diamonds.push({ mesh: dMesh, mat: dMat, baseOffset: frac });
     }
 
     runtimes.push({
+      nozzleGroup,
+      attachTarget,
+      basePosition: spec.position.clone(),
       outerMesh,
       outerMat,
       innerMesh,
@@ -752,6 +902,8 @@ export function createRealisticExhaustSystem(
   });
   const mainVaporMesh = new THREE.Mesh(buildParabolicVaporBell(0.45, 3.9, 3.6), mainVaporMat);
   mainVaporMesh.position.set(0, 0.12, avgZ * 0.05);
+  mainVaporMesh.renderOrder = 5;
+  mainVaporMesh.frustumCulled = false;
   mainVaporMesh.visible = false;
   parent.add(mainVaporMesh);
 
@@ -765,28 +917,40 @@ export function createRealisticExhaustSystem(
   });
   const aftVaporMesh = new THREE.Mesh(buildParabolicVaporBell(0.38, 2.35, 2.1), aftVaporMat);
   aftVaporMesh.position.set(0, 0.08, avgZ * 0.52);
+  aftVaporMesh.renderOrder = 5;
+  aftVaporMesh.frustumCulled = false;
   aftVaporMesh.visible = false;
   parent.add(aftVaporMesh);
 
-  const shockDiscMat = new THREE.MeshBasicMaterial({
-    color: '#ffffff',
-    transparent: true,
-    opacity: 0,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
+  const shockDiscMat = applyLuminousExhaustBlending(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
   const shockDiscMesh = new THREE.Mesh(new THREE.RingGeometry(0.9, 3.7, 32), shockDiscMat);
   shockDiscMesh.position.set(0, 0.12, avgZ * 0.08);
+  shockDiscMesh.renderOrder = 5;
+  shockDiscMesh.frustumCulled = false;
   shockDiscMesh.visible = false;
   parent.add(shockDiscMesh);
+
+  const _nozzlePosInGroup = new THREE.Vector3();
+  const _plumeDirInGroup = new THREE.Vector3();
+  const _deflectAxis = new THREE.Vector3(-1, 0, 0);
+  const _deflectQuat = new THREE.Quaternion();
+  const _invAttachQuat = new THREE.Quaternion();
 
   const update = (
     throttle: number,
     mach: number,
     timeSec: number,
     airDensityRatio: number = 1.0,
-    altitudeMeters: number = 0
+    altitudeMeters: number = 0,
+    groundClearance?: ExhaustGroundClearanceContext
   ) => {
     const thr = Math.max(0, Math.min(1, throttle));
     const abFactor = Math.max(0, Math.min(1, (thr - 0.72) / 0.28));
@@ -847,7 +1011,7 @@ export function createRealisticExhaustSystem(
     }
 
     for (const rt of runtimes) {
-      const plumeLen =
+      const rawPlumeLen =
         rt.baseLength *
         (0.14 + thr * 0.54 + abFactor * 0.68) *
         machStretch *
@@ -855,6 +1019,47 @@ export function createRealisticExhaustSystem(
         flickerA;
       const plumeRad =
         rt.baseRadius * (0.62 + thr * 0.26 + abFactor * 0.22) * vacuumPlumeFlare * flickerB;
+
+      let plumeLengthScale = 1.0;
+      if (groundClearance) {
+        if (rt.attachTarget !== parent) {
+          _nozzlePosInGroup
+            .copy(rt.basePosition)
+            .applyQuaternion(rt.attachTarget.quaternion)
+            .add(rt.attachTarget.position);
+          _plumeDirInGroup.set(0, 0, 1).applyQuaternion(rt.attachTarget.quaternion).normalize();
+        } else {
+          _nozzlePosInGroup.copy(rt.basePosition);
+          _plumeDirInGroup.set(0, 0, 1);
+        }
+        const deflection = computeTerrainPlumeDeflection(
+          _nozzlePosInGroup,
+          _plumeDirInGroup,
+          rawPlumeLen,
+          plumeRad,
+          groundClearance,
+          _deflectAxis
+        );
+        plumeLengthScale = deflection.lengthScale;
+        if (deflection.deflectAngleRad > 1e-4) {
+          _deflectQuat.setFromAxisAngle(_deflectAxis, deflection.deflectAngleRad);
+          if (rt.attachTarget !== parent) {
+            _invAttachQuat.copy(rt.attachTarget.quaternion).invert();
+            rt.nozzleGroup.quaternion
+              .copy(_invAttachQuat)
+              .multiply(_deflectQuat)
+              .multiply(rt.attachTarget.quaternion);
+          } else {
+            rt.nozzleGroup.quaternion.copy(_deflectQuat);
+          }
+        } else {
+          rt.nozzleGroup.quaternion.identity();
+        }
+      } else {
+        rt.nozzleGroup.quaternion.identity();
+      }
+
+      const plumeLen = rawPlumeLen * plumeLengthScale;
 
       rt.outerMesh.visible = thr > 0.03;
       rt.innerMesh.visible = thr > 0.08;
@@ -865,7 +1070,7 @@ export function createRealisticExhaustSystem(
       rt.innerMesh.scale.set(plumeRad * 0.56, plumeRad * 0.56, plumeLen * 0.72);
       rt.innerMat.opacity = Math.min(0.95, 0.18 + thr * 0.42 + abFactor * 0.38);
 
-      const hazeLen = rt.baseLength * (0.65 + thr * 0.95 + abFactor * 0.85) * machStretch;
+      const hazeLen = rt.baseLength * (0.65 + thr * 0.95 + abFactor * 0.85) * machStretch * plumeLengthScale;
       const hazeRad = rt.baseRadius * (0.98 + thr * 0.42 + abFactor * 0.32) * abRing.diameterScale;
       rt.heatHazeMesh.visible = heatIntensity > 0.02;
       rt.heatHazeMesh.scale.set(hazeRad, hazeRad, hazeLen);

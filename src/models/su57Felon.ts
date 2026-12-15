@@ -836,9 +836,16 @@ export function buildSu57FelonMesh(
     muzzleFlash,
     gearGroup: gearSystem.gearGroup,
     updateGear: gearSystem.update,
-    updateExhaust: (throttle: number, mach: number, timeSec: number) => {
+    updateExhaust: (
+      throttle: number,
+      mach: number,
+      timeSec: number,
+      airDensityRatio?: number,
+      altitudeMeters?: number,
+      groundClearance?: Parameters<typeof exhaust.update>[5]
+    ) => {
       currentThrottle = throttle;
-      exhaust.update(throttle, mach, timeSec);
+      exhaust.update(throttle, mach, timeSec, airDensityRatio, altitudeMeters, groundClearance);
     },
     updateSurfaces,
     updateCockpit: (params) => {

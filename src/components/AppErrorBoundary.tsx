@@ -1,4 +1,5 @@
 import React from 'react';
+import { reportBootError } from '../utils/bootProgress';
 
 interface AppErrorBoundaryProps {
   children: React.ReactNode;
@@ -43,6 +44,14 @@ export class AppErrorBoundary extends React.Component<
 
   public componentDidCatch(error: Error, info: React.ErrorInfo): void {
     console.error('[AppErrorBoundary]', error, info?.componentStack);
+    const componentHint = info?.componentStack
+      ?.split('\n')
+      .map((line) => line.trim())
+      .find(Boolean);
+    reportBootError(
+      error?.message || 'React 介面渲染發生異常',
+      componentHint
+    );
   }
 
   private handleRetry = (): void => {

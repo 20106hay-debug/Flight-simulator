@@ -1,6 +1,7 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import {AppErrorBoundary} from './components/AppErrorBoundary.tsx';
+import {reportBootError, reportBootMilestone} from './utils/bootProgress.ts';
 import './index.css';
 
 (window as any).gm_authFailure = () => {
@@ -23,20 +24,30 @@ console.error = (...args: unknown[]) => {
   }
 };
 
-const rootEl = document.getElementById('root')!;
-const bootSplashEl = document.getElementById('flight-boot-splash');
-if (bootSplashEl && bootSplashEl.parentElement === rootEl) {
-  document.body.appendChild(bootSplashEl);
+// Probe storage availability and env keys safely before React hydration
+try {
+  const testKey = '__flight_boot_probe__';
+  window.localStorage?.setItem(testKey, '1');
+  window.localStorage?.removeItem(testKey);
+} catch {
+  // Private browsing / restricted storage fallback handled safely in App
 }
+void import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
+void import.meta.env.VITE_MAPTILER_KEY;
+reportBootMilestone(15, '讀取設定、儲存狀態與環境金鑰設定');
 
-createRoot(rootEl).render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>
-);
+const rootEl = document.getElementById('root');
+if (!rootEl) {
+  reportBootError('找不到應用程式掛載點 (#root)');
+} else {
+  const bootSplashEl = document.getElementById('flight-boot-splash');
+  if (bootSplashEl && bootSplashEl.parentElement === rootEl) {
+    document.body.appendChild(bootSplashEl);
+  }
 
-requestAnimationFrame(() => {
-  requestAnimationFrame(() => {
-    (window as Window & { __finishFlightBootSplash?: () => void }).__finishFlightBootSplash?.();
-  });
-});
+  createRoot(rootEl).render(
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
+  );
+}

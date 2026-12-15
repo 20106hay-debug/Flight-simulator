@@ -37,6 +37,10 @@ import {
   createChaseCameraState,
   updateChaseCameraRig,
   computeSmoothChaseTargetFov,
+  applyCameraDragDelta,
+  wrapSignedCameraDeg,
+  computeFreeOrbitCameraFrame,
+  applyFlybyLookOffsets,
 } from './chaseCamera';
 import { GLOBAL_AIRPORTS } from '../data/globalAirports';
 import {
@@ -3128,6 +3132,170 @@ test('FlightPhysics stays controllable in low-level wind shear and degrades/reco
   assert.equal(icedSt.antiIceEnabled, true);
   assert.equal(icedSt.icingLevel, 0, 'Anti-Ice should clear accumulated ice completely');
 });
+
+test('unrestricted 360° camera orbit & chase rig sweep full vertical/horizontal loops without clamps or pole flips', () => {
+  // 1. applyCameraDragDelta accumulates continuously past ±90° and ±180° without [-1.25, 1.35] clamp
+  const orbit = { yawOffset: 0, pitchOffset: 0 };
+  for (let i = 0; i < 40; i++) {
+    applyCameraDragDelta(orbit, 45, 35, 0.006, 0.005);
+  }
+  assert.ok(orbit.pitchOffset > Math.PI * 2, `Pitch must accumulate past 360° without clamp, got ${orbit.pitchOffset}`);
+  assert.ok(orbit.yawOffset < -Math.PI * 2, `Yaw must accumulate past -360° without clamp, got ${orbit.yawOffset}`);
+
+  // Dragging downward far past -90° and -180° also remains unclamped
+  for (let i = 0; i < 100; i++) {
+    applyCameraDragDelta(orbit, -30, -40, 0.006, 0.005);
+  }
+  assert.ok(orbit.pitchOffset < -Math.PI, `Negative pitch must pass -180° cleanly, got ${orbit.pitchOffset}`);
+
+  // 2. wrapSignedCameraDeg maps continuous radians into (-180, 180]
+  assert.equal(wrapSignedCameraDeg(0), 0);
+  assert.equal(wrapSignedCameraDeg(Math.PI), 180);
+  assert.equal(wrapSignedCameraDeg(-Math.PI), 180);
+  assert.equal(wrapSignedCameraDeg(Math.PI * 2.5), 90);
+  assert.equal(wrapSignedCameraDeg(-Math.PI * 1.5), 90);
+
+  // 3. computeFreeOrbitCameraFrame & updateChaseCameraRig remain finite, orthonormal, and flip-free across 360° pitch
+  const camState = createChaseCameraState();
+  const earthUp = new THREE.Vector3(0, 1, 0);
+  const vForward = new THREE.Vector3(0, 0, -1);
+  const vRight = new THREE.Vector3(1, 0, 0);
+  const vUp = new THREE.Vector3(0, 1, 0);
+  const orbitPos = new THREE.Vector3();
+  const orbitUp = new THREE.Vector3();
+
+  const prevOrbitUp = new THREE.Vector3(0, 1, 0);
+  const prevChaseUp = new THREE.Vector3(0, 1, 0);
+  const steps = 72; // 5° increments from 0° to 360°
+
+  for (let s = 0; s <= steps; s++) {
+    const pitchRad = (s / steps) * Math.PI * 2;
+    const yawRad = (s / steps) * Math.PI * 2;
+
+    computeFreeOrbitCameraFrame(
+      {
+        distance: 34,
+        yawOffset: yawRad,
+        pitchOffset: pitchRad,
+        isOnGround: false,
+        altitudeMeters: 1500,
+        slopeCos: 1,
+        effectiveDrop: 2,
+        vForward,
+        earthUp,
+        groundNormal: earthUp,
+      },
+      orbitPos,
+      orbitUp
+    );
+    assert.ok(
+      Number.isFinite(orbitPos.x) && Number.isFinite(orbitPos.y) && Number.isFinite(orbitPos.z),
+      `Orbit position must remain finite at pitch=${pitchRad.toFixed(2)}`
+    );
+    assert.ok(
+      Math.abs(orbitUp.length() - 1) < 1e-4,
+      `Orbit up-vector must remain unit length at pitch=${pitchRad.toFixed(2)}`
+    );
+    if (s > 0) {
+      assert.ok(
+        orbitUp.dot(prevOrbitUp) > 0.85,
+        `Orbit up-vector must rotate continuously without 180° pole snap (dot=${orbitUp.dot(prevOrbitUp).toFixed(3)})`
+      );
+    }
+    prevOrbitUp.copy(orbitUp);
+
+    updateChaseCameraRig(camState, {
+      dt: 0.016,
+      isOnGround: false,
+      snap: s === 0,
+      distance: 34,
+      yawOffset: 0,
+      pitchOffset: pitchRad,
+      throttle: 0.7,
+      mach: 0.5,
+      gForce: 1.0,
+      speedKmh: 550,
+      isOnPavedRunway: true,
+      altitudeMeters: 1500,
+      slopeCos: 1,
+      effectiveDrop: 2,
+      vForward,
+      vRight,
+      vUp,
+      earthUp,
+      groundNormal: earthUp,
+    });
+    assert.ok(
+      Number.isFinite(camState.camPos.x) && Number.isFinite(camState.camUp.y),
+      `Chase cam must remain finite across full 360° loop at pitch=${pitchRad.toFixed(2)}`
+    );
+    assert.ok(
+      Math.abs(camState.camUp.length() - 1) < 1e-4,
+      `Chase camUp must remain normalized at pitch=${pitchRad.toFixed(2)}`
+    );
+    if (s > 0) {
+      assert.ok(
+        camState.camUp.dot(prevChaseUp) > 0.75,
+        `Chase camUp must stay smooth across ±90° zenith/nadir (dot=${camState.camUp.dot(prevChaseUp).toFixed(3)})`
+      );
+    }
+    prevChaseUp.copy(camState.camUp);
+  }
+
+  // Exact zenith (+90°) and inverted (+180°) orbit checks
+  computeFreeOrbitCameraFrame(
+    {
+      distance: 30,
+      yawOffset: 0,
+      pitchOffset: Math.PI / 2,
+      isOnGround: false,
+      altitudeMeters: 1500,
+      slopeCos: 1,
+      effectiveDrop: 2,
+      vForward,
+      earthUp,
+      groundNormal: earthUp,
+    },
+    orbitPos,
+    orbitUp
+  );
+  assert.ok(orbitPos.y > 29.9, `Exact zenith +90° must place camera directly overhead, y=${orbitPos.y}`);
+  assert.ok(orbitUp.z < -0.99, `Zenith +90° up-vector should point along forward nose without singularity`);
+
+  computeFreeOrbitCameraFrame(
+    {
+      distance: 30,
+      yawOffset: 0,
+      pitchOffset: Math.PI,
+      isOnGround: false,
+      altitudeMeters: 1500,
+      slopeCos: 1,
+      effectiveDrop: 2,
+      vForward,
+      earthUp,
+      groundNormal: earthUp,
+    },
+    orbitPos,
+    orbitUp
+  );
+  assert.ok(orbitPos.z < -29.9, `Inverted +180° pitch must place camera directly in front looking back, z=${orbitPos.z}`);
+  assert.ok(orbitUp.y < -0.99, `Inverted +180° pitch must smoothly invert up-vector, y=${orbitUp.y}`);
+
+  // 4. applyFlybyLookOffsets centers on aircraft at (0,0) and allows full 360° free look
+  const flybyCam = new THREE.PerspectiveCamera(65, 1.5, 0.5, 10000);
+  const relPos = new THREE.Vector3(42, 14, -280);
+  applyFlybyLookOffsets(flybyCam, relPos, 0, 0, earthUp);
+  const forwardDefault = new THREE.Vector3(0, 0, -1).applyQuaternion(flybyCam.quaternion);
+  const toJet = relPos.clone().multiplyScalar(-1).normalize();
+  assert.ok(forwardDefault.dot(toJet) > 0.999, 'Flyby camera at (0,0) offset must aim directly at aircraft');
+
+  applyFlybyLookOffsets(flybyCam, relPos, Math.PI, Math.PI / 2, earthUp);
+  assert.ok(
+    Number.isFinite(flybyCam.quaternion.x) && Number.isFinite(flybyCam.quaternion.w),
+    'Flyby camera quaternion must remain valid across full 360° look offsets'
+  );
+});
+
 
 
 

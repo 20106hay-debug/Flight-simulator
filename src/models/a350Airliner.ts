@@ -1816,6 +1816,9 @@ export function buildA350AirlinerMesh(
     hazeGeo.translate(0, -3.1, 0);
     hazeGeo.rotateX(-Math.PI / 2);
     const heatHaze = new THREE.Mesh(hazeGeo, heatHazeMat);
+    heatHaze.name = 'exhaust_heat_haze';
+    heatHaze.renderOrder = 5;
+    heatHaze.frustumCulled = false;
     heatHaze.position.set(0, 0, 3.0);
     heatHazeMeshes.push(heatHaze);
 

@@ -24,9 +24,17 @@ import {
   CloudRain,
   Film,
   Map as MapIcon,
+  SlidersHorizontal,
+  Activity,
 } from 'lucide-react';
+import { QualitySettingMode, EffectiveQualityLevel } from '../utils/performanceSystems';
+import { MapPerformanceDiagnostics } from '../models/geoTerrainSystem';
 
 interface TouchFlightControlsProps {
+  qualityMode?: QualitySettingMode;
+  effectiveQualityLevel?: EffectiveQualityLevel;
+  onSelectQualityMode?: (mode: QualitySettingMode) => void;
+  mapDiagnostics?: MapPerformanceDiagnostics | null;
   onInputsChange: (inputs: (prev: FlightInputs) => FlightInputs) => void;
   onFireCannon: (firing: boolean) => void;
   onLaunchMissile: () => void;
@@ -164,6 +172,10 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   antiIceEnabled = false,
   onToggleAntiIce,
   icingLevel = 0,
+  qualityMode = 'auto',
+  effectiveQualityLevel = 'HIGH',
+  onSelectQualityMode,
+  mapDiagnostics = null,
 }) => {
   const aircraftProfile = getAircraftProfile(aircraftId);
   const isCivilian = Boolean(aircraftProfile.isCivilian);
@@ -181,6 +193,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   const [isDraggingThrottle, setIsDraggingThrottle] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [desktopPreviewMenuOpen, setDesktopPreviewMenuOpen] = useState(false);
+  const [desktopQualityMenuOpen, setDesktopQualityMenuOpen] = useState(false);
   const [devicePreviewPreset, setDevicePreviewPreset] = useState<TouchDevicePresetId>('auto');
   const [viewportMetrics, setViewportMetrics] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -258,7 +271,15 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   const handleSelectDevicePreview = useCallback((nextId: TouchDevicePresetId) => {
     setDevicePreviewPreset(nextId);
     setDesktopPreviewMenuOpen(false);
+    setDesktopQualityMenuOpen(false);
   }, []);
+
+  const fireButtonAction = (e: React.PointerEvent<HTMLButtonElement>, action: () => void) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.blur();
+    action();
+  };
 
   // Multi-touch independent Pointer Events for Joystick (allows simultaneous GUN / MSL / Throttle!)
   const updateJoystick = useCallback(
@@ -739,7 +760,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
         {/* Mobile / Tablet / Preview Compact Flight Bar + Anchored "更多" Popover (Flush Bottom Center) */}
         <div
           data-testid="mobile-flight-bar-wrapper"
-          className={`${mobileBarWrapperPositionCls} flex-col items-center absolute bottom-[max(0.5rem,calc(env(safe-area-inset-bottom,0px)+0.4rem))] -translate-x-1/2 pointer-events-auto ${
+          className={`${mobileBarWrapperPositionCls} flex-col items-center absolute bottom-[max(0.5rem,calc(env(safe-area-inset-bottom,0px)+0.4rem))] -translate-x-1/2 pointer-events-none ${
             moreMenuOpen ? 'z-50' : 'z-30'
           }`}
         >
@@ -751,7 +772,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                   ? { maxHeight: `${layoutMetrics.moreMenuMaxHeight}px` }
                   : undefined
               }
-              className={`mb-2 ${
+              className={`pointer-events-auto mb-2 ${
                 isMindOne ? 'w-[292px] p-2 gap-1.5' : 'w-[320px] p-2.5 gap-2'
               } max-w-[90vw] max-h-[calc(100dvh-108px)] overflow-y-auto bg-black/92 border border-emerald-500/50 rounded-xl shadow-2xl flex flex-col`}
             >
@@ -776,10 +797,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                       <button
                         key={preset.id}
                         data-testid={`device-preset-btn-${preset.id}`}
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          handleSelectDevicePreview(preset.id);
-                        }}
+                        onPointerDown={(e) => fireButtonAction(e, () => handleSelectDevicePreview(preset.id))}
                         title={preset.description}
                         className={`min-h-[26px] px-1 py-0.5 rounded text-[9px] font-bold border truncate ${
                           isSelected
@@ -794,14 +812,94 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 </div>
               </div>
 
+              {/* Quality Preset Selector (AUTO / LOW / MED / HIGH) + Live Map Diagnostics */}
+              <div
+                data-testid="quality-settings-mobile"
+                className="p-1.5 rounded-lg bg-slate-950/90 border border-emerald-500/40 flex flex-col gap-1.5"
+              >
+                <div className="flex items-center justify-between text-[10px] font-bold text-emerald-300">
+                  <span className="flex items-center gap-1">
+                    <SlidersHorizontal className="w-3 h-3 shrink-0" />
+                    <span>畫質設定</span>
+                  </span>
+                  <span
+                    data-testid="quality-effective-status-mobile"
+                    className="text-[9px] text-amber-300 font-mono"
+                  >
+                    {qualityMode === 'auto'
+                      ? `AUTO -> ${effectiveQualityLevel}`
+                      : `手動 · ${effectiveQualityLevel}`}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      { id: 'auto', label: 'AUTO' },
+                      { id: 'low', label: 'LOW' },
+                      { id: 'med', label: 'MED' },
+                      { id: 'high', label: 'HIGH' },
+                    ] as { id: QualitySettingMode; label: string }[]
+                  ).map((opt) => {
+                    const isSelected = qualityMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        data-testid={`quality-btn-${opt.id}`}
+                        onPointerDown={(e) =>
+                          fireButtonAction(e, () => onSelectQualityMode?.(opt.id))
+                        }
+                        className={`min-h-[26px] px-1 py-0.5 rounded text-[9px] font-bold border transition-colors ${
+                          isSelected
+                            ? 'bg-emerald-400 text-slate-950 border-emerald-200'
+                            : 'bg-zinc-900 text-emerald-200 border-emerald-500/35'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div
+                  data-testid="map-diagnostics-mobile"
+                  className="px-1.5 py-1 rounded bg-black/70 border border-emerald-500/25 text-[9px] text-zinc-300 font-mono grid grid-cols-2 gap-x-2 gap-y-0.5"
+                >
+                  <div className="flex items-center gap-1 col-span-2 text-cyan-300 font-bold">
+                    <Activity className="w-2.5 h-2.5 shrink-0" />
+                    <span>地圖用量與耗時診斷</span>
+                  </div>
+                  <span className="truncate">
+                    網格: {mapDiagnostics?.activeMeshCount ?? 50}塊 (內
+                    {mapDiagnostics?.innerMeshCount ?? 25}/外
+                    {mapDiagnostics?.outerMeshCount ?? 25})
+                  </span>
+                  <span className="truncate text-right tabular-nums">
+                    快取: {mapDiagnostics?.cachedTiles ?? 0}/
+                    {mapDiagnostics?.maxCacheSize ?? 80} (載:
+                    {mapDiagnostics?.pendingTileLoads ?? 0})
+                  </span>
+                  <span className="truncate tabular-nums text-amber-300">
+                    耗時: {(mapDiagnostics?.updateDurationMs ?? 0).toFixed(2)}ms (
+                    {(mapDiagnostics?.updateTimeRatioPct ?? 0).toFixed(1)}%)
+                  </span>
+                  <span className="truncate text-right tabular-nums text-emerald-300">
+                    {(mapDiagnostics?.throttledFramesCount ?? 0) > 0
+                      ? '位移節流生效'
+                      : '節流就緒'}{' '}
+                    · 清:{mapDiagnostics?.evictedOutOfRangeCount ?? 0}張
+                  </span>
+                  {mapDiagnostics?.recentLogs && mapDiagnostics.recentLogs.length > 0 && (
+                    <span className="col-span-2 truncate text-[8px] text-zinc-400">
+                      日誌: {mapDiagnostics.recentLogs[mapDiagnostics.recentLogs.length - 1]}
+                    </span>
+                  )}
+                </div>
+              </div>
+
               <div className="flex items-center justify-between gap-1.5 flex-wrap">
                 {(['chase', 'cockpit', 'orbit', 'flyby'] as CameraViewMode[]).map((mode) => (
                   <button
                     key={mode}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      onSelectCameraMode(mode);
-                    }}
+                    onPointerDown={(e) => fireButtonAction(e, () => onSelectCameraMode(mode))}
                     className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase ${
                       cameraMode === mode
                         ? 'bg-emerald-400 text-black'
@@ -812,10 +910,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                   </button>
                 ))}
                 <button
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    onResetCamera();
-                  }}
+                  onPointerDown={(e) => fireButtonAction(e, onResetCamera)}
                   className="min-h-[30px] flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-sky-950/90 text-sky-300 border border-sky-400/50"
                 >
                   <RotateCcw className="w-3 h-3" />
@@ -861,28 +956,19 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                   機庫
                 </button>
                 <button
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    onCycleBackground();
-                  }}
+                  onPointerDown={(e) => fireButtonAction(e, onCycleBackground)}
                   className="min-h-[32px] px-2 py-1 bg-sky-950/90 border border-sky-400/50 text-sky-300 rounded-lg text-[10px] font-bold truncate"
                 >
                   {bgLabel}
                 </button>
                 <button
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    onCycleSensitivity();
-                  }}
+                  onPointerDown={(e) => fireButtonAction(e, onCycleSensitivity)}
                   className="min-h-[32px] px-2 py-1 bg-zinc-900 border border-cyan-500/40 text-cyan-300 rounded-lg text-[10px] font-bold"
                 >
                   手感:{sensLabel}
                 </button>
                 <button
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    onToggleSas();
-                  }}
+                  onPointerDown={(e) => fireButtonAction(e, onToggleSas)}
                   className={`min-h-[32px] px-2 py-1 rounded-lg text-[10px] font-bold border ${
                     sasEnabled
                       ? 'bg-emerald-600/80 text-white border-emerald-400'
@@ -892,7 +978,8 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                   FBW
                 </button>
                 <button
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.currentTarget.blur();
                     setMoreMenuOpen(false);
                     onToggleMute();
                   }}
@@ -908,10 +995,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                   {onToggleAntiIce && (
                     <button
                       data-testid="btn-anti-ice-mobile"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        onToggleAntiIce();
-                      }}
+                      onPointerDown={(e) => fireButtonAction(e, onToggleAntiIce)}
                       className={`min-h-[28px] px-2 py-1 rounded-lg text-[10px] font-bold border shrink-0 ${
                         antiIceEnabled
                           ? 'bg-cyan-400 text-black border-cyan-200'
@@ -956,10 +1040,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                     (['cannon', 'aim9', 'bvr'] as WeaponMode[]).map((w) => (
                       <button
                         key={w}
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          onSelectWeaponMode(w);
-                        }}
+                        onPointerDown={(e) => fireButtonAction(e, () => onSelectWeaponMode(w))}
                         className={`min-h-[28px] px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase whitespace-nowrap ${
                           weaponMode === w
                             ? 'bg-amber-400 text-black'
@@ -972,10 +1053,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                   {aircraftId === 'su57' && onToggleCobra && (
                     <button
                       data-testid="btn-cobra-mobile"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        onToggleCobra();
-                      }}
+                      onPointerDown={(e) => fireButtonAction(e, onToggleCobra)}
                       className={`min-h-[28px] px-2 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap ${
                         cobraMode
                           ? 'bg-fuchsia-500 text-white border-fuchsia-300'
@@ -1033,13 +1111,11 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
 
           <div
             data-testid="mobile-flight-bar"
-            className={`flex items-center justify-center ${mobileBarSurfaceCls} bg-black/82 border border-emerald-500/45 rounded-xl shadow-lg whitespace-nowrap max-w-full`}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`pointer-events-auto flex items-center justify-center ${mobileBarSurfaceCls} bg-black/82 border border-emerald-500/45 rounded-xl shadow-lg whitespace-nowrap max-w-full`}
           >
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onToggleGear();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onToggleGear)}
               className={`${mobileBarBtnCls} rounded-lg font-bold border active:scale-95 ${
                 gearDown
                   ? 'bg-emerald-600 text-black border-emerald-400'
@@ -1049,19 +1125,13 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               輪{gearDown ? 'DN' : 'UP'}
             </button>
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onStepFlaps();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onStepFlaps)}
               className={`${mobileBarBtnCls} rounded-lg font-bold bg-zinc-900 text-emerald-300 border border-emerald-500/40 active:scale-95`}
             >
               襟{flapsLevel * 15}°
             </button>
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onToggleWheelBrakes();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onToggleWheelBrakes)}
               className={`${mobileBarBtnCls} rounded-lg font-bold border active:scale-95 ${
                 wheelBrakes
                   ? 'bg-red-600 text-white border-red-400'
@@ -1071,19 +1141,13 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               煞{wheelBrakes ? 'ON' : 'OFF'}
             </button>
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onToggleCamera();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onToggleCamera)}
               className={`${mobileBarBtnCls} rounded-lg font-bold uppercase bg-zinc-900 text-sky-300 border border-sky-400/40 active:scale-95`}
             >
               {cameraMode}
             </button>
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onLevelWings();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onLevelWings)}
               className={`${mobileBarBtnCls} rounded-lg font-bold bg-zinc-900 text-emerald-300 border border-emerald-500/40 active:scale-95`}
             >
               改平
@@ -1091,10 +1155,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             {onToggleMinimap && (
               <button
                 data-testid="minimap-toggle-btn-mobile"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  onToggleMinimap();
-                }}
+                onPointerDown={(e) => fireButtonAction(e, onToggleMinimap)}
                 className={`${mobileBarBtnCls} rounded-lg font-bold border active:scale-95 flex items-center gap-0.5 ${
                   isMinimapOpen
                     ? 'bg-emerald-400 text-black border-emerald-200'
@@ -1107,10 +1168,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             )}
             <button
               data-testid="btn-mobile-more"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                setMoreMenuOpen((v) => !v);
-              }}
+              onPointerDown={(e) => fireButtonAction(e, () => setMoreMenuOpen((v) => !v))}
               className={`${mobileBarBtnCls} rounded-lg font-bold border active:scale-95 ${
                 moreMenuOpen
                   ? 'bg-emerald-400 text-black border-emerald-300'
@@ -1127,13 +1185,13 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
           data-testid="desktop-control-deck"
           className={`${
             isDesktop ? 'flex' : 'hidden'
-          } absolute bottom-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+1rem))] left-1/2 -translate-x-1/2 w-max flex-col items-center gap-1.5 pointer-events-auto z-30 max-w-[calc(100vw-440px)]`}
+          } absolute bottom-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+1rem))] left-1/2 -translate-x-1/2 w-max flex-col items-center gap-1.5 pointer-events-none z-30 max-w-[calc(100vw-360px)]`}
         >
           {desktopPreviewMenuOpen && (
             <div
               data-testid="device-preview-switcher-desktop"
               onPointerDown={(e) => e.stopPropagation()}
-              className="mb-1 px-3 py-2 rounded-xl bg-slate-950/95 border border-cyan-400/60 shadow-2xl flex items-center gap-1.5"
+              className="pointer-events-auto mb-1 px-3 py-2 rounded-xl bg-slate-950/95 border border-cyan-400/60 shadow-2xl flex items-center gap-1.5"
             >
               <span className="text-[10px] font-bold text-cyan-300 flex items-center gap-1 mr-1 whitespace-nowrap">
                 <Smartphone className="w-3.5 h-3.5" />
@@ -1143,7 +1201,11 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 <button
                   key={preset.id}
                   data-testid={`desktop-device-preset-${preset.id}`}
-                  onClick={() => handleSelectDevicePreview(preset.id)}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    handleSelectDevicePreview(preset.id);
+                  }}
                   title={preset.description}
                   className={`px-2 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap transition-colors ${
                     devicePreviewPreset === preset.id
@@ -1157,15 +1219,97 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             </div>
           )}
 
+          {desktopQualityMenuOpen && (
+            <div
+              data-testid="quality-settings-desktop"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto mb-1 px-3 py-2 rounded-xl bg-slate-950/95 border border-emerald-400/60 shadow-2xl flex flex-col gap-1.5 min-w-[380px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-emerald-300 flex items-center gap-1 whitespace-nowrap">
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>畫質與效能模式：</span>
+                </span>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: 'auto', label: 'AUTO' },
+                      { id: 'low', label: 'LOW' },
+                      { id: 'med', label: 'MED' },
+                      { id: 'high', label: 'HIGH' },
+                    ] as { id: QualitySettingMode; label: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      data-testid={`desktop-quality-btn-${opt.id}`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onSelectQualityMode?.(opt.id);
+                      }}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border whitespace-nowrap transition-colors ${
+                        qualityMode === opt.id
+                          ? 'bg-emerald-400 text-slate-950 border-emerald-200'
+                          : 'bg-zinc-900 text-emerald-200 border-emerald-500/35 hover:bg-emerald-950'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <span
+                  data-testid="quality-effective-status-desktop"
+                  className="text-[10px] font-mono font-bold text-amber-300 whitespace-nowrap"
+                >
+                  {qualityMode === 'auto'
+                    ? `AUTO -> ${effectiveQualityLevel}`
+                    : `手動 · ${effectiveQualityLevel}`}
+                </span>
+              </div>
+              <div
+                data-testid="map-diagnostics-desktop"
+                className="px-2 py-1 rounded-lg bg-black/75 border border-emerald-500/30 text-[10px] font-mono text-zinc-300 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5"
+              >
+                <span className="text-cyan-300 font-bold flex items-center gap-1">
+                  <Activity className="w-3 h-3" />
+                  <span>
+                    網格 {mapDiagnostics?.activeMeshCount ?? 50} (內
+                    {mapDiagnostics?.innerMeshCount ?? 25}/外
+                    {mapDiagnostics?.outerMeshCount ?? 25})
+                  </span>
+                </span>
+                <span className="tabular-nums">
+                  快取 {mapDiagnostics?.cachedTiles ?? 0}/
+                  {mapDiagnostics?.maxCacheSize ?? 80} (載入中{' '}
+                  {mapDiagnostics?.pendingTileLoads ?? 0}/佇列{' '}
+                  {mapDiagnostics?.queuedTileLoads ?? 0})
+                </span>
+                <span className="tabular-nums text-amber-300">
+                  更新 {(mapDiagnostics?.updateDurationMs ?? 0).toFixed(2)}ms (
+                  {(mapDiagnostics?.updateTimeRatioPct ?? 0).toFixed(1)}%)
+                </span>
+                <span className="tabular-nums text-emerald-300">
+                  節流 {mapDiagnostics?.throttledFramesCount ?? 0}幀 · 清理{' '}
+                  {mapDiagnostics?.evictedOutOfRangeCount ?? 0}張
+                </span>
+                {mapDiagnostics?.recentLogs && mapDiagnostics.recentLogs.length > 0 && (
+                  <span className="w-full truncate text-[9px] text-zinc-400">
+                    運行日誌: {mapDiagnostics.recentLogs[mapDiagnostics.recentLogs.length - 1]}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Row 1: Camera Views + Flight Surfaces + FBW/Sensitivity + Weapons */}
-          <div className="flex flex-wrap items-center justify-center gap-1 bg-black/75 px-2 py-1 border border-emerald-500/35 rounded-lg">
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 bg-black/75 px-2 py-1 border border-emerald-500/35 rounded-lg"
+          >
             {(['chase', 'cockpit', 'orbit', 'flyby'] as CameraViewMode[]).map((mode) => (
               <button
                 key={mode}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  onSelectCameraMode(mode);
-                }}
+                onPointerDown={(e) => fireButtonAction(e, () => onSelectCameraMode(mode))}
                 className={`px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold uppercase transition-colors ${
                   cameraMode === mode
                     ? 'bg-emerald-400 text-black'
@@ -1176,10 +1320,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               </button>
             ))}
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onResetCamera();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onResetCamera)}
               title="重設鏡頭方向 (R / 雙擊畫面)"
               className="flex items-center gap-0.5 px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold bg-sky-950/90 text-sky-300 border border-sky-400/50 hover:bg-sky-900"
             >
@@ -1190,20 +1331,14 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             <div className="w-px h-3.5 bg-emerald-500/30 mx-0.5 hidden sm:block" />
 
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onCycleSensitivity();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onCycleSensitivity)}
               title="切換搖桿靈敏度曲線 (GeoFS 柔和 / 標準 / 靈敏)"
               className="px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold bg-zinc-900 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-950"
             >
               手感:{sensLabel}
             </button>
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onToggleSas();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onToggleSas)}
               title="線傳增穩系統 (FBW SAS)"
               className={`flex items-center gap-0.5 px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold border ${
                 sasEnabled
@@ -1217,10 +1352,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             {aircraftId === 'su57' && onToggleCobra && (
               <button
                 data-testid="btn-cobra-desktop"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  onToggleCobra();
-                }}
+                onPointerDown={(e) => fireButtonAction(e, onToggleCobra)}
                 title="Su-57 眼鏡蛇 110° 過失速機動模式 (K)"
                 className={`px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold border ${
                   cobraMode
@@ -1232,10 +1364,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               </button>
             )}
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onCycleBackground();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onCycleBackground)}
               title="切換背景地圖 (Google 混合 / 衛星 / 地形 / 3D 地球)"
               className="px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold bg-sky-950/90 text-sky-300 border border-sky-400/50 hover:bg-sky-900"
             >
@@ -1243,10 +1372,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             </button>
             <button
               data-testid="weather-toggle-btn"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onOpenWeather();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onOpenWeather)}
               title="開啟即時氣象控制面板 (雲層 / 風場 / 降雨 / 雷暴 / 降雪)"
               className="flex items-center gap-1 px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold bg-cyan-950/90 text-cyan-300 border border-cyan-400/55 hover:bg-cyan-900"
             >
@@ -1255,19 +1381,13 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             </button>
 
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onStepFlaps();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onStepFlaps)}
               className="px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold bg-zinc-900 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-950"
             >
               襟翼 {flapsLevel * 15}°
             </button>
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onToggleWheelBrakes();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onToggleWheelBrakes)}
               className={`px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold border ${
                 wheelBrakes
                   ? 'bg-red-600 text-white border-red-400'
@@ -1280,10 +1400,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             {onToggleAntiIce && (
               <button
                 data-testid="btn-anti-ice-desktop"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  onToggleAntiIce();
-                }}
+                onPointerDown={(e) => fireButtonAction(e, onToggleAntiIce)}
                 title="機翼前緣熱防冰與風擋除霧除冰開關 (I)"
                 className={`px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold border transition-colors ${
                   antiIceEnabled
@@ -1307,10 +1424,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 {(['cannon', 'aim9', 'bvr'] as WeaponMode[]).map((w) => (
                   <button
                     key={w}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      onSelectWeaponMode(w);
-                    }}
+                    onPointerDown={(e) => fireButtonAction(e, () => onSelectWeaponMode(w))}
                     className={`px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold uppercase ${
                       weaponMode === w
                         ? 'bg-amber-400 text-black'
@@ -1325,7 +1439,10 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
           </div>
 
           {/* Row 2: Main Core Systems Bar + Trim + Device Layout Preview Switcher */}
-          <div className="flex flex-wrap items-center justify-center gap-1.5 [@media(max-height:520px)]:gap-1 bg-black/75 p-1.5 [@media(max-height:520px)]:p-1 border border-emerald-500/40 rounded-xl shadow-[0_0_15px_rgba(0,0,0,0.5)]">
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 [@media(max-height:520px)]:gap-1 bg-black/75 p-1.5 [@media(max-height:520px)]:p-1 border border-emerald-500/40 rounded-xl shadow-[0_0_15px_rgba(0,0,0,0.5)]"
+          >
             <button
               onClick={onOpenLauncher}
               className="flex items-center gap-1 px-2.5 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 bg-emerald-950/90 border border-emerald-400 text-emerald-300 rounded-lg text-xs [@media(max-height:520px)]:text-[10px] font-bold hover:bg-emerald-900 active:scale-95 transition-all"
@@ -1365,10 +1482,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             </button>
 
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onToggleGear();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onToggleGear)}
               className={`flex items-center gap-1 px-2.5 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 rounded-lg text-xs [@media(max-height:520px)]:text-[10px] font-bold border transition-all active:scale-95 ${
                 gearDown
                   ? 'bg-emerald-600 text-black border-emerald-400'
@@ -1379,7 +1493,10 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             </button>
 
             <button
-              onClick={onOpenHangar}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenHangar();
+              }}
               className="flex items-center gap-1 px-2.5 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 bg-sky-950/85 border border-sky-400 text-sky-300 rounded-lg text-xs [@media(max-height:520px)]:text-[10px] font-bold hover:bg-sky-900 active:scale-95 transition-all"
             >
               <Wrench className="w-3.5 h-3.5 text-sky-400" />
@@ -1387,10 +1504,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             </button>
 
             <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onLevelWings();
-              }}
+              onPointerDown={(e) => fireButtonAction(e, onLevelWings)}
               className="flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 bg-zinc-900 border border-emerald-500/40 text-emerald-300 rounded-lg text-xs [@media(max-height:520px)]:text-[10px] font-semibold hover:bg-emerald-950 active:scale-95 transition-all"
             >
               <Camera className="w-3.5 h-3.5 hidden" />
@@ -1401,30 +1515,21 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             {/* Pitch Trim Fine Controls (desktop) */}
             <div className="hidden lg:flex items-center gap-0.5 bg-zinc-900/90 border border-emerald-500/30 rounded-lg px-1 py-0.5 text-[10px]">
               <button
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  onAdjustTrim(-0.04);
-                }}
+                onPointerDown={(e) => fireButtonAction(e, () => onAdjustTrim(-0.04))}
                 title="機頭下壓配平"
                 className="px-1 py-0.5 text-emerald-300 hover:bg-emerald-900/60 rounded font-bold"
               >
                 T-
               </button>
               <button
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  onAdjustTrim('reset');
-                }}
+                onPointerDown={(e) => fireButtonAction(e, () => onAdjustTrim('reset'))}
                 title="重設配平"
                 className="px-1 py-0.5 text-amber-300 font-mono"
               >
                 {pitchTrim === 0 ? 'TRM' : `${pitchTrim > 0 ? '+' : ''}${Math.round(pitchTrim * 100)}`}
               </button>
               <button
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  onAdjustTrim(0.04);
-                }}
+                onPointerDown={(e) => fireButtonAction(e, () => onAdjustTrim(0.04))}
                 title="機頭上仰配平"
                 className="px-1 py-0.5 text-emerald-300 hover:bg-emerald-900/60 rounded font-bold"
               >
@@ -1435,7 +1540,10 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             <div className="flex items-center gap-1 bg-zinc-900/90 border border-emerald-500/40 rounded-lg px-1.5 py-1">
               <button
                 data-testid="audio-mute-btn"
-                onClick={onToggleMute}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleMute();
+                }}
                 title={isMuted ? '解除靜音' : '靜音'}
                 aria-label={isMuted ? '解除靜音' : '靜音'}
                 className="text-emerald-300 hover:text-white active:scale-95 transition-all"
@@ -1461,7 +1569,10 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
 
             <button
               data-testid="fdr-toggle-btn"
-              onClick={onOpenReplay}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenReplay();
+              }}
               title="開啟黑盒子 60 秒飛行資料重播 (FDR)"
               className="flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 bg-amber-950/85 border border-amber-400/65 text-amber-300 rounded-lg text-xs [@media(max-height:520px)]:text-[10px] font-bold hover:bg-amber-900 active:scale-95 transition-all tabular-nums"
             >
@@ -1470,17 +1581,41 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             </button>
 
             <button
+              data-testid="quality-toggle-btn-desktop"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setDesktopPreviewMenuOpen(false);
+                setDesktopQualityMenuOpen((v) => !v);
+              }}
+              title="切換畫質設定 (AUTO / LOW / MED / HIGH) 與地圖耗時診斷"
+              className={`flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 rounded-lg text-[11px] font-semibold border active:scale-95 transition-all whitespace-nowrap ${
+                desktopQualityMenuOpen
+                  ? 'bg-emerald-400 text-slate-950 border-emerald-200'
+                  : 'bg-emerald-950/85 border-emerald-500/60 text-emerald-300 hover:bg-emerald-900'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">
+                {qualityMode === 'auto' ? `AUTO·${effectiveQualityLevel}` : effectiveQualityLevel}
+              </span>
+            </button>
+
+            <button
               data-testid="device-preview-toggle-btn"
-              onClick={() => setDesktopPreviewMenuOpen((v) => !v)}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setDesktopQualityMenuOpen(false);
+                setDesktopPreviewMenuOpen((v) => !v);
+              }}
               title="切換模擬手機 / 平板觸控版面預覽 (iPad / iKKO MindOne / 手機)"
-              className={`flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 rounded-lg text-xs font-semibold border active:scale-95 transition-all ${
+              className={`flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 rounded-lg text-[11px] font-semibold border active:scale-95 transition-all whitespace-nowrap ${
                 desktopPreviewMenuOpen
                   ? 'bg-cyan-400 text-slate-950 border-cyan-200'
                   : 'bg-cyan-950/85 border-cyan-500/60 text-cyan-300 hover:bg-cyan-900'
               }`}
             >
               <Smartphone className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">裝置預覽</span>
+              <span className="hidden xl:inline">預覽</span>
             </button>
           </div>
         </div>

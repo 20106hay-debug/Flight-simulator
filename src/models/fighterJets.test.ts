@@ -16,6 +16,7 @@ import {
   computeSequentialGearDoorFraction,
   computeSu57LevconAngle,
   computeSu57TvcNozzleAngles,
+  computeTerrainPlumeDeflection,
   computeF14WingSweepRad,
   createHeatDistortionMaterial,
   createRealisticExhaustSystem,
@@ -1399,4 +1400,129 @@ test('landing gear brake discs glow orange-red per aircraft instance under heavy
   assert.ok(getDiscIntensity(f16Hot) > 1.5, 'Hot F-16 landing gear brake discs must glow strongly');
   assert.ok(getDiscIntensity(a350Hot) > 1.5, 'Hot A350 main bogie brake discs must glow strongly');
 });
+
+test('afterburner flames, heat haze, and plasma shaders preserve logdepthbuf, CustomBlending alpha, and safe renderOrder layering', () => {
+  for (const chunk of [
+    '#include <logdepthbuf_pars_vertex>',
+    '#include <logdepthbuf_vertex>',
+    '#include <logdepthbuf_pars_fragment>',
+    '#include <logdepthbuf_fragment>',
+  ]) {
+    assert.ok(HeatDistortionShader.vertexShader.includes(chunk) || HeatDistortionShader.fragmentShader.includes(chunk), `HeatDistortionShader missing ${chunk}`);
+    assert.ok(PlasmaSheathShader.vertexShader.includes(chunk) || PlasmaSheathShader.fragmentShader.includes(chunk), `PlasmaSheathShader missing ${chunk}`);
+  }
+
+  for (const id of ['f16', 'f22', 'su57', 'a10', 'darkstar', 'f14', 'x15'] as const) {
+    const bundle = buildAircraftMesh(id, 0);
+    assert.ok(bundle.afterburnerFlames.length >= 2, `${id} expected afterburner flame meshes`);
+
+    for (const flame of bundle.afterburnerFlames) {
+      assert.ok(
+        flame.renderOrder >= 6 && flame.renderOrder <= 9,
+        `${id} flame ${flame.name || '(unnamed)'} renderOrder=${flame.renderOrder} must stay in [6..9] above terrain/clouds/haze and below HUD (>=10)`
+      );
+      assert.equal(flame.frustumCulled, false, `${id} flame frustumCulled must be false`);
+      const mat = flame.material as THREE.Material & { fog?: boolean };
+      assert.equal(mat.transparent, true);
+      assert.equal(mat.depthTest, true);
+      assert.equal(mat.depthWrite, false);
+      assert.equal(mat.blending, THREE.CustomBlending, `${id} flame must use CustomBlending to preserve WebGL alpha over Google Maps`);
+      assert.equal(mat.blendEquation, THREE.AddEquation);
+      assert.equal(mat.blendSrc, THREE.SrcAlphaFactor);
+      assert.equal(mat.blendDst, THREE.OneFactor);
+      assert.equal(mat.blendSrcAlpha, THREE.OneFactor);
+      assert.equal(mat.blendDstAlpha, THREE.OneMinusSrcAlphaFactor);
+      if ('fog' in mat) {
+        assert.equal(mat.fog, false, `${id} flame fog must be disabled`);
+      }
+      if (mat instanceof THREE.ShaderMaterial) {
+        assert.ok(mat.vertexShader.includes('#include <logdepthbuf_vertex>'), `${id} flame vertexShader missing logdepthbuf_vertex`);
+        assert.ok(mat.fragmentShader.includes('#include <logdepthbuf_fragment>'), `${id} flame fragmentShader missing logdepthbuf_fragment`);
+      }
+    }
+
+    for (const haze of bundle.heatHazeMeshes) {
+      assert.equal(haze.renderOrder, 5, `${id} heatHazeMesh renderOrder must be 5`);
+      assert.equal(haze.frustumCulled, false, `${id} heatHazeMesh frustumCulled must be false`);
+      const hMat = haze.material as THREE.ShaderMaterial;
+      assert.equal(hMat.depthTest, true);
+      assert.equal(hMat.depthWrite, false);
+    }
+  }
+
+  const x15 = buildAircraftMesh('x15', 0);
+  const diamond0 = x15.group.getObjectByName('x15_mach_diamond_0') as THREE.Mesh;
+  const dMat = diamond0.material as THREE.ShaderMaterial;
+  assert.equal(diamond0.renderOrder, 9);
+  assert.equal(diamond0.frustumCulled, false);
+  assert.equal(dMat.blending, THREE.CustomBlending);
+  assert.ok(dMat.vertexShader.includes('#include <logdepthbuf_vertex>'));
+  assert.ok(dMat.fragmentShader.includes('#include <logdepthbuf_fragment>'));
+});
+
+test('computeTerrainPlumeDeflection lifts low-altitude nose-up plumes clear of terrain without shortening high-altitude plumes', () => {
+  const highAlt = computeTerrainPlumeDeflection(
+    { x: 0, y: 0, z: 5.5 },
+    { x: 0, y: 0, z: 1 },
+    7.0,
+    0.45,
+    { cgHeightAboveGroundM: 1200, localGroundNormal: new THREE.Vector3(0, 1, 0) }
+  );
+  assert.equal(highAlt.deflectAngleRad, 0);
+  assert.equal(highAlt.lengthScale, 1);
+
+  const noCtx = computeTerrainPlumeDeflection({ x: 0, y: 0, z: 5.5 }, { x: 0, y: 0, z: 1 }, 7.0, 0.45);
+  assert.equal(noCtx.deflectAngleRad, 0);
+  assert.equal(noCtx.lengthScale, 1);
+
+  // Nose pitched up ~20 deg at 2.1m CG height above ground -> aft plume would clip terrain without deflection
+  const axis = new THREE.Vector3();
+  const pitchUpLow = computeTerrainPlumeDeflection(
+    { x: 0, y: 0, z: 5.5 },
+    { x: 0, y: 0, z: 1 },
+    6.5,
+    0.45,
+    { cgHeightAboveGroundM: 2.1, localGroundNormal: new THREE.Vector3(0, 0.9397, -0.342) },
+    axis
+  );
+  assert.ok(pitchUpLow.deflectAngleRad > 0.18, `Expected upward terrain deflection > 0.18 rad, got ${pitchUpLow.deflectAngleRad}`);
+  assert.ok(pitchUpLow.minTipHeightM >= 0.22, `Expected deflected tip >= 0.22m AGL, got ${pitchUpLow.minTipHeightM}`);
+  assert.ok(Math.abs(axis.length() - 1) < 1e-4, 'Deflection axis must remain unit normalized');
+
+  // Sloped/banked terrain normal still resolves cleanly
+  const bankedAxis = new THREE.Vector3();
+  const bankedLow = computeTerrainPlumeDeflection(
+    { x: -0.65, y: 0, z: 5.8 },
+    { x: 0, y: 0, z: 1 },
+    6.0,
+    0.40,
+    { cgHeightAboveGroundM: 2.0, localGroundNormal: new THREE.Vector3(0.24, 0.90, -0.36).normalize() },
+    bankedAxis
+  );
+  assert.ok(bankedLow.deflectAngleRad > 0.15);
+  assert.ok(bankedLow.minTipHeightM >= 0.22);
+
+  // Live bundles deflect exhaust parent quaternion at low altitude and restore identity when climbing high
+  const lowCtx = { cgHeightAboveGroundM: 2.0, localGroundNormal: new THREE.Vector3(0, 0.92, -0.39).normalize() };
+  const highCtx = { cgHeightAboveGroundM: 850, localGroundNormal: new THREE.Vector3(0, 1, 0) };
+  for (const id of ['f16', 'f22', 'su57', 'x15'] as const) {
+    const bundle = buildAircraftMesh(id, 0);
+    if (id === 'su57') {
+      bundle.updateSurfaces(0.8, 0.2, 0.4, 0, false, 1.0, 22, false, false, 0.9, true, 0.016);
+    }
+    bundle.updateExhaust(1.0, 1.25, 1.5, 1.0, 4, lowCtx);
+    const flameParent = bundle.afterburnerFlames[0].parent!;
+    assert.ok(
+      Math.abs(flameParent.quaternion.w - 1) > 1e-4,
+      `${id} flame parent quaternion must deflect away from terrain at low altitude`
+    );
+
+    bundle.updateExhaust(1.0, 1.25, 2.0, 0.9, 850, highCtx);
+    assert.ok(
+      Math.abs(flameParent.quaternion.w - 1) < 1e-5,
+      `${id} flame parent quaternion must reset to identity at cruise altitude`
+    );
+  }
+});
+
 
