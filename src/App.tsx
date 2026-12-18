@@ -50,6 +50,7 @@ import {
   computeAeroVaporState,
   computeLowAltWakeTrigger,
 } from './utils/performanceSystems';
+import { SatelliteAbMode } from './utils/satelliteAbBenchmark';
 import {
   FlightPhysics,
   EARTH_RADIUS,
@@ -188,6 +189,7 @@ import {
   finishBootSplash,
   reportBootError,
   reportBootMilestone,
+  scheduleSmoothBootFinish,
 } from './utils/bootProgress';
 import { OnboardingTutorialCard } from './components/OnboardingTutorialCard';
 import {
@@ -572,7 +574,6 @@ export default function App() {
   const [activeTarget, setActiveTarget] = useState<DroneTarget | null>(null);
   const [targetDistance, setTargetDistance] = useState<number | null>(null);
   const [targetScreenPos, setTargetScreenPos] = useState<TargetScreenPos | null>(null);
-  const [droneTargetsList, setDroneTargetsList] = useState<DroneTarget[]>([]);
   const [waypointRingsList, setWaypointRingsList] = useState<WaypointRing[]>([]);
 
   // Mutable Refs read inside single-mount WebGL animation loop
@@ -930,6 +931,58 @@ export default function App() {
       setMapDiagnostics(latestDiag);
     }
   }, []);
+
+  const handleSelectSatelliteAbMode = useCallback(
+    (mode: SatelliteAbMode) => {
+      setBgMode('globe_3d');
+      const snap = geoTerrainRef.current?.setSatelliteAbMode(mode);
+      const latestDiag = geoTerrainRef.current?.getMapPerformanceDiagnostics();
+      if (latestDiag) {
+        if (typeof window !== 'undefined') {
+          (
+            window as unknown as {
+              __flightMapDiagnostics?: MapPerformanceDiagnostics;
+            }
+          ).__flightMapDiagnostics = latestDiag;
+        }
+        setMapDiagnostics(latestDiag);
+      }
+      if (snap) {
+        if (mode === 'custom_api' && !snap.customConfig.configured) {
+          showHudNotice(
+            `⚠️ ${snap.customConfig.configError || '尚未設定自申請衛星圖磚 API（VITE_CUSTOM_SATELLITE_TILE_URL）'}`,
+            'amber',
+            4500
+          );
+        } else {
+          showHudNotice(
+            mode === 'custom_api'
+              ? '🛰️ 已切換至「自申請 API」衛星圖磚（A/B 實測中）'
+              : '🛰️ 已切換至「內建衛星」圖磚（A/B 對照組）',
+            'sky',
+            2800
+          );
+        }
+      }
+    },
+    [showHudNotice]
+  );
+
+  const handleResetSatelliteAb = useCallback(() => {
+    geoTerrainRef.current?.resetSatelliteAbBenchmark();
+    const latestDiag = geoTerrainRef.current?.getMapPerformanceDiagnostics();
+    if (latestDiag) {
+      if (typeof window !== 'undefined') {
+        (
+          window as unknown as {
+            __flightMapDiagnostics?: MapPerformanceDiagnostics;
+          }
+        ).__flightMapDiagnostics = latestDiag;
+      }
+      setMapDiagnostics(latestDiag);
+    }
+    showHudNotice('🔄 已重置衛星圖磚 A/B 實測數據', 'sky', 2200);
+  }, [showHudNotice]);
 
   useEffect(() => {
     const handleQuota = () => setQuotaExceeded(true);
@@ -1439,7 +1492,6 @@ export default function App() {
         ringsRef.current = waypointRings;
         droneGroupRef.current = droneGroup;
         ringGroupRef.current = ringGroup;
-        setDroneTargetsList([...droneTargets]);
         setWaypointRingsList([...waypointRings]);
         scene.add(droneGroup);
         scene.add(ringGroup);
@@ -1531,7 +1583,6 @@ export default function App() {
       } else {
         showHudNotice(`💥 TARGET SPLASH! +$${rewardCredits}`, 'amber', 2200);
       }
-      setDroneTargetsList([...dronesRef.current]);
     };
 
     // 7. GeoFS-style Unrestricted 360° Touch/Mouse Drag Camera Orbit & Zoom Listeners on Canvas
@@ -3949,18 +4000,17 @@ export default function App() {
 
       skyDome.mesh.position.copy(camera.position);
       qualityController.sampleFrame(dt);
+      geoTerrain.recordSatelliteAbFrameDt(dt);
       renderer.render(scene, camera);
       if (!firstFrameBootReported) {
         firstFrameBootReported = true;
-        const onFirstFramePainted = () => {
-          if (disposed) return;
-          finishBootSplash();
-        };
-        if (isSoftwareGl) {
-          window.setTimeout(onFirstFramePainted, 0);
-        } else {
-          requestAnimationFrame(onFirstFramePainted);
-        }
+        reportBootMilestone(98, '確認畫面幀率穩定中...');
+        cancelSmoothBootFinish = scheduleSmoothBootFinish(
+          () => {
+            if (!disposed) finishBootSplash();
+          },
+          { isSoftwareGl }
+        );
       }
       afterDraw(tick);
       } catch (tickErr) {
@@ -3975,6 +4025,8 @@ export default function App() {
     }
 
     let firstFrameBootReported = false;
+    let cancelSmoothBootFinish: (() => void) | null = null;
+    cleanups.push(() => cancelSmoothBootFinish?.());
     const handleResize = () => {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
@@ -5004,7 +5056,6 @@ export default function App() {
           miniMapSlot={
             <MiniMapRadar
               flight={flightState}
-              droneTargets={droneTargetsList}
               waypointRings={waypointRingsList}
               destinationGuidance={destinationGuidance}
               embedded
@@ -5132,6 +5183,8 @@ export default function App() {
           effectiveQualityLevel={effectiveQualityLevel}
           onSelectQualityMode={handleSelectQualityMode}
           mapDiagnostics={mapDiagnostics}
+          onSelectSatelliteAbMode={handleSelectSatelliteAbMode}
+          onResetSatelliteAb={handleResetSatelliteAb}
           onReopenTutorial={handleReopenTutorial}
           destinationGuidance={destinationGuidance}
           onSetDestination={handleSetDestination}
@@ -5181,8 +5234,6 @@ export default function App() {
           activeFlightPlan={activeFlightPlan}
           destinationGuidance={destinationGuidance}
           dynamicBuildings={minimapBuildings}
-          droneTargets={droneTargetsList}
-          waypointRings={waypointRingsList}
           streamedSectorCount={sceneryStatus?.cachedSectors ?? 0}
           autoEnhanceEnabled={autoMapEnhance}
           effectiveMapConfig={effectiveMapConfig}

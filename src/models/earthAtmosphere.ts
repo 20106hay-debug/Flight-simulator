@@ -12,6 +12,10 @@ import {
   equirectangularRowToMercatorTile,
   getArcGisSatelliteTileUrl,
 } from '../utils/satelliteProjection';
+import {
+  loadSatelliteAbMode,
+  resolveSatelliteTileRoute,
+} from '../utils/satelliteAbBenchmark';
 import { OCEAN_WATER_GLSL_HELPERS } from './oceanWater';
 
 let cachedEmptyCloudShadowTex: THREE.DataTexture | null = null;
@@ -347,9 +351,10 @@ export function createProceduralEarthTexture(): THREE.CanvasTexture {
   texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.anisotropy = 8;
 
-  // Asynchronously upgrade base canvas with real global ArcGIS World Imagery (z=2, 16 CORS tiles)
-  // reprojected from Web Mercator to equirectangular coordinates (zero API key required).
+  // [BUILTIN-SATELLITE-ISOLATED] Asynchronously upgrade base canvas with global satellite imagery (z=2, 16 CORS tiles)
+  // reprojected from Web Mercator to equirectangular coordinates. Respects active A/B mode so custom_api never leaks built-in tiles.
   if (typeof Image !== 'undefined') {
+    const abMode = loadSatelliteAbMode();
     const zoom = 2;
     const gridCount = 4; // 2^2
     const tileColsWidth = width / gridCount;
@@ -360,6 +365,15 @@ export function createProceduralEarthTexture(): THREE.CanvasTexture {
 
     for (let ty = 0; ty < gridCount; ty++) {
       for (let tx = 0; tx < gridCount; tx++) {
+        const route = resolveSatelliteTileRoute({
+          abMode,
+          sourceId: 'arcgis_imagery',
+          z: zoom,
+          x: tx,
+          y: ty,
+          builtInUrl: getArcGisSatelliteTileUrl(zoom, tx, ty),
+        });
+        if (!route.url) continue;
         const img = new Image();
         img.crossOrigin = 'anonymous';
         img.onload = () => {
@@ -375,7 +389,7 @@ export function createProceduralEarthTexture(): THREE.CanvasTexture {
           }
           texture.needsUpdate = true;
         };
-        img.src = getArcGisSatelliteTileUrl(zoom, tx, ty);
+        img.src = route.url;
       }
     }
   }

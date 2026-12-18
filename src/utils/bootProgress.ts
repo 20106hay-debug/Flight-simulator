@@ -24,6 +24,7 @@ export const BOOT_MILESTONES: readonly BootMilestoneDef[] = [
   { percent: 78, label: '空域雷達目標與地圖圖資設定完成' },
   { percent: 84, label: '背景非同步圖資與小地圖串流啟動' },
   { percent: 95, label: '著色器／材質編譯完成，等待首幀繪製' },
+  { percent: 98, label: '確認畫面幀率穩定中...' },
   { percent: 100, label: '首幀繪製完成 · READY FOR TAKEOFF' },
 ];
 
@@ -123,6 +124,177 @@ export function pickNextNonRepeatingTip(
   const clampedRand = Math.max(0, Math.min(0.999999999, randomValue));
   const offset = 1 + Math.floor(clampedRand * (totalTips - 1));
   return (safeCurrent + offset) % totalTips;
+}
+
+export interface BootSmoothnessGateOptions {
+  isSoftwareGl?: boolean;
+  minStableFrames?: number;
+  maxFrameMs?: number;
+  minWindowAvgFps?: number;
+  fallbackTimeoutMs?: number;
+}
+
+export interface BootSmoothnessSample {
+  ready: boolean;
+  reason: 'smooth' | 'timeout' | 'pending';
+  consecutiveSmoothFrames: number;
+  windowAvgFps: number;
+  elapsedMs: number;
+}
+
+export interface BootSmoothnessGate {
+  sampleFrame: (nowMs: number) => BootSmoothnessSample;
+  isTimedOut: (nowMs: number) => boolean;
+}
+
+/**
+ * Gates boot splash dismissal on a short real frame-time stability window
+ * (consecutive frames within frame budget + healthy average FPS), backed by
+ * a bounded fallback timeout so low-end / software-WebGL devices never hang.
+ */
+export function createBootSmoothnessGate(
+  options?: BootSmoothnessGateOptions
+): BootSmoothnessGate {
+  const isSoftwareGl = Boolean(options?.isSoftwareGl);
+  const minStableFrames = Math.max(
+    1,
+    Math.round(options?.minStableFrames ?? (isSoftwareGl ? 2 : 4))
+  );
+  const maxFrameMs = Math.max(
+    16,
+    options?.maxFrameMs ?? (isSoftwareGl ? 130 : 36)
+  );
+  const minWindowAvgFps = Math.max(
+    5,
+    options?.minWindowAvgFps ?? (isSoftwareGl ? 8 : 28)
+  );
+  const fallbackTimeoutMs = Math.max(
+    200,
+    options?.fallbackTimeoutMs ?? (isSoftwareGl ? 900 : 1800)
+  );
+
+  let startMs: number | null = null;
+  let prevMs: number | null = null;
+  let consecutiveSmoothFrames = 0;
+  const recentDtMs: number[] = [];
+
+  const isTimedOut = (nowMs: number): boolean => {
+    if (startMs === null) return false;
+    return Math.max(0, nowMs - startMs) >= fallbackTimeoutMs;
+  };
+
+  const sampleFrame = (nowMs: number): BootSmoothnessSample => {
+    const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
+    if (startMs === null || prevMs === null) {
+      startMs = safeNow;
+      prevMs = safeNow;
+      return {
+        ready: false,
+        reason: 'pending',
+        consecutiveSmoothFrames: 0,
+        windowAvgFps: 0,
+        elapsedMs: 0,
+      };
+    }
+
+    const dtMs = Math.max(0.5, safeNow - prevMs);
+    prevMs = safeNow;
+    const elapsedMs = Math.max(0, safeNow - startMs);
+
+    recentDtMs.push(dtMs);
+    if (recentDtMs.length > minStableFrames) {
+      recentDtMs.shift();
+    }
+
+    if (dtMs <= maxFrameMs) {
+      consecutiveSmoothFrames++;
+    } else {
+      consecutiveSmoothFrames = 0;
+    }
+
+    const sumDtMs = recentDtMs.reduce((acc, v) => acc + v, 0);
+    const windowAvgFps =
+      sumDtMs > 0 ? (recentDtMs.length * 1000) / sumDtMs : 0;
+
+    if (
+      consecutiveSmoothFrames >= minStableFrames &&
+      windowAvgFps >= minWindowAvgFps
+    ) {
+      return {
+        ready: true,
+        reason: 'smooth',
+        consecutiveSmoothFrames,
+        windowAvgFps,
+        elapsedMs,
+      };
+    }
+
+    if (elapsedMs >= fallbackTimeoutMs) {
+      return {
+        ready: true,
+        reason: 'timeout',
+        consecutiveSmoothFrames,
+        windowAvgFps,
+        elapsedMs,
+      };
+    }
+
+    return {
+      ready: false,
+      reason: 'pending',
+      consecutiveSmoothFrames,
+      windowAvgFps,
+      elapsedMs,
+    };
+  };
+
+  return { sampleFrame, isTimedOut };
+}
+
+export function scheduleSmoothBootFinish(
+  onReady: (reason: 'smooth' | 'timeout') => void,
+  options?: BootSmoothnessGateOptions
+): () => void {
+  if (typeof window === 'undefined' || typeof requestAnimationFrame !== 'function') {
+    onReady('smooth');
+    return () => {};
+  }
+
+  const gate = createBootSmoothnessGate(options);
+  const fallbackMs = Math.max(
+    200,
+    options?.fallbackTimeoutMs ?? (options?.isSoftwareGl ? 900 : 1800)
+  );
+  let settled = false;
+  let rafId = 0;
+  let timerId = 0;
+
+  const complete = (reason: 'smooth' | 'timeout') => {
+    if (settled) return;
+    settled = true;
+    if (rafId) window.cancelAnimationFrame(rafId);
+    if (timerId) window.clearTimeout(timerId);
+    onReady(reason);
+  };
+
+  const step = (now: number) => {
+    if (settled) return;
+    const res = gate.sampleFrame(now);
+    if (res.ready) {
+      complete(res.reason === 'timeout' ? 'timeout' : 'smooth');
+      return;
+    }
+    rafId = window.requestAnimationFrame(step);
+  };
+
+  rafId = window.requestAnimationFrame(step);
+  timerId = window.setTimeout(() => complete('timeout'), fallbackMs + 60);
+
+  return () => {
+    settled = true;
+    if (rafId) window.cancelAnimationFrame(rafId);
+    if (timerId) window.clearTimeout(timerId);
+  };
 }
 
 export function reportBootMilestone(percent: number, statusText: string): void {

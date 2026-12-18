@@ -29,6 +29,12 @@ import {
   BookOpen,
 } from 'lucide-react';
 import { QualitySettingMode, EffectiveQualityLevel } from '../utils/performanceSystems';
+import {
+  SatelliteAbBenchmarkSnapshot,
+  SatelliteAbMode,
+  loadSatelliteAbMode,
+  readCustomSatelliteRuntimeConfig,
+} from '../utils/satelliteAbBenchmark';
 import { MapPerformanceDiagnostics } from '../models/geoTerrainSystem';
 import { DestinationGuidanceBar } from './DestinationGuidanceBar';
 import { DestinationGuidanceTelemetry } from '../utils/destinationGuidance';
@@ -38,6 +44,8 @@ interface TouchFlightControlsProps {
   effectiveQualityLevel?: EffectiveQualityLevel;
   onSelectQualityMode?: (mode: QualitySettingMode) => void;
   mapDiagnostics?: MapPerformanceDiagnostics | null;
+  onSelectSatelliteAbMode?: (mode: SatelliteAbMode) => void;
+  onResetSatelliteAb?: () => void;
   onReopenTutorial?: () => void;
   destinationGuidance?: DestinationGuidanceTelemetry | null;
   onSetDestination?: (query: string) => { ok: boolean; error?: string };
@@ -189,12 +197,63 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   effectiveQualityLevel = 'HIGH',
   onSelectQualityMode,
   mapDiagnostics = null,
+  onSelectSatelliteAbMode,
+  onResetSatelliteAb,
   onReopenTutorial,
   destinationGuidance = null,
   onSetDestination,
   onClearDestination,
   thermalTelemetry = null,
 }) => {
+  const abSnapshot: SatelliteAbBenchmarkSnapshot = useMemo(() => {
+    if (mapDiagnostics?.satelliteAb) return mapDiagnostics.satelliteAb;
+    const customConfig = readCustomSatelliteRuntimeConfig();
+    const fallbackMode = loadSatelliteAbMode();
+    return {
+      activeMode: fallbackMode,
+      customConfig,
+      builtin: {
+        arm: 'builtin',
+        successCount: 0,
+        failureCount: 0,
+        timeoutCount: 0,
+        avgLoadMs: 0,
+        lastLoadMs: 0,
+        cacheHits: 0,
+        cacheMisses: 0,
+        cacheHitRatePct: 0,
+        frameSamples: 0,
+        avgFps: 0,
+        low1Fps: 0,
+        lastError: null,
+      },
+      customApi: {
+        arm: 'custom_api',
+        successCount: 0,
+        failureCount: 0,
+        timeoutCount: 0,
+        avgLoadMs: 0,
+        lastLoadMs: 0,
+        cacheHits: 0,
+        cacheMisses: 0,
+        cacheHitRatePct: 0,
+        frameSamples: 0,
+        avgFps: 0,
+        low1Fps: 0,
+        lastError: customConfig.configError,
+      },
+      comparison: {
+        ready: false,
+        winner: null,
+        summaryText: '請分別切換「內建衛星」與「自申請 API」飛行取樣以產生對比結論',
+        canIsolateBuiltin: false,
+      },
+    };
+  }, [mapDiagnostics]);
+  const abCustomError =
+    abSnapshot.activeMode === 'custom_api'
+      ? abSnapshot.customConfig.configError || abSnapshot.customApi.lastError
+      : abSnapshot.customConfig.configError;
   const aircraftProfile = getAircraftProfile(aircraftId);
   const isCivilian = Boolean(aircraftProfile.isCivilian);
   const hasWeapons =
@@ -911,6 +970,89 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                     </span>
                   )}
                 </div>
+                <div
+                  data-testid="satellite-ab-panel-mobile"
+                  className="px-1.5 py-1.5 rounded bg-black/75 border border-sky-500/30 text-[9px] font-mono text-zinc-200 flex flex-col gap-1"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-sky-300 font-bold">衛星圖磚 A/B 實測</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="ab-mode-builtin-mobile"
+                        onPointerDown={(e) =>
+                          fireButtonAction(e, () => onSelectSatelliteAbMode?.('builtin'))
+                        }
+                        className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${
+                          abSnapshot.activeMode === 'builtin'
+                            ? 'bg-sky-400 text-slate-950 border-sky-200'
+                            : 'bg-zinc-900 text-sky-200 border-sky-500/35'
+                        }`}
+                      >
+                        內建衛星
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="ab-mode-custom-mobile"
+                        onPointerDown={(e) =>
+                          fireButtonAction(e, () => onSelectSatelliteAbMode?.('custom_api'))
+                        }
+                        className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${
+                          abSnapshot.activeMode === 'custom_api'
+                            ? 'bg-amber-400 text-slate-950 border-amber-200'
+                            : 'bg-zinc-900 text-amber-200 border-amber-500/35'
+                        }`}
+                      >
+                        自申請 API
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="ab-reset-mobile"
+                        onPointerDown={(e) =>
+                          fireButtonAction(e, () => onResetSatelliteAb?.())
+                        }
+                        className="px-1.5 py-0.5 rounded border border-zinc-600 bg-zinc-900 text-zinc-300 text-[9px]"
+                      >
+                        重置
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 text-[8px] tabular-nums">
+                    <div className="p-1 rounded bg-slate-950/90 border border-sky-500/20">
+                      <div className="text-sky-300 font-bold">內建衛星</div>
+                      <div>
+                        載入 {abSnapshot.builtin.avgLoadMs.toFixed(0)}ms · 錯/逾{' '}
+                        {abSnapshot.builtin.failureCount}/{abSnapshot.builtin.timeoutCount}
+                      </div>
+                      <div>
+                        命中 {abSnapshot.builtin.cacheHitRatePct.toFixed(0)}% · FPS{' '}
+                        {abSnapshot.builtin.avgFps.toFixed(1)}/{abSnapshot.builtin.low1Fps.toFixed(1)}
+                      </div>
+                    </div>
+                    <div className="p-1 rounded bg-slate-950/90 border border-amber-500/20">
+                      <div className="text-amber-300 font-bold">自申請 API</div>
+                      <div>
+                        載入 {abSnapshot.customApi.avgLoadMs.toFixed(0)}ms · 錯/逾{' '}
+                        {abSnapshot.customApi.failureCount}/{abSnapshot.customApi.timeoutCount}
+                      </div>
+                      <div>
+                        命中 {abSnapshot.customApi.cacheHitRatePct.toFixed(0)}% · FPS{' '}
+                        {abSnapshot.customApi.avgFps.toFixed(1)}/{abSnapshot.customApi.low1Fps.toFixed(1)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-[8px] text-emerald-300 truncate">
+                    結論：{abSnapshot.comparison.summaryText}
+                  </div>
+                  {abCustomError && (
+                    <div
+                      data-testid="satellite-ab-custom-error-mobile"
+                      className="px-1.5 py-1 rounded bg-amber-950/85 border border-amber-500/50 text-[8px] text-amber-200 leading-tight"
+                    >
+                      {abCustomError}
+                    </div>
+                  )}
+                </div>
                 {thermalTelemetry && (
                   <div
                     data-testid="mobile-aero-thermal-status"
@@ -1360,6 +1502,94 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                   <span className="w-full truncate text-[9px] text-zinc-400">
                     運行日誌: {mapDiagnostics.recentLogs[mapDiagnostics.recentLogs.length - 1]}
                   </span>
+                )}
+              </div>
+              <div
+                data-testid="satellite-ab-panel-desktop"
+                className="px-2 py-1.5 rounded-lg bg-black/80 border border-sky-500/30 text-[10px] font-mono text-zinc-200 flex flex-col gap-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sky-300 font-bold">衛星圖磚 A/B 實測對照</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="ab-mode-builtin-desktop"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onSelectSatelliteAbMode?.('builtin');
+                      }}
+                      className={`px-2 py-0.5 rounded border text-[9px] font-bold transition-colors ${
+                        abSnapshot.activeMode === 'builtin'
+                          ? 'bg-sky-400 text-slate-950 border-sky-200'
+                          : 'bg-zinc-900 text-sky-200 border-sky-500/35 hover:bg-sky-950'
+                      }`}
+                    >
+                      內建衛星
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="ab-mode-custom-desktop"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onSelectSatelliteAbMode?.('custom_api');
+                      }}
+                      className={`px-2 py-0.5 rounded border text-[9px] font-bold transition-colors ${
+                        abSnapshot.activeMode === 'custom_api'
+                          ? 'bg-amber-400 text-slate-950 border-amber-200'
+                          : 'bg-zinc-900 text-amber-200 border-amber-500/35 hover:bg-amber-950'
+                      }`}
+                    >
+                      自申請 API
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="ab-reset-desktop"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onResetSatelliteAb?.();
+                      }}
+                      className="px-2 py-0.5 rounded border border-zinc-600 bg-zinc-900 text-zinc-300 text-[9px] hover:bg-zinc-800"
+                    >
+                      重置
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 text-[9px] tabular-nums">
+                  <div className="px-2 py-1 rounded bg-slate-950/90 border border-sky-500/25">
+                    <div className="text-sky-300 font-bold">內建衛星 (ArcGIS / EOX)</div>
+                    <div>
+                      均載 {abSnapshot.builtin.avgLoadMs.toFixed(1)}ms · 失敗/逾時{' '}
+                      {abSnapshot.builtin.failureCount}/{abSnapshot.builtin.timeoutCount}
+                    </div>
+                    <div>
+                      命中率 {abSnapshot.builtin.cacheHitRatePct.toFixed(1)}% · FPS{' '}
+                      {abSnapshot.builtin.avgFps.toFixed(1)} / 1%Low{' '}
+                      {abSnapshot.builtin.low1Fps.toFixed(1)}
+                    </div>
+                  </div>
+                  <div className="px-2 py-1 rounded bg-slate-950/90 border border-amber-500/25">
+                    <div className="text-amber-300 font-bold">自申請 API (環境/執行期設定)</div>
+                    <div>
+                      均載 {abSnapshot.customApi.avgLoadMs.toFixed(1)}ms · 失敗/逾時{' '}
+                      {abSnapshot.customApi.failureCount}/{abSnapshot.customApi.timeoutCount}
+                    </div>
+                    <div>
+                      命中率 {abSnapshot.customApi.cacheHitRatePct.toFixed(1)}% · FPS{' '}
+                      {abSnapshot.customApi.avgFps.toFixed(1)} / 1%Low{' '}
+                      {abSnapshot.customApi.low1Fps.toFixed(1)}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-[9px] text-emerald-300">
+                  實測結論：{abSnapshot.comparison.summaryText}
+                </div>
+                {abCustomError && (
+                  <div
+                    data-testid="satellite-ab-custom-error-desktop"
+                    className="px-2 py-1 rounded bg-amber-950/85 border border-amber-500/50 text-[9px] text-amber-200 leading-snug"
+                  >
+                    {abCustomError}（請於 .env 設定 VITE_CUSTOM_SATELLITE_TILE_URL 與 VITE_CUSTOM_SATELLITE_API_KEY，或設定執行期 window.__CUSTOM_SATELLITE_CONFIG__）
+                  </div>
                 )}
               </div>
             </div>

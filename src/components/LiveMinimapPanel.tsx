@@ -14,7 +14,7 @@ import {
 import { GLOBAL_AIRPORTS } from '../data/globalAirports';
 import { sampleProceduralTerrainBiome } from '../models/terrainElevation';
 import { computeNavBearingAndDistance } from '../physics/flightModel';
-import { DroneTarget, FlightState, WaypointRing } from '../types/flight';
+import { FlightState } from '../types/flight';
 import { AiFlightPlan, AirportInfo, DynamicBuildingSpec } from '../types/geofs';
 import { approxGeoDistanceMeters } from '../utils/continuousSceneryStreamer';
 import { latLonToSlippyFloat } from '../utils/satelliteProjection';
@@ -57,8 +57,6 @@ interface LiveMinimapPanelProps {
   activeFlightPlan: AiFlightPlan | null;
   destinationGuidance?: DestinationGuidanceTelemetry | null;
   dynamicBuildings: DynamicBuildingSpec[];
-  droneTargets: DroneTarget[];
-  waypointRings: WaypointRing[];
   streamedSectorCount?: number;
   autoEnhanceEnabled?: boolean;
   effectiveMapConfig?: EffectiveMapSourceConfig;
@@ -168,8 +166,6 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
   activeFlightPlan,
   destinationGuidance = null,
   dynamicBuildings,
-  droneTargets,
-  waypointRings,
   streamedSectorCount = 0,
   autoEnhanceEnabled = true,
   effectiveMapConfig,
@@ -507,17 +503,9 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     }
     ctx.restore();
 
-    // 2. Tactical distance rings & rotating compass ticks
+    // 2. Tactical crosshairs & cardinal N / E / S / W markers (circle overlays removed)
     ctx.save();
-    ctx.strokeStyle = 'rgba(52, 211, 153, 0.24)';
     ctx.lineWidth = 1;
-    for (const frac of [0.33, 0.66, 0.96]) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, halfMinPx * frac, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // Crosshairs
     ctx.strokeStyle = 'rgba(52, 211, 153, 0.14)';
     ctx.beginPath();
     ctx.moveTo(cx - halfMinPx, cy);
@@ -526,7 +514,6 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     ctx.lineTo(cx, cy + halfMinPx);
     ctx.stroke();
 
-    // Cardinal N / E / S / W markers on outer ring
     const ringR = halfMinPx * 0.90;
     const cardinals = [
       { label: 'N', deg: 0, color: '#f87171' },
@@ -542,10 +529,8 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
       const rad = (angDeg * Math.PI) / 180;
       const tx = cx + Math.sin(rad) * ringR;
       const ty = cy - Math.cos(rad) * ringR;
-      ctx.fillStyle = 'rgba(0,0,0,0.68)';
-      ctx.beginPath();
-      ctx.arc(tx, ty, 7, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillStyle = 'rgba(0,0,0,0.72)';
+      ctx.fillRect(tx - 6, ty - 6, 12, 12);
       ctx.fillStyle = card.color;
       ctx.fillText(card.label, tx, ty);
     }
@@ -655,13 +640,12 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
       for (let i = 0; i < routeProj.points.length; i++) {
         const pt = routeProj.points[i];
         if (!pt.withinBounds) continue;
+        const half = pt.isActive ? 3.5 : 2.5;
         ctx.fillStyle = pt.isActive ? '#34d399' : '#06b6d4';
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pt.isActive ? 4.2 : 2.9, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillRect(pt.x - half, pt.y - half, half * 2, half * 2);
         ctx.strokeStyle = '#022c22';
         ctx.lineWidth = 1;
-        ctx.stroke();
+        ctx.strokeRect(pt.x - half, pt.y - half, half * 2, half * 2);
 
         if (pt.isActive && pt.name) {
           ctx.font = 'bold 8px monospace';
@@ -725,12 +709,16 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Approaching / arrived halo ring around destination
+      // Approaching / arrived diamond indicator around destination
       if (destinationGuidance.approaching || destinationGuidance.arrived) {
         ctx.strokeStyle = pinColor;
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.arc(destProj.x, destProj.y, 11, 0, Math.PI * 2);
+        ctx.moveTo(destProj.x, destProj.y - 10.5);
+        ctx.lineTo(destProj.x + 10.5, destProj.y);
+        ctx.lineTo(destProj.x, destProj.y + 10.5);
+        ctx.lineTo(destProj.x - 10.5, destProj.y);
+        ctx.closePath();
         ctx.stroke();
       }
 
@@ -854,75 +842,7 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     }
     lastRenderedRunwaysRef.current = renderedRunways;
 
-    // 7. Live Drones & Waypoint Rings (relative to ownship world pos + projected against mapCenter)
-    const px = flight.position.x;
-    const py = flight.position.y;
-    const pz = flight.position.z;
-    const plen = Math.hypot(px, py, pz) || 1;
-    const ux = px / plen;
-    const uy = py / plen;
-    const uz = pz / plen;
-    let nx = -uy * ux;
-    let ny = 1 - uy * uy;
-    let nz = -uy * uz;
-    const nlen = Math.hypot(nx, ny, nz);
-    if (nlen < 1e-4) {
-      nx = 0;
-      ny = 0;
-      nz = -1;
-    } else {
-      nx /= nlen;
-      ny /= nlen;
-      nz /= nlen;
-    }
-    const ex = ny * uz - nz * uy;
-    const ey = nz * ux - nx * uz;
-    const ez = nx * uy - ny * ux;
-
-    const projectWorldPos = (pos: { x: number; y: number; z: number }) => {
-      const rx = pos.x - px;
-      const ry = pos.y - py;
-      const rz = pos.z - pz;
-      const eastM = rx * ex + ry * ey + rz * ez;
-      const northM = rx * nx + ry * ny + rz * nz;
-      let sxM = eastM;
-      let syM = northM;
-      if (orientation === 'heading-up') {
-        const hRad = (flight.headingDeg * Math.PI) / 180;
-        sxM = eastM * Math.cos(hRad) - northM * Math.sin(hRad);
-        syM = eastM * Math.sin(hRad) + northM * Math.cos(hRad);
-      }
-      return {
-        x: ownProj.x + sxM * pxPerMeter,
-        y: ownProj.y - syM * pxPerMeter,
-        distM: Math.hypot(eastM, northM),
-      };
-    };
-
-    for (let i = 0; i < waypointRings.length; i++) {
-      const r = waypointRings[i];
-      if (r.passed) continue;
-      const p = projectWorldPos(r.position);
-      if (p.distM > rangeMeters * 1.45) continue;
-      ctx.strokeStyle = '#22d3ee';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    for (let i = 0; i < droneTargets.length; i++) {
-      const d = droneTargets[i];
-      if (!d.active) continue;
-      const p = projectWorldPos(d.position);
-      if (p.distM > rangeMeters * 1.45) continue;
-      ctx.fillStyle = '#ef4444';
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 8. Ownship Aircraft Marker & Forward Track Leader
+    // 7. Ownship Aircraft Marker & Forward Track Leader (UAV & circle overlays removed)
     const craftRotRad =
       orientation === 'heading-up' ? 0 : (flight.headingDeg * Math.PI) / 180;
     ctx.save();
@@ -966,9 +886,6 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     flight.latitude,
     flight.longitude,
     flight.headingDeg,
-    flight.position.x,
-    flight.position.y,
-    flight.position.z,
     mapCenterLat,
     mapCenterLon,
     viewportDims.width,
@@ -980,8 +897,6 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     activeFlightPlan,
     destinationGuidance,
     buildingHotspots,
-    droneTargets,
-    waypointRings,
     tileTrigger,
     activeConfig.activeMapSource,
   ]);

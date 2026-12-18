@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FlightState, DroneTarget, WaypointRing } from '../types/flight';
+import { FlightState, WaypointRing } from '../types/flight';
 import {
   DestinationGuidanceTelemetry,
   RADAR_RANGE_STEPS_M,
@@ -12,16 +12,14 @@ export { RADAR_RANGE_STEPS_M, getNextRadarRangeMeters, projectDestinationToRadar
 
 interface MiniMapRadarProps {
   flight: FlightState;
-  droneTargets: DroneTarget[];
-  waypointRings: WaypointRing[];
+  waypointRings?: WaypointRing[];
   destinationGuidance?: DestinationGuidanceTelemetry | null;
   embedded?: boolean;
 }
 
 export const MiniMapRadar: React.FC<MiniMapRadarProps> = ({
   flight,
-  droneTargets,
-  waypointRings,
+  waypointRings = [],
   destinationGuidance = null,
   embedded = false,
 }) => {
@@ -100,8 +98,6 @@ export const MiniMapRadar: React.FC<MiniMapRadarProps> = ({
     >
       {/* Tactical Radar Display (No backdrop-blur for 60fps WebGL) */}
       <div className="relative w-12 h-12 sm:w-18 sm:h-18 [@media(max-height:640px)]:w-10 [@media(max-height:640px)]:h-10 rounded-full border border-emerald-500/50 bg-black/75 overflow-hidden flex items-center justify-center shadow-[0_0_10px_rgba(16,185,129,0.2)]">
-        <div className="absolute w-8 h-8 sm:w-12 sm:h-12 [@media(max-height:640px)]:w-6 [@media(max-height:640px)]:h-6 rounded-full border border-emerald-500/25" />
-        <div className="absolute w-4 h-4 sm:w-6 sm:h-6 [@media(max-height:640px)]:w-3 [@media(max-height:640px)]:h-3 rounded-full border border-emerald-500/25" />
         <div className="absolute w-full h-px bg-emerald-500/30" />
         <div className="absolute h-full w-px bg-emerald-500/30" />
 
@@ -137,20 +133,6 @@ export const MiniMapRadar: React.FC<MiniMapRadarProps> = ({
         >
           <div className="w-0 h-0 border-l-[3px] border-l-transparent border-r-[3px] border-r-transparent border-b-[6px] border-b-emerald-400" />
         </div>
-
-        {droneTargets
-          .filter((d) => d.active)
-          .map((drone) => {
-            const { sx, sy, dist } = projectBlip(drone.position);
-            if (dist > 32) return null;
-            return (
-              <div
-                key={drone.id}
-                className="absolute w-1.5 h-1.5 bg-red-500 rounded-full shadow-[0_0_4px_#ef4444]"
-                style={{ transform: `translate(${sx}px, ${sy}px)` }}
-              />
-            );
-          })}
 
         {waypointRings
           .filter((r) => !r.passed)

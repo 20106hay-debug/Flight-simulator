@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   BOOT_MILESTONES,
   advanceBootMilestone,
+  createBootSmoothnessGate,
   stepSmoothBootProgress,
 } from './bootProgress';
 
@@ -94,4 +95,51 @@ test('stepSmoothBootProgress smoothly chases targetPercent without skipping or j
   assert.equal(halted.nextDisplayed, 52.3);
   assert.equal(halted.reached100, false);
   assert.equal(advanceBootMilestone(56, 42), 56);
+});
+
+test('createBootSmoothnessGate holds during shader-warm jank, unlocks on smooth frames, and falls back at timeout', () => {
+  const gate = createBootSmoothnessGate({
+    minStableFrames: 4,
+    maxFrameMs: 34,
+    minWindowAvgFps: 30,
+    fallbackTimeoutMs: 1200,
+  });
+
+  // Frame 0 initializes clock, then 2 jank spikes keep splash closed
+  let t = 1000;
+  assert.equal(gate.sampleFrame(t).ready, false);
+  t += 110;
+  assert.equal(gate.sampleFrame(t).ready, false);
+  t += 85;
+  assert.equal(gate.sampleFrame(t).ready, false);
+
+  // Need 4 consecutive smooth frames (~16.6ms) to clear jank window
+  for (let i = 0; i < 3; i++) {
+    t += 16.67;
+    const mid = gate.sampleFrame(t);
+    assert.equal(mid.ready, false);
+  }
+  t += 16.67;
+  const smoothUnlock = gate.sampleFrame(t);
+  assert.equal(smoothUnlock.ready, true);
+  assert.equal(smoothUnlock.reason, 'smooth');
+  assert.ok(smoothUnlock.windowAvgFps >= 30);
+
+  // Low-end / slow device that never stabilizes must still unlock at fallbackTimeoutMs
+  const lowEndGate = createBootSmoothnessGate({
+    minStableFrames: 4,
+    maxFrameMs: 34,
+    minWindowAvgFps: 30,
+    fallbackTimeoutMs: 500,
+  });
+  let lt = 0;
+  lowEndGate.sampleFrame(lt);
+  for (let i = 0; i < 5; i++) {
+    lt += 90;
+    assert.equal(lowEndGate.sampleFrame(lt).ready, false);
+  }
+  lt += 90; // 540ms >= 500ms timeout
+  const timeoutUnlock = lowEndGate.sampleFrame(lt);
+  assert.equal(timeoutUnlock.ready, true);
+  assert.equal(timeoutUnlock.reason, 'timeout');
 });

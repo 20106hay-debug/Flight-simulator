@@ -79,6 +79,17 @@ export interface EffectiveMapSourceConfig {
 
 export const MAP_SOURCE_PREFS_STORAGE_KEY = 'sim_open_map_prefs_v1';
 
+// [BUILTIN-SATELLITE-ISOLATED] Built-in satellite tile sources grouped here so they can be toggled
+// via A/B benchmark or cleanly removed once a custom satellite API is verified faster.
+export const BUILTIN_SATELLITE_SOURCE_IDS: readonly OpenMapSourceId[] = [
+  'arcgis_imagery',
+  'eox_s2',
+];
+
+export function isBuiltInSatelliteSourceId(sourceId: OpenMapSourceId): boolean {
+  return sourceId === 'arcgis_imagery' || sourceId === 'eox_s2';
+}
+
 export const DEFAULT_MAP_SOURCE_PREFS: MapSourcePreferences = {
   mode: 'auto',
   manualMapSource: 'arcgis_imagery',
@@ -86,6 +97,7 @@ export const DEFAULT_MAP_SOURCE_PREFS: MapSourcePreferences = {
 };
 
 export const OPEN_MAP_SOURCES: Record<OpenMapSourceId, OpenMapSourceMeta> = {
+  // [BUILTIN-SATELLITE-ISOLATED]
   arcgis_imagery: {
     id: 'arcgis_imagery',
     label: 'ArcGIS World Imagery（真實衛星）',
@@ -103,6 +115,7 @@ export const OPEN_MAP_SOURCES: Record<OpenMapSourceId, OpenMapSourceMeta> = {
       return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${clampedZ}/${cy}/${wx}`;
     },
   },
+  // [BUILTIN-SATELLITE-ISOLATED]
   eox_s2: {
     id: 'eox_s2',
     label: 'Sentinel-2 Cloudless（全球無雲衛星）',

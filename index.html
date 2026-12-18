@@ -293,6 +293,7 @@
         font-size: 12px;
         line-height: 1.5;
         color: #e2e8f0;
+        will-change: transform, opacity;
       }
       .fbs-tip-text.is-switching {
         animation: fbs-tip-swap 0.24s ease-out;
@@ -435,8 +436,9 @@
               tipEl.textContent = tips[idx];
               if (animate) {
                 tipEl.classList.remove('is-switching');
-                void tipEl.offsetWidth;
-                tipEl.classList.add('is-switching');
+                window.requestAnimationFrame(function () {
+                  if (tipEl) tipEl.classList.add('is-switching');
+                });
               }
             }
             if (tipIdxEl) {
@@ -505,7 +507,8 @@
               bootRafId = 0;
               return;
             }
-            var dtMs = lastFrameTs ? Math.min(50, Math.max(0, now - lastFrameTs)) : 16.67;
+            var rawDtMs = lastFrameTs ? Math.max(0, now - lastFrameTs) : 16.67;
+            var dtMs = finishRequested ? Math.min(250, rawDtMs) : Math.min(120, rawDtMs);
             lastFrameTs = now;
             var gap = Math.max(0, targetPct - displayedPct);
             if (gap <= 0.04) {
@@ -513,8 +516,8 @@
             } else {
               var dtSec = dtMs / 1000;
               var easeDelta = gap * (1 - Math.exp(-dtSec * 12.0));
-              var minDelta = Math.min(gap, 28 * dtSec);
-              var maxDelta = Math.min(3.2, 115 * dtSec);
+              var minDelta = Math.min(gap, (finishRequested ? 55 : 28) * dtSec);
+              var maxDelta = Math.min(finishRequested ? 16 : 7.5, (finishRequested ? 180 : 115) * dtSec);
               var step = Math.min(gap, Math.min(maxDelta, Math.max(minDelta, easeDelta)));
               displayedPct = Math.min(targetPct, displayedPct + step);
             }

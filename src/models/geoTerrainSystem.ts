@@ -8,7 +8,16 @@ import {
   OpenMapSourceId,
   getMapSourceUrl,
   getTileFallbackChain,
+  isBuiltInSatelliteSourceId,
 } from '../data/openSourceMapCatalog';
+import {
+  SatelliteAbBenchmarkSnapshot,
+  SatelliteAbBenchmarkTracker,
+  SatelliteAbMode,
+  loadSatelliteAbMode,
+  resolveSatelliteTileRoute,
+  saveSatelliteAbMode,
+} from '../utils/satelliteAbBenchmark';
 import { isClearedOfAirportCorridors } from '../utils/continuousSceneryStreamer';
 import { QualityPresetConfig } from '../utils/performanceSystems';
 import { GlobalTerrariumDemManager } from '../utils/terrariumDemProvider';
@@ -58,6 +67,7 @@ export interface MapPerformanceDiagnostics {
   tileLoadErrors: number;
   lastFallbackSource: OpenMapSourceId | null;
   recentLogs: string[];
+  satelliteAb?: SatelliteAbBenchmarkSnapshot;
 }
 
 interface CachedTileEntry {
@@ -292,6 +302,7 @@ export class GeoTerrainSystem {
     failedSource: OpenMapSourceId;
     fallbackSource: OpenMapSourceId;
   }) => void;
+  private readonly abTracker = new SatelliteAbBenchmarkTracker(loadSatelliteAbMode());
   private readonly cloudBaseOffsets: { east: number; north: number; alt: number; sx: number; sy: number; sz: number; rot: number }[] = [];
   private cloudAnchorLat = NaN;
   private cloudAnchorLon = NaN;
@@ -1719,55 +1730,115 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
     }
 
     if (mapChanged) {
-      this.teleportEpoch++;
-      this.pendingKeys.clear();
-      this.tileLoadQueue.length = 0;
-      this.queuedTileKeys.clear();
-      this.lastFallbackTriggerSource = null;
-
-      const collectPrioritized = (
-        slots: TerrainTileSlot[],
-        centerCoord: { x: number; y: number } | null,
-        basePriority: number
-      ) => {
-        const items: {
-          slot: TerrainTileSlot;
-          z: number;
-          x: number;
-          y: number;
-          priority: number;
-        }[] = [];
-        for (let i = 0; i < slots.length; i++) {
-          const slot = slots[i];
-          if (!slot.currentKey) continue;
-          const parts = slot.currentKey.split('/');
-          if (parts.length !== 3) continue;
-          const z = Number(parts[0]);
-          const x = Number(parts[1]);
-          const y = Number(parts[2]);
-          if (!Number.isFinite(z) || !Number.isFinite(x) || !Number.isFinite(y)) continue;
-          let dist = i * 0.1;
-          if (centerCoord) {
-            const n = 1 << z;
-            let dx = x - centerCoord.x;
-            if (dx > n / 2) dx -= n;
-            if (dx < -n / 2) dx += n;
-            const dy = y - centerCoord.y;
-            dist = Math.hypot(dx, dy);
-          }
-          items.push({ slot, z, x, y, priority: basePriority + dist });
-        }
-        items.sort((a, b) => a.priority - b.priority);
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          this.requestTileTexture(item.slot, item.z, item.x, item.y, item.priority);
-        }
-      };
-
-      collectPrioritized(this.innerSlots, this.lastInnerCoord, 0);
-      collectPrioritized(this.outerSlots, this.lastOuterCoord, 20);
-      this.pumpTileLoadQueue();
+      this.reloadActiveMapSlots();
     }
+  }
+
+  private getTileCacheKey(sourceId: OpenMapSourceId, slotKey: string): string {
+    if (isBuiltInSatelliteSourceId(sourceId) && this.abTracker.getMode() === 'custom_api') {
+      return `custom_api:${sourceId}:${slotKey}`;
+    }
+    return `${sourceId}:${slotKey}`;
+  }
+
+  private reloadActiveMapSlots(): void {
+    this.teleportEpoch++;
+    this.pendingKeys.clear();
+    this.tileLoadQueue.length = 0;
+    this.queuedTileKeys.clear();
+    this.lastFallbackTriggerSource = null;
+
+    const collectPrioritized = (
+      slots: TerrainTileSlot[],
+      centerCoord: { x: number; y: number } | null,
+      basePriority: number
+    ) => {
+      const items: {
+        slot: TerrainTileSlot;
+        z: number;
+        x: number;
+        y: number;
+        priority: number;
+      }[] = [];
+      for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i];
+        if (!slot.currentKey) continue;
+        const parts = slot.currentKey.split('/');
+        if (parts.length !== 3) continue;
+        const z = Number(parts[0]);
+        const x = Number(parts[1]);
+        const y = Number(parts[2]);
+        if (!Number.isFinite(z) || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+        let dist = i * 0.1;
+        if (centerCoord) {
+          const n = 1 << z;
+          let dx = x - centerCoord.x;
+          if (dx > n / 2) dx -= n;
+          if (dx < -n / 2) dx += n;
+          const dy = y - centerCoord.y;
+          dist = Math.hypot(dx, dy);
+        }
+        items.push({ slot, z, x, y, priority: basePriority + dist });
+      }
+      items.sort((a, b) => a.priority - b.priority);
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        this.requestTileTexture(item.slot, item.z, item.x, item.y, item.priority);
+      }
+    };
+
+    collectPrioritized(this.innerSlots, this.lastInnerCoord, 0);
+    collectPrioritized(this.outerSlots, this.lastOuterCoord, 20);
+    this.pumpTileLoadQueue();
+  }
+
+  public getSatelliteAbMode(): SatelliteAbMode {
+    return this.abTracker.getMode();
+  }
+
+  public setSatelliteAbMode(mode: SatelliteAbMode): SatelliteAbBenchmarkSnapshot {
+    saveSatelliteAbMode(mode);
+    this.abTracker.setMode(mode);
+    const snap = this.abTracker.getSnapshot();
+    this.pushMapDiagLog(
+      mode === 'custom_api'
+        ? snap.customConfig.configured
+          ? 'A/B 切換：自申請衛星圖磚 API'
+          : `A/B 切換：自申請 API（${snap.customConfig.configError || '未設定'}）`
+        : 'A/B 切換：內建衛星圖磚（ArcGIS / EOX）',
+      true
+    );
+    if (isBuiltInSatelliteSourceId(this.activeMapSource)) {
+      this.reloadActiveMapSlots();
+    }
+    return this.abTracker.getSnapshot();
+  }
+
+  public resetSatelliteAbBenchmark(): SatelliteAbBenchmarkSnapshot {
+    for (const [k, entry] of this.tileCache.entries()) {
+      if (
+        k.startsWith('custom_api:') ||
+        k.startsWith('arcgis_imagery:') ||
+        k.startsWith('eox_s2:')
+      ) {
+        entry.texture.dispose();
+        this.tileCache.delete(k);
+      }
+    }
+    this.abTracker.reset();
+    this.pushMapDiagLog('A/B 實測數據與衛星快取已重置', true);
+    if (isBuiltInSatelliteSourceId(this.activeMapSource)) {
+      this.reloadActiveMapSlots();
+    }
+    return this.abTracker.getSnapshot();
+  }
+
+  public recordSatelliteAbFrameDt(dtSec: number): void {
+    this.abTracker.recordFrameDt(dtSec);
+  }
+
+  public getSatelliteAbSnapshot(): SatelliteAbBenchmarkSnapshot {
+    return this.abTracker.getSnapshot();
   }
 
   public getDemStats() {
@@ -1818,6 +1889,7 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
       tileLoadErrors: this.tileLoadErrors,
       lastFallbackSource: this.lastFallbackTriggerSource,
       recentLogs: this.recentMapLogs.slice(),
+      satelliteAb: this.abTracker.getSnapshot(),
     };
   }
 
@@ -2797,6 +2869,27 @@ varying vec3 vPuffLocalPos;`
       return;
     }
 
+    const activeAbMode = this.abTracker.getMode();
+    if (
+      activeAbMode === 'custom_api' &&
+      chainIndex > 0 &&
+      isBuiltInSatelliteSourceId(sourceId)
+    ) {
+      // Keep custom_api strictly isolated: never silently substitute built-in satellite sources
+      this.attemptTileLoadWithFallback(
+        chainIndex + 1,
+        z,
+        x,
+        y,
+        slot,
+        reqEpoch,
+        slotKey,
+        onReady,
+        priority
+      );
+      return;
+    }
+
     if (this.blockedTileSources.has(sourceId)) {
       this.attemptTileLoadWithFallback(
         chainIndex + 1,
@@ -2812,8 +2905,21 @@ varying vec3 vPuffLocalPos;`
       return;
     }
 
-    const url = getMapSourceUrl(sourceId, z, x, y);
+    const route = resolveSatelliteTileRoute({
+      abMode: activeAbMode,
+      sourceId,
+      z,
+      x,
+      y,
+      builtInUrl: getMapSourceUrl(sourceId, z, x, y),
+    });
+    const url = route.url;
     if (!url) {
+      if (route.armUsed === 'custom_api') {
+        const errMsg = route.error || '自申請衛星圖磚 API 未設定';
+        this.abTracker.recordTileLoadFailure('custom_api', false, errMsg);
+        this.pushMapDiagLog(errMsg);
+      }
       this.attemptTileLoadWithFallback(
         chainIndex + 1,
         z,
@@ -2828,10 +2934,13 @@ varying vec3 vPuffLocalPos;`
       return;
     }
 
-    const cacheKey = `${sourceId}:${z}/${x}/${y}`;
+    const cacheKey = this.getTileCacheKey(sourceId, `${z}/${x}/${y}`);
     const existing = this.tileCache.get(cacheKey);
     if (existing) {
       existing.lastUsed = this.frameStamp;
+      if (route.armUsed !== 'non_satellite' && slot === null) {
+        this.abTracker.recordCacheLookup(route.armUsed, true);
+      }
       if (slot && slot.currentKey === slotKey) {
         slot.targetSatLoaded = 1.0;
         if (slot.mesh.material.map !== existing.texture) {
@@ -2861,9 +2970,53 @@ varying vec3 vPuffLocalPos;`
       this.probeWatermarkOrBlockedSource(sourceId, url, reqEpoch);
     }
 
+    const loadStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const timeoutMs =
+      route.armUsed === 'custom_api'
+        ? Math.max(1500, this.abTracker.getSnapshot().customConfig.timeoutMs)
+        : 8000;
+    let settled = false;
+    const timeoutTimer =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            this.pendingKeys.delete(cacheKey);
+            this.tileLoadErrors++;
+            if (route.armUsed !== 'non_satellite') {
+              this.abTracker.recordTileLoadFailure(
+                route.armUsed,
+                true,
+                route.armUsed === 'custom_api'
+                  ? `自申請 API 圖磚逾時（>${timeoutMs}ms）`
+                  : '內建衛星圖磚逾時'
+              );
+            }
+            this.attemptTileLoadWithFallback(
+              chainIndex + 1,
+              z,
+              x,
+              y,
+              slot,
+              reqEpoch,
+              slotKey,
+              onReady,
+              priority
+            );
+          }, timeoutMs)
+        : null;
+
     this.textureLoader.load(
       url,
       (tex) => {
+        if (settled) {
+          tex.dispose();
+          return;
+        }
+        settled = true;
+        if (timeoutTimer !== null && typeof window !== 'undefined') {
+          window.clearTimeout(timeoutTimer);
+        }
         this.pendingKeys.delete(cacheKey);
         if (this.disposed || reqEpoch !== this.teleportEpoch) {
           tex.dispose();
@@ -2884,6 +3037,11 @@ varying vec3 vPuffLocalPos;`
             priority
           );
           return;
+        }
+        const elapsedMs =
+          (typeof performance !== 'undefined' ? performance.now() : Date.now()) - loadStartMs;
+        if (route.armUsed !== 'non_satellite') {
+          this.abTracker.recordTileLoadSuccess(route.armUsed, elapsedMs);
         }
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.wrapS = THREE.ClampToEdgeWrapping;
@@ -2914,8 +3072,22 @@ varying vec3 vPuffLocalPos;`
       },
       undefined,
       () => {
+        if (settled) return;
+        settled = true;
+        if (timeoutTimer !== null && typeof window !== 'undefined') {
+          window.clearTimeout(timeoutTimer);
+        }
         this.pendingKeys.delete(cacheKey);
         this.tileLoadErrors++;
+        if (route.armUsed !== 'non_satellite') {
+          this.abTracker.recordTileLoadFailure(
+            route.armUsed,
+            false,
+            route.armUsed === 'custom_api'
+              ? '自申請 API 圖磚載入失敗（請檢查 URL / 金鑰 / CORS）'
+              : '內建衛星圖磚載入失敗'
+          );
+        }
         this.attemptTileLoadWithFallback(
           chainIndex + 1,
           z,
@@ -2939,8 +3111,11 @@ varying vec3 vPuffLocalPos;`
   ) {
     if (this.activeMapSource === 'procedural_terrain') return;
     const slotKey = `${z}/${x}/${y}`;
-    const cacheKey = `${this.activeMapSource}:${slotKey}`;
+    const cacheKey = this.getTileCacheKey(this.activeMapSource, slotKey);
     if (this.tileCache.has(cacheKey) || this.pendingKeys.has(cacheKey)) return;
+    if (isBuiltInSatelliteSourceId(this.activeMapSource)) {
+      this.abTracker.recordCacheLookup(this.abTracker.getMode(), false);
+    }
     this.attemptTileLoadWithFallback(0, z, x, y, null, this.teleportEpoch, slotKey, onReady, 40);
   }
 
@@ -2953,12 +3128,14 @@ varying vec3 vPuffLocalPos;`
   ) {
     if (this.activeMapSource === 'procedural_terrain') return;
     const ahead = computeForwardPrefetchCoords(z, centerX, centerY, headingDeg, speedMs);
+    const isSat = isBuiltInSatelliteSourceId(this.activeMapSource);
     for (let i = 0; i < ahead.length; i++) {
       const t = ahead[i];
-      const key = `${this.activeMapSource}:${t.z}/${t.x}/${t.y}`;
+      const key = this.getTileCacheKey(this.activeMapSource, `${t.z}/${t.x}/${t.y}`);
       const cached = this.tileCache.get(key);
       if (cached) {
         cached.lastUsed = this.frameStamp;
+        if (isSat) this.abTracker.recordCacheLookup(this.abTracker.getMode(), true);
       } else {
         this.loadTileToCache(t.z, t.x, t.y);
       }
@@ -2983,10 +3160,12 @@ varying vec3 vPuffLocalPos;`
       return;
     }
 
-    const cacheKey = `${this.activeMapSource}:${slotKey}`;
+    const isSat = isBuiltInSatelliteSourceId(this.activeMapSource);
+    const cacheKey = this.getTileCacheKey(this.activeMapSource, slotKey);
     const cached = this.tileCache.get(cacheKey);
     if (cached) {
       cached.lastUsed = this.frameStamp;
+      if (isSat) this.abTracker.recordCacheLookup(this.abTracker.getMode(), true);
       slot.targetSatLoaded = 1.0;
       if (slot.mesh.material.userData.uSatLoaded.value < 0.4) {
         slot.mesh.material.userData.uSatLoaded.value = 0.75;
@@ -2997,6 +3176,7 @@ varying vec3 vPuffLocalPos;`
       }
       return;
     }
+    if (isSat) this.abTracker.recordCacheLookup(this.abTracker.getMode(), false);
 
     // Use immediate procedural fallback while open-source tile streams in and cross-fade smoothly on completion
     slot.targetSatLoaded = 0.0;
@@ -3015,7 +3195,7 @@ varying vec3 vPuffLocalPos;`
     const activeTextures = new Set<THREE.Texture>();
     for (let i = 0; i < this.innerSlots.length; i++) {
       if (this.innerSlots[i].currentKey) {
-        activeKeys.add(`${this.activeMapSource}:${this.innerSlots[i].currentKey}`);
+        activeKeys.add(this.getTileCacheKey(this.activeMapSource, this.innerSlots[i].currentKey));
       }
       const tex = this.innerSlots[i].mesh.material.map;
       if (tex && tex !== this.fallbackTexture) {
@@ -3024,7 +3204,7 @@ varying vec3 vPuffLocalPos;`
     }
     for (let i = 0; i < this.outerSlots.length; i++) {
       if (this.outerSlots[i].currentKey) {
-        activeKeys.add(`${this.activeMapSource}:${this.outerSlots[i].currentKey}`);
+        activeKeys.add(this.getTileCacheKey(this.activeMapSource, this.outerSlots[i].currentKey));
       }
       const tex = this.outerSlots[i].mesh.material.map;
       if (tex && tex !== this.fallbackTexture) {
@@ -3069,7 +3249,7 @@ varying vec3 vPuffLocalPos;`
     const activeTextures = new Set<THREE.Texture>();
     for (let i = 0; i < this.innerSlots.length; i++) {
       if (this.innerSlots[i].currentKey) {
-        activeKeys.add(`${this.activeMapSource}:${this.innerSlots[i].currentKey}`);
+        activeKeys.add(this.getTileCacheKey(this.activeMapSource, this.innerSlots[i].currentKey));
       }
       const tex = this.innerSlots[i].mesh.material.map;
       if (tex && tex !== this.fallbackTexture) {
@@ -3078,7 +3258,7 @@ varying vec3 vPuffLocalPos;`
     }
     for (let i = 0; i < this.outerSlots.length; i++) {
       if (this.outerSlots[i].currentKey) {
-        activeKeys.add(`${this.activeMapSource}:${this.outerSlots[i].currentKey}`);
+        activeKeys.add(this.getTileCacheKey(this.activeMapSource, this.outerSlots[i].currentKey));
       }
       const tex = this.outerSlots[i].mesh.material.map;
       if (tex && tex !== this.fallbackTexture) {
@@ -3091,7 +3271,7 @@ varying vec3 vPuffLocalPos;`
 
     for (const [k, entry] of this.tileCache.entries()) {
       if (activeKeys.has(k) || activeTextures.has(entry.texture)) continue;
-      const colonIdx = k.indexOf(':');
+      const colonIdx = k.lastIndexOf(':');
       const tilePart = colonIdx >= 0 ? k.slice(colonIdx + 1) : k;
       const parts = tilePart.split('/');
       if (parts.length !== 3) continue;
