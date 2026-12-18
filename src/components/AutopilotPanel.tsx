@@ -12,6 +12,8 @@ import {
   MapSourcePreferences,
 } from '../data/openSourceMapCatalog';
 import { OpenMapSourceControl } from './OpenMapSourceControl';
+import { DestinationGuidanceBar } from './DestinationGuidanceBar';
+import { DestinationGuidanceTelemetry } from '../utils/destinationGuidance';
 
 interface AutopilotPanelProps {
   aircraftId?: string;
@@ -52,6 +54,9 @@ interface AutopilotPanelProps {
   mapFallbackNotice?: string | null;
   onChangeMapPrefs?: (next: MapSourcePreferences) => void;
   onResetMapPrefsToAuto?: () => void;
+  destinationGuidance?: DestinationGuidanceTelemetry | null;
+  onSetDestination?: (query: string) => { ok: boolean; error?: string };
+  onClearDestination?: () => void;
   onClose: () => void;
 }
 
@@ -100,6 +105,9 @@ export const AutopilotPanel: React.FC<AutopilotPanelProps> = ({
   mapFallbackNotice,
   onChangeMapPrefs,
   onResetMapPrefsToAuto,
+  destinationGuidance = null,
+  onSetDestination,
+  onClearDestination,
   onClose,
 }) => {
   const [useCurrentOrigin, setUseCurrentOrigin] = useState(true);
@@ -232,6 +240,15 @@ export const AutopilotPanel: React.FC<AutopilotPanelProps> = ({
           </button>
         </div>
       </div>
+
+      {onSetDestination && onClearDestination && (
+        <DestinationGuidanceBar
+          variant="autopilot_panel"
+          guidance={destinationGuidance}
+          onSetDestination={onSetDestination}
+          onClearDestination={onClearDestination}
+        />
+      )}
 
       {/* Section 1: AI Point-to-Point Autonomous Flight */}
       <div className="mb-2.5 p-2 bg-emerald-950/25 border border-emerald-500/40 rounded-lg space-y-1.5">

@@ -46,10 +46,16 @@ import {
   projectMinimapFlightPlan,
 } from '../utils/minimapMath';
 
+import {
+  DestinationGuidanceTelemetry,
+  formatDestinationDistance,
+} from '../utils/destinationGuidance';
+
 interface LiveMinimapPanelProps {
   flight: FlightState;
   navAirport: AirportInfo | null;
   activeFlightPlan: AiFlightPlan | null;
+  destinationGuidance?: DestinationGuidanceTelemetry | null;
   dynamicBuildings: DynamicBuildingSpec[];
   droneTargets: DroneTarget[];
   waypointRings: WaypointRing[];
@@ -62,6 +68,7 @@ interface LiveMinimapPanelProps {
   onResetMapPrefsToAuto?: () => void;
   onSelectNavAirport: (airport: AirportInfo) => void;
   onOpenFullNavMap: (icao?: string) => void;
+  onClearDestination?: () => void;
   onClose: () => void;
 }
 
@@ -159,6 +166,7 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
   flight,
   navAirport,
   activeFlightPlan,
+  destinationGuidance = null,
   dynamicBuildings,
   droneTargets,
   waypointRings,
@@ -171,6 +179,7 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
   onResetMapPrefsToAuto,
   onSelectNavAirport,
   onOpenFullNavMap,
+  onClearDestination,
   onClose,
 }) => {
   const [orientation, setOrientation] = useState<MinimapOrientation>('heading-up');
@@ -687,6 +696,70 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
       ctx.restore();
     }
 
+    // 5b. Active Manual Destination Guidance Marker & Course Vector
+    if (destinationGuidance) {
+      const destProj = projectGeoToMinimap({
+        lat: destinationGuidance.target.lat,
+        lon: destinationGuidance.target.lon,
+        centerLat: mapCenterLat,
+        centerLon: mapCenterLon,
+        headingDeg: flight.headingDeg,
+        orientation,
+        rangeMeters,
+        widthPx: cssW,
+        heightPx: cssH,
+      });
+      const pinColor = destinationGuidance.arrived
+        ? '#34d399'
+        : destinationGuidance.approaching
+        ? '#fbbf24'
+        : '#22d3ee';
+
+      ctx.save();
+      ctx.strokeStyle = pinColor;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(ownProj.x, ownProj.y);
+      ctx.lineTo(destProj.x, destProj.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Approaching / arrived halo ring around destination
+      if (destinationGuidance.approaching || destinationGuidance.arrived) {
+        ctx.strokeStyle = pinColor;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(destProj.x, destProj.y, 11, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Destination Diamond Marker
+      ctx.fillStyle = pinColor;
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(destProj.x, destProj.y - 6.5);
+      ctx.lineTo(destProj.x + 6.5, destProj.y);
+      ctx.lineTo(destProj.x, destProj.y + 6.5);
+      ctx.lineTo(destProj.x - 6.5, destProj.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Label pill on minimap
+      const destLabel = `${destinationGuidance.target.icao || destinationGuidance.target.name.slice(0, 8)} ${formatDestinationDistance(destinationGuidance.distanceMeters)}`;
+      ctx.font = 'bold 8.5px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      const labelW = Math.min(110, Math.max(46, destLabel.length * 5.6 + 8));
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+      ctx.fillRect(destProj.x - labelW * 0.5, destProj.y - 21, labelW, 12);
+      ctx.fillStyle = pinColor;
+      ctx.fillText(destLabel, destProj.x, destProj.y - 10);
+      ctx.restore();
+    }
+
     // 6. Nearby Airports, Paved Runways, Threshold Piano Keys & Runway Designator Numbers
     const renderedRunways: MinimapRunwaySegment[] = [];
     for (let i = 0; i < GLOBAL_AIRPORTS.length; i++) {
@@ -905,6 +978,7 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     rangeMeters,
     navAirport,
     activeFlightPlan,
+    destinationGuidance,
     buildingHotspots,
     droneTargets,
     waypointRings,
@@ -1206,10 +1280,50 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
         </div>
       </div>
 
-      {/* Footer: Nav Target & GeoFSNavMapModal Sync */}
-      <div className="px-4 py-1.5 bg-zinc-900/95 border-t border-emerald-500/30 flex items-center justify-between gap-2 text-[9px] shrink-0">
+      {/* Footer: Destination Guidance / Nav Target & GeoFSNavMapModal Sync */}
+      <div className="px-3 py-1.5 bg-zinc-900/95 border-t border-emerald-500/30 flex items-center justify-between gap-2 text-[9px] shrink-0">
         <div className="flex items-center gap-1 min-w-0 text-amber-300">
-          {navAirport && navSummary ? (
+          {destinationGuidance ? (
+            <>
+              <MapPin
+                className={`w-3 h-3 shrink-0 ${
+                  destinationGuidance.arrived
+                    ? 'text-emerald-400'
+                    : destinationGuidance.approaching
+                    ? 'text-amber-300'
+                    : 'text-cyan-300'
+                }`}
+              />
+              <span
+                data-testid="minimap-dest-footer-status"
+                className={`truncate font-bold ${
+                  destinationGuidance.arrived
+                    ? 'text-emerald-300'
+                    : destinationGuidance.approaching
+                    ? 'text-amber-300'
+                    : 'text-cyan-200'
+                }`}
+              >
+                {destinationGuidance.target.icao || destinationGuidance.target.name} ·{' '}
+                {String(destinationGuidance.bearingDeg).padStart(3, '0')}° ·{' '}
+                {formatDestinationDistance(destinationGuidance.distanceMeters)}
+                {destinationGuidance.arrived || destinationGuidance.approaching
+                  ? ` (${destinationGuidance.statusLabel})`
+                  : ''}
+              </span>
+              {onClearDestination && (
+                <button
+                  type="button"
+                  data-testid="minimap-clear-dest-btn"
+                  onClick={onClearDestination}
+                  title="清除目的地"
+                  className="ml-0.5 px-1 py-0.2 rounded bg-red-950/90 hover:bg-red-900 border border-red-500/50 text-red-200 text-[8px] font-bold shrink-0"
+                >
+                  清除
+                </button>
+              )}
+            </>
+          ) : navAirport && navSummary ? (
             <>
               <Navigation className="w-3 h-3 shrink-0" />
               <span className="truncate font-bold">

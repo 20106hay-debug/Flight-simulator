@@ -8,6 +8,7 @@ import {
   computeIfrVisibilityMeters,
   computeStormLightningFlash,
   computeWeatherShaderParams,
+  evaluateLowAltitudeSafetyCue,
   formatCompassCardinal,
   resolveDynamicWeatherWind,
   resolveWeatherWind,
@@ -248,3 +249,49 @@ test('computeIfrVisibilityMeters drops sharply in storm + cloud immersion while 
   assert.ok(stormInCloudVis < stormOutsideVis * 0.3 && stormInCloudVis >= 320);
   assert.equal(spaceVis, 50000);
 });
+
+test('evaluateLowAltitudeSafetyCue covers ground silence, high-sink pull-up, gear-up approach warning, and low-alt caution', () => {
+  const onGround = evaluateLowAltitudeSafetyCue({
+    isOnGround: true,
+    gearDown: true,
+    altitudeMeters: 0,
+    vsiFpm: -50,
+    speedKmh: 220,
+  });
+  assert.equal(onGround.level, 'none');
+  assert.equal(onGround.gpwsPullUp, false);
+
+  const highSinkClean = evaluateLowAltitudeSafetyCue({
+    isOnGround: false,
+    gearDown: false,
+    altitudeMeters: 420,
+    vsiFpm: -2200,
+    speedKmh: 580,
+  });
+  assert.equal(highSinkClean.level, 'pull_up');
+  assert.equal(highSinkClean.gpwsPullUp, true);
+
+  const gearUpApproach = evaluateLowAltitudeSafetyCue({
+    isOnGround: false,
+    gearDown: false,
+    altitudeMeters: 110,
+    vsiFpm: -650,
+    speedKmh: 280,
+  });
+  assert.equal(gearUpApproach.level, 'caution');
+  assert.equal(gearUpApproach.gearWarning, true);
+  assert.ok(gearUpApproach.label.includes('GEAR'));
+
+  const gearDownNormalApproach = evaluateLowAltitudeSafetyCue({
+    isOnGround: false,
+    gearDown: true,
+    altitudeMeters: 120,
+    vsiFpm: -720,
+    speedKmh: 265,
+  });
+  assert.equal(gearDownNormalApproach.level, 'caution');
+  assert.equal(gearDownNormalApproach.gearWarning, false);
+  assert.equal(gearDownNormalApproach.gpwsPullUp, false);
+  assert.equal(gearDownNormalApproach.lowAltitudeCaution, true);
+});
+

@@ -26,15 +26,28 @@ import {
   Map as MapIcon,
   SlidersHorizontal,
   Activity,
+  BookOpen,
 } from 'lucide-react';
 import { QualitySettingMode, EffectiveQualityLevel } from '../utils/performanceSystems';
 import { MapPerformanceDiagnostics } from '../models/geoTerrainSystem';
+import { DestinationGuidanceBar } from './DestinationGuidanceBar';
+import { DestinationGuidanceTelemetry } from '../utils/destinationGuidance';
 
 interface TouchFlightControlsProps {
   qualityMode?: QualitySettingMode;
   effectiveQualityLevel?: EffectiveQualityLevel;
   onSelectQualityMode?: (mode: QualitySettingMode) => void;
   mapDiagnostics?: MapPerformanceDiagnostics | null;
+  onReopenTutorial?: () => void;
+  destinationGuidance?: DestinationGuidanceTelemetry | null;
+  onSetDestination?: (query: string) => { ok: boolean; error?: string };
+  onClearDestination?: () => void;
+  thermalTelemetry?: {
+    mach: number;
+    skinTempCelsius: number;
+    thermalLoadRatio: number;
+    thermalWarn: boolean;
+  } | null;
   onInputsChange: (inputs: (prev: FlightInputs) => FlightInputs) => void;
   onFireCannon: (firing: boolean) => void;
   onLaunchMissile: () => void;
@@ -176,6 +189,11 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   effectiveQualityLevel = 'HIGH',
   onSelectQualityMode,
   mapDiagnostics = null,
+  onReopenTutorial,
+  destinationGuidance = null,
+  onSetDestination,
+  onClearDestination,
+  thermalTelemetry = null,
 }) => {
   const aircraftProfile = getAircraftProfile(aircraftId);
   const isCivilian = Boolean(aircraftProfile.isCivilian);
@@ -893,6 +911,28 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                     </span>
                   )}
                 </div>
+                {thermalTelemetry && (
+                  <div
+                    data-testid="mobile-aero-thermal-status"
+                    className="px-1.5 py-1 rounded bg-black/70 border border-emerald-500/25 text-[9px] font-mono flex items-center justify-between gap-2 tabular-nums"
+                  >
+                    <span className="text-zinc-300 font-bold">
+                      氣動熱 · M {thermalTelemetry.mach.toFixed(2)}
+                    </span>
+                    <span
+                      className={
+                        thermalTelemetry.thermalWarn
+                          ? 'text-red-400 font-black animate-pulse'
+                          : thermalTelemetry.thermalLoadRatio >= 0.55
+                          ? 'text-amber-300 font-bold'
+                          : 'text-cyan-300 font-bold'
+                      }
+                    >
+                      蒙皮 {Math.round(thermalTelemetry.skinTempCelsius)}°C · 熱負荷{' '}
+                      {Math.min(100, Math.round(thermalTelemetry.thermalLoadRatio * 100))}%
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between gap-1.5 flex-wrap">
@@ -1104,8 +1144,32 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                       <span>小地圖</span>
                     </button>
                   )}
+                  {onReopenTutorial && (
+                    <button
+                      data-testid="btn-reopen-tutorial-mobile"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onReopenTutorial();
+                      }}
+                      className="min-h-[28px] px-2 py-1 bg-emerald-950/90 border border-emerald-400/65 text-emerald-200 rounded-lg text-[10px] font-bold flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <BookOpen className="w-3 h-3 shrink-0" />
+                      <span>新手教學</span>
+                    </button>
+                  )}
                 </div>
               </div>
+            </div>
+          )}
+
+          {!moreMenuOpen && onSetDestination && onClearDestination && (
+            <div className="mb-1">
+              <DestinationGuidanceBar
+                variant="mobile_bar"
+                guidance={destinationGuidance}
+                onSetDestination={onSetDestination}
+                onClearDestination={onClearDestination}
+              />
             </div>
           )}
 
@@ -1299,6 +1363,15 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 )}
               </div>
             </div>
+          )}
+
+          {onSetDestination && onClearDestination && (
+            <DestinationGuidanceBar
+              variant="desktop_deck"
+              guidance={destinationGuidance}
+              onSetDestination={onSetDestination}
+              onClearDestination={onClearDestination}
+            />
           )}
 
           {/* Row 1: Camera Views + Flight Surfaces + FBW/Sensitivity + Weapons */}
@@ -1617,6 +1690,21 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               <Smartphone className="w-3.5 h-3.5" />
               <span className="hidden xl:inline">預覽</span>
             </button>
+
+            {onReopenTutorial && (
+              <button
+                data-testid="btn-reopen-tutorial-desktop"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onReopenTutorial();
+                }}
+                title="重新開啟新手教學導覽"
+                className="flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 rounded-lg text-[11px] font-semibold border bg-emerald-950/85 border-emerald-500/60 text-emerald-300 hover:bg-emerald-900 active:scale-95 transition-all whitespace-nowrap"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">教學</span>
+              </button>
+            )}
           </div>
         </div>
 

@@ -584,3 +584,84 @@ export function computeIfrVisibilityMeters(
   return Math.round(Math.max(320, Math.min(50000, baseVisM * cloudAtten)));
 }
 
+export interface LowAltitudeSafetyInput {
+  isOnGround: boolean;
+  gearDown: boolean;
+  altitudeMeters: number;
+  vsiFpm: number;
+  speedKmh?: number;
+}
+
+export interface LowAltitudeSafetyCue {
+  gpwsPullUp: boolean;
+  gearWarning: boolean;
+  lowAltitudeCaution: boolean;
+  level: 'none' | 'caution' | 'pull_up';
+  label: string;
+}
+
+/**
+ * Evaluates low-altitude & approach terrain safety cues (GPWS) consistently across
+ * cockpit annunciator lamps, audio alarms, and HUD banners without interfering with flight controls.
+ */
+export function evaluateLowAltitudeSafetyCue(input: LowAltitudeSafetyInput): LowAltitudeSafetyCue {
+  if (input.isOnGround) {
+    return {
+      gpwsPullUp: false,
+      gearWarning: false,
+      lowAltitudeCaution: false,
+      level: 'none',
+      label: '',
+    };
+  }
+
+  const alt = Number.isFinite(input.altitudeMeters) ? Math.max(0, input.altitudeMeters) : 0;
+  const vsi = Number.isFinite(input.vsiFpm) ? input.vsiFpm : 0;
+  const speed = Number.isFinite(input.speedKmh) ? Math.max(0, input.speedKmh ?? 0) : 300;
+
+  // High sink-rate terrain closure: either clean <650m at <-1800 fpm, or gear-down <380m at <-2400 fpm
+  const gpwsPullUp =
+    (!input.gearDown && alt < 650 && vsi < -1800) ||
+    (input.gearDown && alt < 380 && vsi < -2400);
+
+  if (gpwsPullUp) {
+    return {
+      gpwsPullUp: true,
+      gearWarning: !input.gearDown && alt < 240,
+      lowAltitudeCaution: true,
+      level: 'pull_up',
+      label: `🚨 PULL UP · TERRAIN ! (${Math.round(vsi)} fpm)`,
+    };
+  }
+
+  // Approach gear-up caution: descending below 160m AGL at approach speeds with gear retracted
+  const gearWarning = !input.gearDown && alt < 160 && vsi < -350 && speed < 440;
+  if (gearWarning) {
+    return {
+      gpwsPullUp: false,
+      gearWarning: true,
+      lowAltitudeCaution: true,
+      level: 'caution',
+      label: `⚠️ TOO LOW · CHECK GEAR (${Math.round(alt)}m)`,
+    };
+  }
+
+  const lowAltitudeCaution = alt < 200;
+  if (lowAltitudeCaution) {
+    return {
+      gpwsPullUp: false,
+      gearWarning: false,
+      lowAltitudeCaution: true,
+      level: 'caution',
+      label: `⚠️ LOW ALTITUDE / 接近地表 (${Math.round(alt)}m)`,
+    };
+  }
+
+  return {
+    gpwsPullUp: false,
+    gearWarning: false,
+    lowAltitudeCaution: false,
+    level: 'none',
+    label: '',
+  };
+}

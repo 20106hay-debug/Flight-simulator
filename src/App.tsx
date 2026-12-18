@@ -67,6 +67,9 @@ import {
   wrapSignedCameraDeg,
   computeFreeOrbitCameraFrame,
   applyFlybyLookOffsets,
+  createCameraTransitionState,
+  triggerCameraTransition,
+  blendCameraPoseTransition,
 } from './physics/chaseCamera';
 import {
   AircraftUpgradeLevel,
@@ -159,6 +162,7 @@ import {
   WeatherState,
   computeIfrVisibilityMeters,
   computeWeatherShaderParams,
+  evaluateLowAltitudeSafetyCue,
   resolveDynamicWeatherWind,
   resolveWeatherWind,
 } from './physics/weatherSystem';
@@ -185,6 +189,20 @@ import {
   reportBootError,
   reportBootMilestone,
 } from './utils/bootProgress';
+import { OnboardingTutorialCard } from './components/OnboardingTutorialCard';
+import {
+  ONBOARDING_TUTORIAL_STEPS,
+  TUTORIAL_COMPLETED_STORAGE_KEY,
+  clampTutorialStepIndex,
+  getNextTutorialStepIndex,
+  shouldAutoOpenTutorial,
+} from './utils/onboardingTutorial';
+import {
+  ActiveDestinationTarget,
+  DestinationGuidanceTelemetry,
+  computeDestinationGuidance,
+  resolveDestinationInput,
+} from './utils/destinationGuidance';
 
 const GOOGLE_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 
@@ -395,6 +413,18 @@ export default function App() {
   const [mapDiagnostics, setMapDiagnostics] = useState<MapPerformanceDiagnostics | null>(null);
   const [cockpitOptics, setCockpitOptics] = useState<CollimatedHudOpticsState | null>(null);
   const pilotHeadStateRef = useRef(createPilotHeadState());
+  const [isTutorialOpen, setIsTutorialOpen] = useState<boolean>(() =>
+    shouldAutoOpenTutorial(safeReadStorage(TUTORIAL_COMPLETED_STORAGE_KEY))
+  );
+  const [tutorialStepIndex, setTutorialStepIndex] = useState<number>(0);
+  const activeDestinationRef = useRef<ActiveDestinationTarget | null>(null);
+  const [destinationGuidance, setDestinationGuidance] =
+    useState<DestinationGuidanceTelemetry | null>(null);
+  const latestCoordsRef = useRef<{ lat: number; lon: number; headingDeg: number }>({
+    lat: 25.08,
+    lon: 121.23,
+    headingDeg: 53,
+  });
 
   useEffect(() => {
     const unlockAudio = () => {
@@ -1040,7 +1070,7 @@ export default function App() {
     const mountEl = canvasMountRef.current;
     if (!mountEl) return;
 
-    reportBootMilestone(28, 'React 應用掛載與控制介面就緒');
+    reportBootMilestone(22, 'HUD 儀表板、更多選單與新手教學模組就緒');
 
     let disposed = false;
     let rafId = 0;
@@ -1071,6 +1101,7 @@ export default function App() {
       try {
         await yieldBootFrame();
         if (disposed) return;
+        reportBootMilestone(28, '操控介面、目的地指示器與自動駕駛就緒');
 
         const isSoftwareGl = (() => {
           const gl = document.createElement('canvas').getContext('webgl2');
@@ -1138,6 +1169,7 @@ export default function App() {
         );
         camera.position.set(0, 7.5, 33);
         const chaseCamState = createChaseCameraState();
+        const camTransitionState = createCameraTransitionState(cameraModeRef.current);
 
         try {
           renderer = new THREE.WebGLRenderer({
@@ -1195,6 +1227,8 @@ export default function App() {
           cleanups.push(() => createdEnvRT.dispose());
         }
 
+        reportBootMilestone(36, 'WebGL 渲染器、相機與反射環境建立完成');
+
         // Lighting
         const sunLight = new THREE.DirectionalLight(0xfffaed, 2.2);
         sunLight.position.set(50, 75, 40);
@@ -1227,7 +1261,7 @@ export default function App() {
         const skyDome = createSkyDomeMesh();
         scene.add(skyDome.mesh);
 
-        reportBootMilestone(42, 'WebGL 渲染器、相機與場景光影建立');
+        reportBootMilestone(42, '場景光影與大氣散射天空建立完成');
         await yieldBootFrame();
         if (disposed) return;
 
@@ -1250,6 +1284,8 @@ export default function App() {
         );
         physics.setExternalSurfaceProvider((lat, lon) => elevTracker.sampleAt(lat, lon));
         physicsRef.current = physics;
+
+        reportBootMilestone(50, '飛行物理引擎與高程採樣模組就緒');
 
         const initialPaintIdx = selectedPaintMap[initId] || 0;
         const jetBundle = buildAircraftMesh(initId, initialPaintIdx);
@@ -1276,7 +1312,7 @@ export default function App() {
         const machVaporCone = new MachVaporConeSystem(scene);
         cleanups.push(() => machVaporCone.dispose());
 
-        reportBootMilestone(56, '飛機模型／座艙與飛行物理模組初始化');
+        reportBootMilestone(56, '飛機模型、座艙與尾焰特效系統完成');
         await yieldBootFrame();
         if (disposed) return;
 
@@ -1312,6 +1348,10 @@ export default function App() {
         earthMesh.renderOrder = -3;
         earthMesh.frustumCulled = false;
         scene.add(earthMesh);
+
+        reportBootMilestone(64, '3D 地球球體與全球雲層材質建立完成');
+        await yieldBootFrame();
+        if (disposed) return;
 
         const geoTerrain = new GeoTerrainSystem(
           GLOBAL_AIRPORTS,
@@ -1389,7 +1429,7 @@ export default function App() {
         const starfield = createStarfield();
         scene.add(starfield);
 
-        reportBootMilestone(70, '地形、高程與天氣系統初始化');
+        reportBootMilestone(70, '地形網格、跑道與天氣系統初始化完成');
         await yieldBootFrame();
         if (disposed) return;
 
@@ -1405,6 +1445,7 @@ export default function App() {
         scene.add(ringGroup);
 
         const initCfg = resolveEffectiveMapConfig(25.08, 121.23, mapSourcePrefsRef.current);
+        reportBootMilestone(78, '空域雷達目標與地圖圖資設定完成');
         geoTerrain.setMapSourceConfig(
           initCfg.activeMapSource,
           initCfg.mapFallbackChain,
@@ -1418,7 +1459,7 @@ export default function App() {
         geoTerrain.setDynamicBuildings(dynamicBuildingsRef.current);
         scene.add(geoTerrain.group);
 
-        reportBootMilestone(84, '雷達／小地圖與背景非同步圖資載入啟動');
+        reportBootMilestone(84, '背景非同步圖資與小地圖串流啟動');
         await yieldBootFrame();
         if (disposed) return;
 
@@ -1715,11 +1756,13 @@ export default function App() {
     let prevAfterburnerActive = inputsRef.current.throttle > 0.85;
     let prevReverseThrustActive = false;
     let abTransitionCooldown = 0;
+    let sonicBoomCooldown = 0;
     let revEmitCooldown = 0;
     let bellyScrapeCooldown = 0;
     let thunderCooldown = 0;
     let prevInCloudFactor = 0;
     let prevWasCockpit = cameraModeRef.current === 'cockpit';
+    let prevCamModeForTransition: CameraViewMode = cameraModeRef.current;
     let lastOpticsBundle: unknown = null;
     let lastSentOptics: CollimatedHudOpticsState | null = null;
     let latestCockpitOptics: CollimatedHudOpticsState | null = null;
@@ -2177,14 +2220,17 @@ export default function App() {
           (state.icingLevel ?? 0) >= 0.25 && !antiIceRef.current && !state.isOnGround
         );
         soundEngine.setGForceFeedback(state.gForce, liveAudioProfile.isCivilian ? 2.5 : 9.0);
-        const gpwsActive =
-          !state.isOnGround &&
-          !state.gearDown &&
-          state.vsiFpm < -1800 &&
-          state.altitudeMeters < 650;
-        soundEngine.setGpwsAlarm(gpwsActive);
+        const lowAltCue = evaluateLowAltitudeSafetyCue({
+          isOnGround: state.isOnGround,
+          gearDown: state.gearDown,
+          altitudeMeters: state.altitudeMeters,
+          vsiFpm: state.vsiFpm,
+          speedKmh: state.speedKmh,
+        });
+        soundEngine.setGpwsAlarm(lowAltCue.gpwsPullUp);
 
         abTransitionCooldown = Math.max(0, abTransitionCooldown - dt);
+        sonicBoomCooldown = Math.max(0, sonicBoomCooldown - dt);
         const nowAfterburnerActive = hasAfterburner && state.throttle > 0.85;
         if (nowAfterburnerActive !== prevAfterburnerActive && abTransitionCooldown <= 0) {
           soundEngine.playAfterburnerTransition(nowAfterburnerActive);
@@ -2269,7 +2315,8 @@ export default function App() {
           }
         }
 
-        if (state.justSonicBoom) {
+        if (state.justSonicBoom && sonicBoomCooldown <= 0) {
+          sonicBoomCooldown = 4.0;
           soundEngine.playSonicBoom();
           vfxPool.spawnShockwave(_activeOrigin, _activeOrigin, _activeJetQuat);
           showHudNotice('💥 SONIC BOOM! 突破音障 MACH 1.0+', 'sky', 3200);
@@ -2351,7 +2398,10 @@ export default function App() {
       hemiLight.groundColor.set(atmo.hemiGroundColorHex);
       hemiLight.intensity = atmo.hemiIntensity;
       ambientFill.intensity = atmo.ambientIntensity;
-      scene.environmentIntensity = atmo.environmentIntensity;
+      scene.environmentIntensity =
+        activeQualityPreset.effectiveLevel === 'LOW' || !activeQualityPreset.enableHeavyPost
+          ? 0
+          : atmo.environmentIntensity;
       sunLight.castShadow = !isSoftwareGl && timeOfDayRef.current !== 'night';
 
       if (timeOfDayRef.current === 'noon') {
@@ -2719,11 +2769,15 @@ export default function App() {
           antiIceEnabled: Boolean(state.antiIceEnabled),
         });
         _tmpSunLocal.copy(_sunDir).applyQuaternion(_invJetQuat).normalize();
-        const cockpitGpws =
-          !state.isOnGround &&
-          !state.gearDown &&
-          state.vsiFpm < -1800 &&
-          state.altitudeMeters < 650;
+        const cockpitSafetyCue = evaluateLowAltitudeSafetyCue({
+          isOnGround: state.isOnGround,
+          gearDown: state.gearDown,
+          altitudeMeters: state.altitudeMeters,
+          vsiFpm: state.vsiFpm,
+          speedKmh: state.speedKmh,
+        });
+        const enableGlassReflections =
+          activeQualityPreset.effectiveLevel !== 'LOW' && activeQualityPreset.enableHeavyPost;
         updateCockpit?.({
           inCockpit: activeCamMode === 'cockpit',
           daylightFactor: atmo.daylightFactor,
@@ -2736,7 +2790,7 @@ export default function App() {
           roll: ctrlRoll,
           yaw: ctrlYaw,
           gearDown: state.gearDown,
-          gpwsActive: cockpitGpws,
+          gpwsActive: cockpitSafetyCue.gpwsPullUp,
           airbrake: ctrlAirbrake,
           pitchDeg: state.pitchDeg,
           rollDeg: state.rollDeg,
@@ -2764,6 +2818,7 @@ export default function App() {
           skinTempCelsius: state.skinTempCelsius,
           thermalLoadRatio: state.thermalLoadRatio,
           thermalWarn: state.thermalWarn,
+          enableReflections: enableGlassReflections,
         });
 
         muzzleFlash.intensity = Math.max(0, muzzleFlash.intensity - dt * 18);
@@ -3199,6 +3254,11 @@ export default function App() {
       }
       prevLockedTargetIdRef.current = nearestDrone ? nearestDrone.id : null;
       activeTargetRef.current = nearestDrone;
+      latestCoordsRef.current = {
+        lat: state.latitude,
+        lon: state.longitude,
+        headingDeg: state.headingDeg,
+      };
 
       // 10. GeoFS Hand-Rotatable Camera Placement OR Black-Box Replay Camera Playback
       const mode: CameraViewMode = isReplaying
@@ -3223,6 +3283,18 @@ export default function App() {
           camera.updateProjectionMatrix();
         }
       } else {
+        if (mode !== prevCamModeForTransition) {
+          if (!snapCameraRef.current) {
+            triggerCameraTransition(
+              camTransitionState,
+              prevCamModeForTransition,
+              mode,
+              camera.position,
+              camera.quaternion
+            );
+          }
+          prevCamModeForTransition = mode;
+        }
         if (mode === 'chase') {
           const shouldSnap = snapCameraRef.current;
           if (shouldSnap) {
@@ -3368,6 +3440,8 @@ export default function App() {
             _earthUp
           );
         }
+
+        blendCameraPoseTransition(camTransitionState, camera, dt);
 
         // Dynamic FOV & near-plane scaling (tighter 0.08m near clip in cockpit prevents slicing close gauges/sills)
         const targetNear = mode === 'cockpit' ? 0.08 : 0.5;
@@ -3818,6 +3892,34 @@ export default function App() {
             const wholeCredits = Math.floor(pendingFlightCredits);
             pendingFlightCredits -= wholeCredits;
             setCredits((c) => c + wholeCredits);
+          }
+          latestCoordsRef.current = {
+            lat: state.latitude,
+            lon: state.longitude,
+            headingDeg: state.headingDeg,
+          };
+          const currentDestTarget = activeDestinationRef.current;
+          if (currentDestTarget) {
+            const nextGuidance = computeDestinationGuidance(
+              state.latitude,
+              state.longitude,
+              state.headingDeg,
+              currentDestTarget
+            );
+            if (typeof window !== 'undefined') {
+              (
+                window as unknown as {
+                  __flightDestGuidance?: DestinationGuidanceTelemetry | null;
+                }
+              ).__flightDestGuidance = nextGuidance;
+            }
+            if (nextGuidance?.arrived) {
+              activeDestinationRef.current = null;
+              setDestinationGuidance(null);
+              showHudNotice(`🎯 已抵達目的地：${nextGuidance.target.name}`, 'emerald', 3800);
+            } else {
+              setDestinationGuidance(nextGuidance);
+            }
           }
         }
       }
@@ -4567,6 +4669,61 @@ export default function App() {
     setFlightSurfaces((prev) => ({ ...prev, wheelBrakes: nextBrakes }));
   }, [flightSurfaces.wheelBrakes]);
 
+  const handleSkipOrFinishTutorial = useCallback(() => {
+    safeWriteStorage(TUTORIAL_COMPLETED_STORAGE_KEY, '1');
+    setIsTutorialOpen(false);
+    showHudNotice('📘 已完成新手教學，隨時可於「更多」或底部「教學」重新開啟', 'emerald', 2600);
+  }, [showHudNotice]);
+
+  const handleReopenTutorial = useCallback(() => {
+    setTutorialStepIndex(0);
+    setIsTutorialOpen(true);
+  }, []);
+
+  const handleSetDestination = useCallback(
+    (query: string): { ok: boolean; error?: string } => {
+      const { lat: originLat, lon: originLon, headingDeg } = latestCoordsRef.current;
+      const resolved = resolveDestinationInput(query, { lat: originLat, lon: originLon });
+      if (!resolved) {
+        return {
+          ok: false,
+          error: '找不到目的地，請輸入座標（如 25.03,121.56）、機場 ICAO（VHHH）或地標',
+        };
+      }
+      activeDestinationRef.current = resolved;
+      const initialGuidance = computeDestinationGuidance(
+        originLat,
+        originLon,
+        headingDeg,
+        resolved
+      );
+      setDestinationGuidance(initialGuidance);
+      if (typeof window !== 'undefined') {
+        (
+          window as unknown as {
+            __flightDestGuidance?: DestinationGuidanceTelemetry | null;
+          }
+        ).__flightDestGuidance = initialGuidance;
+      }
+      showHudNotice(`🧭 已設定目的地指向：${resolved.name}`, 'sky', 2800);
+      return { ok: true };
+    },
+    [showHudNotice]
+  );
+
+  const handleClearDestination = useCallback(() => {
+    activeDestinationRef.current = null;
+    setDestinationGuidance(null);
+    if (typeof window !== 'undefined') {
+      (
+        window as unknown as {
+          __flightDestGuidance?: DestinationGuidanceTelemetry | null;
+        }
+      ).__flightDestGuidance = null;
+    }
+    showHudNotice('🧭 已清除目的地指向', 'amber', 2000);
+  }, [showHudNotice]);
+
   // Flight Data Recorder (FDR) Replay Handlers
   const handleEnterReplay = useCallback(() => {
     const fdr = fdrRecorderRef.current;
@@ -4849,6 +5006,7 @@ export default function App() {
               flight={flightState}
               droneTargets={droneTargetsList}
               waypointRings={waypointRingsList}
+              destinationGuidance={destinationGuidance}
               embedded
             />
           }
@@ -4974,6 +5132,16 @@ export default function App() {
           effectiveQualityLevel={effectiveQualityLevel}
           onSelectQualityMode={handleSelectQualityMode}
           mapDiagnostics={mapDiagnostics}
+          onReopenTutorial={handleReopenTutorial}
+          destinationGuidance={destinationGuidance}
+          onSetDestination={handleSetDestination}
+          onClearDestination={handleClearDestination}
+          thermalTelemetry={{
+            mach: flightState.mach,
+            skinTempCelsius: flightState.skinTempCelsius ?? flightState.oatCelsius ?? 15,
+            thermalLoadRatio: flightState.thermalLoadRatio ?? 0,
+            thermalWarn: Boolean(flightState.thermalWarn),
+          }}
           onToggleMinimap={() =>
             setIsMinimapOpen((v) => {
               const next = !v;
@@ -4989,12 +5157,29 @@ export default function App() {
         />
       </div>
 
+      {/* Lightweight Non-Blocking Step-by-Step Onboarding Tutorial */}
+      <OnboardingTutorialCard
+        isOpen={isTutorialOpen}
+        stepIndex={tutorialStepIndex}
+        onPrevStep={() => setTutorialStepIndex((idx) => clampTutorialStepIndex(idx - 1))}
+        onNextStep={() => {
+          const next = getNextTutorialStepIndex(tutorialStepIndex, ONBOARDING_TUTORIAL_STEPS.length);
+          if (next.completed) {
+            handleSkipOrFinishTutorial();
+          } else {
+            setTutorialStepIndex(next.nextIndex);
+          }
+        }}
+        onSkipOrFinish={handleSkipOrFinishTutorial}
+      />
+
       {/* On-Demand Toggleable Live Tactical Minimap (Default hidden, opened on user demand) */}
       {isMinimapOpen && !isReplayActive && (
         <LiveMinimapPanel
           flight={flightState}
           navAirport={navAirport}
           activeFlightPlan={activeFlightPlan}
+          destinationGuidance={destinationGuidance}
           dynamicBuildings={minimapBuildings}
           droneTargets={droneTargetsList}
           waypointRings={waypointRingsList}
@@ -5014,6 +5199,7 @@ export default function App() {
             if (icao) setNavModalInitialIcao(icao);
             setIsNavMapOpen(true);
           }}
+          onClearDestination={handleClearDestination}
           onClose={() => setIsMinimapOpen(false)}
         />
       )}
@@ -5151,6 +5337,9 @@ export default function App() {
           mapFallbackNotice={mapFallbackNotice}
           onChangeMapPrefs={handleChangeMapPrefs}
           onResetMapPrefsToAuto={handleResetMapPrefsToAuto}
+          destinationGuidance={destinationGuidance}
+          onSetDestination={handleSetDestination}
+          onClearDestination={handleClearDestination}
           onClose={() => setIsAutopilotPanelOpen(false)}
         />
       )}

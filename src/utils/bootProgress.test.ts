@@ -1,0 +1,97 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  BOOT_MILESTONES,
+  advanceBootMilestone,
+  stepSmoothBootProgress,
+} from './bootProgress';
+
+test('BOOT_MILESTONES provides 12-16 strictly monotonic checkpoints from 5% to 100%', () => {
+  assert.ok(BOOT_MILESTONES.length >= 12 && BOOT_MILESTONES.length <= 16);
+  assert.equal(BOOT_MILESTONES[0].percent, 5);
+  assert.equal(BOOT_MILESTONES[BOOT_MILESTONES.length - 1].percent, 100);
+  for (let i = 1; i < BOOT_MILESTONES.length; i++) {
+    assert.ok(
+      BOOT_MILESTONES[i].percent > BOOT_MILESTONES[i - 1].percent,
+      `Milestone ${i} must strictly exceed previous percent`
+    );
+    assert.ok(BOOT_MILESTONES[i].label.length >= 4);
+  }
+});
+
+test('stepSmoothBootProgress smoothly chases targetPercent without skipping or jumping to 100% prematurely', () => {
+  let state = {
+    targetPercent: 42,
+    displayedPercent: 5,
+    finishRequested: false,
+    finished: false,
+    failed: false,
+  };
+
+  const history: number[] = [state.displayedPercent];
+  for (let frame = 0; frame < 45; frame++) {
+    const res = stepSmoothBootProgress(state, 16.67);
+    assert.ok(
+      res.nextDisplayed >= state.displayedPercent,
+      'Displayed percent must remain monotonic'
+    );
+    assert.ok(
+      res.nextDisplayed - state.displayedPercent <= 2.0,
+      `Single 60fps frame step (${res.nextDisplayed - state.displayedPercent}) must not jump abruptly`
+    );
+    assert.ok(res.nextDisplayed <= state.targetPercent);
+    assert.equal(res.reached100, false, 'Cannot finish before finishRequested=true');
+    state = { ...state, displayedPercent: res.nextDisplayed };
+    history.push(res.displayInt);
+  }
+
+  assert.equal(Math.round(state.displayedPercent), 42);
+  assert.ok(new Set(history).size >= 15, 'Should smoothly flow through intermediate integers');
+
+  // Cannot reach 100% even if targetPercent=100 unless finishRequested is true
+  const preFinish = stepSmoothBootProgress(
+    {
+      targetPercent: 100,
+      displayedPercent: 99.98,
+      finishRequested: false,
+      finished: false,
+      failed: false,
+    },
+    16.67
+  );
+  assert.equal(preFinish.reached100, false);
+
+  // Once finishRequested=true after first rendered frame, smoothly reaches 100
+  let finishState = {
+    targetPercent: 100,
+    displayedPercent: 95,
+    finishRequested: true,
+    finished: false,
+    failed: false,
+  };
+  let reached = false;
+  let framesTo100 = 0;
+  while (!reached && framesTo100 < 30) {
+    framesTo100++;
+    const step = stepSmoothBootProgress(finishState, 16.67);
+    finishState = { ...finishState, displayedPercent: step.nextDisplayed };
+    reached = step.reached100;
+  }
+  assert.equal(reached, true);
+  assert.ok(framesTo100 >= 3, 'Should smoothly count 95->100 over multiple frames instead of snapping');
+
+  // On error, progress freezes immediately
+  const halted = stepSmoothBootProgress(
+    {
+      targetPercent: 84,
+      displayedPercent: 52.3,
+      finishRequested: false,
+      finished: false,
+      failed: true,
+    },
+    16.67
+  );
+  assert.equal(halted.nextDisplayed, 52.3);
+  assert.equal(halted.reached100, false);
+  assert.equal(advanceBootMilestone(56, 42), 56);
+});

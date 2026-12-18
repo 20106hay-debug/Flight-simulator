@@ -192,20 +192,23 @@ test('index.html, main.tsx, App.tsx, and AppErrorBoundary enforce real monotonic
   assert.match(indexHtml, /id="fbs-tip-text"/);
   assert.match(indexHtml, /id="fbs-error-box"/);
   assert.match(indexHtml, /window\.__setBootProgress\s*=/);
+  assert.match(indexHtml, /window\.__getBootProgressState\s*=/);
   assert.match(indexHtml, /window\.__reportBootError\s*=/);
   assert.match(indexHtml, /window\.__finishFlightBootSplash\s*=/);
+  assert.match(indexHtml, /requestAnimationFrame\(smoothStep\)/);
   assert.match(indexHtml, /window\.onerror\s*=/);
   assert.match(indexHtml, /addEventListener\(\s*'unhandledrejection'/);
   assert.equal(/\bsetInterval\b/.test(indexHtml), false, 'index.html must not run a fake progress setInterval timer');
   assert.equal(/15000/.test(indexHtml), false, 'index.html must not auto-fake 100% after 15s');
 
-  // main.tsx reports 15% and moves splash out of #root without dismissing prematurely
+  // main.tsx reports 11% & 15% and moves splash out of #root without dismissing prematurely
+  assert.match(mainTsx, /reportBootMilestone\(\s*11,/);
   assert.match(mainTsx, /reportBootMilestone\(\s*15,/);
   assert.match(mainTsx, /getElementById\('flight-boot-splash'\)/);
   assert.equal(/__finishFlightBootSplash/.test(mainTsx), false, 'main.tsx must not dismiss boot splash before first WebGL frame');
 
-  // App.tsx reports milestones 28..95 and finishes only after first renderer.render frame
-  for (const pct of [28, 42, 56, 70, 84, 95]) {
+  // App.tsx reports granular real milestones 22..95 and finishes only after first renderer.render frame
+  for (const pct of [22, 28, 36, 42, 50, 56, 64, 70, 78, 84, 95]) {
     assert.match(appTsx, new RegExp(`reportBootMilestone\\(\\s*${pct},`));
   }
   assert.match(appTsx, /renderer\.compile\(scene,\s*camera\)/);
@@ -294,3 +297,31 @@ test('TouchFlightControls integrates device preview switcher and removes 輸出�
   assert.equal(/exportStandaloneHtml|handleExportGitHubHtml|onExportStandalone/.test(appTsx), false);
   assert.equal(fs.existsSync(path.join(WORKSPACE_ROOT, 'src/utils/exportStandaloneHtml.ts')), false);
 });
+
+test('TouchFlightControls, AutopilotPanel, and App.tsx wire non-blocking tutorial and destination guidance indicator', () => {
+  const controlsTsx = fs.readFileSync(
+    path.join(WORKSPACE_ROOT, 'src/components/TouchFlightControls.tsx'),
+    'utf8'
+  );
+  const autopilotTsx = fs.readFileSync(
+    path.join(WORKSPACE_ROOT, 'src/components/AutopilotPanel.tsx'),
+    'utf8'
+  );
+  const appTsx = fs.readFileSync(path.join(WORKSPACE_ROOT, 'src/App.tsx'), 'utf8');
+
+  assert.match(controlsTsx, /data-testid="btn-reopen-tutorial-mobile"/);
+  assert.match(controlsTsx, /data-testid="btn-reopen-tutorial-desktop"/);
+  assert.match(controlsTsx, /<DestinationGuidanceBar[\s\S]{0,120}variant="mobile_bar"/);
+  assert.match(controlsTsx, /<DestinationGuidanceBar[\s\S]{0,120}variant="desktop_deck"/);
+
+  assert.match(
+    autopilotTsx,
+    /<DestinationGuidanceBar[\s\S]{0,160}variant="autopilot_panel"[\s\S]{0,600}AI 起終點自動駕駛/
+  );
+
+  assert.match(appTsx, /<OnboardingTutorialCard/);
+  assert.match(appTsx, /safeReadStorage\(TUTORIAL_COMPLETED_STORAGE_KEY\)/);
+  assert.match(appTsx, /safeWriteStorage\(TUTORIAL_COMPLETED_STORAGE_KEY,\s*'1'\)/);
+  assert.match(appTsx, /__flightDestGuidance/);
+});
+

@@ -34,7 +34,7 @@ try {
 }
 void import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
 void import.meta.env.VITE_MAPTILER_KEY;
-reportBootMilestone(15, '讀取設定、儲存狀態與環境金鑰設定');
+reportBootMilestone(11, '儲存狀態、畫質預設與環境金鑰就緒');
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {
@@ -50,4 +50,5 @@ if (!rootEl) {
       <App />
     </AppErrorBoundary>
   );
+  reportBootMilestone(15, 'React 根元件與錯誤邊界掛載');
 }

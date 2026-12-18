@@ -2294,15 +2294,17 @@ export function buildA350AirlinerMesh(
     wiperPivotL.rotation.z = -wiperAngleVal;
     wiperPivotR.rotation.z = wiperAngleVal;
 
+    const reflScale = params.enableReflections === false ? 0.0 : 1.0;
     canopyOpticsMat.uniforms.uTime.value = params.timeSec ?? 0;
     canopyOpticsMat.uniforms.uWetness.value = wetnessVal;
     canopyOpticsMat.uniforms.uSnowMix.value = snowVal;
     canopyOpticsMat.uniforms.uCloudMist.value = mistVal;
-    canopyOpticsMat.uniforms.uSunGlare.value = sunGlareVal;
+    canopyOpticsMat.uniforms.uSunGlare.value = sunGlareVal * reflScale;
     canopyOpticsMat.uniforms.uSpeedStreak.value = THREE.MathUtils.clamp((params.speedKmh ?? 0) / 900, 0.05, 1.0);
     canopyOpticsMat.uniforms.uDaylight.value = dl;
     canopyOpticsMat.uniforms.uWiperPhase.value = wiperPhaseVal;
     canopyOpticsMat.uniforms.uDefogClear.value = THREE.MathUtils.clamp(params.defogLevel ?? 0.85, 0.1, 1.0);
+    canopyOpticsMat.uniforms.uReflectScale.value = reflScale;
     if (
       params.sunDirLocalX !== undefined &&
       params.sunDirLocalY !== undefined &&

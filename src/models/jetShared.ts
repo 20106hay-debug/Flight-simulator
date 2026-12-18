@@ -71,6 +71,7 @@ export interface CockpitUpdateParams {
   skinTempCelsius?: number;
   thermalLoadRatio?: number;
   thermalWarn?: boolean;
+  enableReflections?: boolean;
 }
 
 export interface AircraftMeshBundle {
@@ -2361,6 +2362,7 @@ export function createCockpitCanopyOpticsMaterial(
       uDualPaneSplit: { value: dualPaneSplit ? 1.0 : 0.0 },
       uPanelMullions: { value: panelMullions },
       uDefogClear: { value: 0.85 },
+      uReflectScale: { value: 1.0 },
     },
     vertexShader: `
       uniform vec3 uSunDirLocal;
@@ -2398,6 +2400,7 @@ export function createCockpitCanopyOpticsMaterial(
       uniform float uDualPaneSplit;
       uniform float uPanelMullions;
       uniform float uDefogClear;
+      uniform float uReflectScale;
 
       varying vec2 vUv;
       varying vec3 vNormalView;
@@ -2512,10 +2515,11 @@ export function createCockpitCanopyOpticsMaterial(
         float edgeMask = smoothstep(0.24, 0.88, fresnel * 1.45 + abs(vUv.x - 0.5) * 0.52);
         float mistAlpha = (uCloudMist * edgeMask * defogZone * wiperClear) * 0.16 + x15Seam * 0.35;
 
-        // Keep perpendicular forward center glass >= 97.5% transparent in clear daylight while letting grazing arcs shimmer
-        float glassAlpha = fresnel * (0.062 + uSunGlare * 0.105 + uCoatingStrength * 0.068) + sunSpec * 0.16 + scratchLit * 0.09 + a350Mullion;
+        // Keep perpendicular forward center glass >= 98% transparent in clear daylight while letting grazing arcs shimmer
+        float refl = clamp(uReflectScale, 0.0, 1.0);
+        float glassAlpha = (fresnel * (0.056 + uSunGlare * 0.095 + uCoatingStrength * 0.062) + sunSpec * 0.14 + scratchLit * 0.08) * refl + a350Mullion;
         float dropAlpha = precipMask * (0.12 + uWetness * 0.14 + uSnowMix * 0.09);
-        float finalAlpha = glassAlpha + dropAlpha + mistAlpha + interiorMask * 0.07;
+        float finalAlpha = glassAlpha + dropAlpha + mistAlpha + interiorMask * 0.065 * refl;
 
         vec3 dropColor = mix(vec3(0.84, 0.92, 1.0), vec3(0.98, 0.99, 1.0), max(uDaylight * 0.88, uSnowMix));
         vec3 mistColor = mix(vec3(0.56, 0.66, 0.80), vec3(0.94, 0.97, 1.0), uDaylight);
@@ -2551,6 +2555,7 @@ export function createInstrumentGlassCoverMaterial(options?: {
       uSunGlare: { value: 0.3 },
       uTint: { value: new THREE.Color(tintHex) },
       uCircular: { value: isCircular ? 1.0 : 0.0 },
+      uReflectScale: { value: 1.0 },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -2569,6 +2574,7 @@ export function createInstrumentGlassCoverMaterial(options?: {
       uniform float uSunGlare;
       uniform vec3 uTint;
       uniform float uCircular;
+      uniform float uReflectScale;
       varying vec2 vUv;
       varying vec3 vNormalView;
       varying vec3 vViewPos;
@@ -2591,8 +2597,9 @@ export function createInstrumentGlassCoverMaterial(options?: {
           : max(abs(centered.x), abs(centered.y)) * 2.0;
         float bezelShadow = smoothstep(0.78, 0.99, edgeDist);
 
-        float sheenStrength = (sheenBand + secondarySheen) * (0.045 + uDaylight * 0.065 + uSunGlare * 0.065);
-        float rimSheen = fresnel * (0.08 + uSunGlare * 0.08);
+        float refl = clamp(uReflectScale, 0.0, 1.0);
+        float sheenStrength = (sheenBand + secondarySheen) * (0.045 + uDaylight * 0.065 + uSunGlare * 0.065) * refl;
+        float rimSheen = fresnel * (0.08 + uSunGlare * 0.08) * refl;
         float alpha = clamp(sheenStrength + rimSheen + bezelShadow * 0.24, 0.0, 0.34);
 
         vec3 sheenRgb = mix(vec3(0.86, 0.94, 1.0), uTint * 1.25, 0.32);
@@ -3320,10 +3327,13 @@ export function buildCockpitDetailGroup(options: {
     floodStripMat.opacity = 0.07 + nightBoost * 0.76;
     switchBezelMat.opacity = 0.18 + nightBoost * 0.68;
 
+    const reflScale = params.enableReflections === false ? 0.0 : 1.0;
     instrumentGlassMat.uniforms.uDaylight.value = day;
     instrumentGlassMat.uniforms.uSunGlare.value = sunGlareVal;
+    instrumentGlassMat.uniforms.uReflectScale.value = reflScale;
     standbyGlassMat.uniforms.uDaylight.value = day;
     standbyGlassMat.uniforms.uSunGlare.value = sunGlareVal;
+    standbyGlassMat.uniforms.uReflectScale.value = reflScale;
 
     // Standby attitude horizon bar tracks aircraft roll & pitch
     standbyHorizonBar.rotation.z = THREE.MathUtils.clamp(-((params.rollDeg ?? 0) * Math.PI) / 180, -1.2, 1.2);
@@ -3341,7 +3351,7 @@ export function buildCockpitDetailGroup(options: {
     // First-person canopy shader, interior fill light & frame visible strictly inside cockpit view
     const showCanopyOptics = Boolean(params.inCockpit);
     canopyOpticsMesh.visible = showCanopyOptics;
-    cockpitFillLight.visible = showCanopyOptics;
+    cockpitFillLight.visible = showCanopyOptics && reflScale > 0.5;
     cockpitFillLight.intensity = 0.32 + day * 0.38;
     if (params.inCockpit !== undefined) {
       interiorFrameGroup.visible = showCanopyOptics;
@@ -3351,10 +3361,11 @@ export function buildCockpitDetailGroup(options: {
       canopyOpticsMat.uniforms.uWetness.value = THREE.MathUtils.clamp(params.weatherWetness ?? 0, 0, 1);
       canopyOpticsMat.uniforms.uSnowMix.value = params.isPrecipSnow ? 1.0 : 0.0;
       canopyOpticsMat.uniforms.uCloudMist.value = THREE.MathUtils.clamp(params.cloudMist ?? 0, 0, 1);
-      canopyOpticsMat.uniforms.uSunGlare.value = sunGlareVal;
+      canopyOpticsMat.uniforms.uSunGlare.value = sunGlareVal * reflScale;
       canopyOpticsMat.uniforms.uSpeedStreak.value = THREE.MathUtils.clamp((params.speedKmh ?? 220) / 680, 0.05, 1.0);
       canopyOpticsMat.uniforms.uDaylight.value = day;
       canopyOpticsMat.uniforms.uDefogClear.value = THREE.MathUtils.clamp(params.defogLevel ?? 0.85, 0.1, 1.0);
+      canopyOpticsMat.uniforms.uReflectScale.value = reflScale;
       if (
         params.sunDirLocalX !== undefined &&
         params.sunDirLocalY !== undefined &&

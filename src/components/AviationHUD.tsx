@@ -6,7 +6,7 @@ import { AchievementDef, AchievementProgressSnapshot } from '../physics/achievem
 import { AchievementHudWidget, AchievementNotificationBadge } from './AchievementBadge';
 import { getAircraftProfile, getHudThemeForAircraft } from '../data/aircraftConfigs';
 import { CollimatedHudOpticsState, getAircraftCanopyOpticsSpec } from '../physics/cockpitOptics';
-import { computeCrosswindComponents } from '../physics/weatherSystem';
+import { computeCrosswindComponents, evaluateLowAltitudeSafetyCue } from '../physics/weatherSystem';
 
 export interface HudNotice {
   text: string;
@@ -207,12 +207,15 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
     gsNorm = Math.max(-1, Math.min(1, gsErrDeg / 1.5));
   }
 
-  // GPWS Terrain Pull-Up Alert
-  const gpwsActive =
-    !flight.isOnGround &&
-    !flight.gearDown &&
-    flight.vsiFpm < -1800 &&
-    flight.altitudeMeters < 650;
+  // Unified GPWS Terrain Pull-Up, Gear-Up Approach & Low-Altitude Safety Cues
+  const lowAltSafety = evaluateLowAltitudeSafetyCue({
+    isOnGround: flight.isOnGround,
+    gearDown: flight.gearDown,
+    altitudeMeters: flight.altitudeMeters,
+    vsiFpm: flight.vsiFpm,
+    speedKmh: flight.speedKmh,
+  });
+  const gpwsActive = lowAltSafety.gpwsPullUp;
 
   // Dynamic weather, IFR visibility, icing, and runway crosswind / crab angle cues
   const icingLevel = Math.max(0, Math.min(1, flight.icingLevel ?? 0));
@@ -1146,8 +1149,11 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
       )}
 
       {gpwsActive ? (
-        <div className="absolute top-[256px] sm:top-36 [@media(max-height:520px)]:top-[54px] left-1/2 -translate-x-1/2 px-4 py-1 sm:py-1.5 bg-red-950/95 border-2 border-red-500 text-red-200 font-black text-xs sm:text-sm tracking-widest rounded shadow-[0_0_16px_#ef4444] animate-pulse whitespace-nowrap">
-          🚨 PULL UP · TERRAIN ! ({flight.vsiFpm} fpm)
+        <div
+          data-testid="hud-gpws-pullup"
+          className="absolute top-[256px] sm:top-36 [@media(max-height:520px)]:top-[54px] left-1/2 -translate-x-1/2 px-4 py-1 sm:py-1.5 bg-red-950/95 border-2 border-red-500 text-red-200 font-black text-xs sm:text-sm tracking-widest rounded shadow-[0_0_16px_#ef4444] animate-pulse whitespace-nowrap"
+        >
+          {lowAltSafety.label}
         </div>
       ) : icingCautionActive ? (
         <div
@@ -1157,10 +1163,16 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
           ❄️ AIRFRAME ICING ({icingPct}%) · ENGAGE ANTI-ICE (I)
         </div>
       ) : (
-        !flight.isOnGround &&
-        flight.altitudeMeters < 200 && (
-          <div className="absolute top-[256px] sm:top-36 [@media(max-height:520px)]:top-[54px] left-1/2 -translate-x-1/2 px-3 sm:px-4 py-1 sm:py-1.5 [@media(max-height:520px)]:px-2.5 [@media(max-height:520px)]:py-0.5 bg-amber-950/90 border border-amber-500 text-amber-300 font-bold text-[10px] sm:text-xs [@media(max-height:520px)]:text-[10px] tracking-wider rounded whitespace-nowrap">
-            ⚠️ LOW ALTITUDE / 接近地表 ({flight.altitudeMeters}m)
+        lowAltSafety.lowAltitudeCaution && (
+          <div
+            data-testid="hud-low-altitude-caution"
+            className={`absolute top-[256px] sm:top-36 [@media(max-height:520px)]:top-[54px] left-1/2 -translate-x-1/2 px-3 sm:px-4 py-1 sm:py-1.5 [@media(max-height:520px)]:px-2.5 [@media(max-height:520px)]:py-0.5 border font-bold text-[10px] sm:text-xs [@media(max-height:520px)]:text-[10px] tracking-wider rounded whitespace-nowrap ${
+              lowAltSafety.gearWarning
+                ? 'bg-red-950/92 border-red-400 text-red-200 animate-pulse'
+                : 'bg-amber-950/90 border-amber-500 text-amber-300'
+            }`}
+          >
+            {lowAltSafety.label}
           </div>
         )
       )}

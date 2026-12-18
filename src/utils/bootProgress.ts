@@ -4,6 +4,43 @@ export interface BootBridgeWindow extends Window {
   __reportBootError?: (reason: string, detail?: string) => boolean;
 }
 
+export interface BootMilestoneDef {
+  percent: number;
+  label: string;
+}
+
+export const BOOT_MILESTONES: readonly BootMilestoneDef[] = [
+  { percent: 5, label: '啟動畫面與基礎 DOM 就緒' },
+  { percent: 11, label: '儲存狀態、畫質預設與環境金鑰就緒' },
+  { percent: 15, label: 'React 根元件與錯誤邊界掛載' },
+  { percent: 22, label: 'HUD 儀表板、更多選單與新手教學模組就緒' },
+  { percent: 28, label: '操控介面、目的地指示器與自動駕駛就緒' },
+  { percent: 36, label: 'WebGL 渲染器、相機與反射環境建立完成' },
+  { percent: 42, label: '場景光影與大氣散射天空建立完成' },
+  { percent: 50, label: '飛行物理引擎與高程採樣模組就緒' },
+  { percent: 56, label: '飛機模型、座艙與尾焰特效系統完成' },
+  { percent: 64, label: '3D 地球球體與全球雲層材質建立完成' },
+  { percent: 70, label: '地形網格、跑道與天氣系統初始化完成' },
+  { percent: 78, label: '空域雷達目標與地圖圖資設定完成' },
+  { percent: 84, label: '背景非同步圖資與小地圖串流啟動' },
+  { percent: 95, label: '著色器／材質編譯完成，等待首幀繪製' },
+  { percent: 100, label: '首幀繪製完成 · READY FOR TAKEOFF' },
+];
+
+export interface BootSmoothState {
+  targetPercent: number;
+  displayedPercent: number;
+  finishRequested: boolean;
+  finished: boolean;
+  failed: boolean;
+}
+
+export interface BootSmoothStepResult {
+  nextDisplayed: number;
+  displayInt: number;
+  reached100: boolean;
+}
+
 export const BOOT_FLIGHT_TIPS: readonly string[] = [
   '戰術脫離：遭遇飛彈鎖定時點擊「熱焰」釋放干擾彈，並配合高 G 滾轉機動脫離鎖定',
   '起降時機：起飛離地後儘快收起起落架（G）降阻；進場低於 220 節時放輪並分級展開襟翼（F）',
@@ -27,6 +64,52 @@ export function advanceBootMilestone(
   if (!Number.isFinite(nextPercent)) return safeCurrent;
   const clampedNext = Math.max(0, Math.min(100, nextPercent));
   return Math.max(safeCurrent, clampedNext);
+}
+
+/**
+ * Pure frame-by-frame smooth progress interpolator (no jumping/skipping).
+ * Advances `displayedPercent` smoothly toward `targetPercent` based on frame `dtMs`,
+ * clamping per-frame delta so numbers flow continuously without skipping stages.
+ */
+export function stepSmoothBootProgress(
+  state: BootSmoothState,
+  dtMs: number
+): BootSmoothStepResult {
+  const target = Math.max(0, Math.min(100, state.targetPercent));
+  const current = Math.max(0, Math.min(target, state.displayedPercent));
+  if (state.failed) {
+    const frozenInt = Math.max(0, Math.min(100, Math.round(current)));
+    return { nextDisplayed: current, displayInt: frozenInt, reached100: false };
+  }
+
+  const clampedDtSec = Number.isFinite(dtMs)
+    ? Math.max(0, Math.min(0.05, dtMs / 1000))
+    : 0;
+  const gap = Math.max(0, target - current);
+
+  let nextDisplayed = current;
+  if (gap <= 0.04) {
+    nextDisplayed = target;
+  } else if (clampedDtSec > 0) {
+    const easeDelta = gap * (1 - Math.exp(-clampedDtSec * 12.0));
+    const minDelta = Math.min(gap, 28 * clampedDtSec);
+    const maxDelta = Math.min(3.2, 115 * clampedDtSec);
+    const step = Math.min(gap, Math.min(maxDelta, Math.max(minDelta, easeDelta)));
+    nextDisplayed = current + step;
+  }
+
+  const displayInt = Math.max(0, Math.min(100, Math.round(nextDisplayed)));
+  const reached100 =
+    !state.failed &&
+    state.finishRequested &&
+    target >= 100 &&
+    nextDisplayed >= 99.95;
+
+  return {
+    nextDisplayed: reached100 ? 100 : nextDisplayed,
+    displayInt: reached100 ? 100 : displayInt,
+    reached100,
+  };
 }
 
 export function pickNextNonRepeatingTip(

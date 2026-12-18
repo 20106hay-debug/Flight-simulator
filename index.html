@@ -246,7 +246,6 @@
         border-radius: 9999px;
         background: linear-gradient(90deg, #0284c7 0%, #22d3ee 60%, #10b981 100%);
         box-shadow: 0 0 12px rgba(34, 211, 238, 0.55);
-        transition: width 0.22s ease-out;
       }
       #flight-boot-splash.is-error .fbs-fill {
         background: linear-gradient(90deg, #dc2626 0%, #f59e0b 100%);
@@ -456,32 +455,125 @@
             tipBtnEl.addEventListener('click', switchNextTip);
           }
 
-          var currentPct = 5;
+          var targetPct = 5;
+          var displayedPct = 5;
+          var finishRequested = false;
           var finished = false;
           var failed = false;
+          var rafRunning = false;
+          var bootRafId = 0;
+          var lastFrameTs = 0;
 
           function renderPct(val, statusText) {
-            var rounded = Math.max(0, Math.min(100, Math.round(val)));
+            var clamped = Math.max(0, Math.min(100, val));
+            var rounded = Math.round(clamped);
             if (pctEl) pctEl.textContent = rounded + '%';
-            if (fillEl) fillEl.style.width = rounded + '%';
+            if (fillEl) fillEl.style.width = clamped.toFixed(2) + '%';
             if (statusText && statusEl) statusEl.textContent = statusText;
           }
+
+          function dismissSplash() {
+            if (finished || failed) return;
+            finished = true;
+            rafRunning = false;
+            if (bootRafId) {
+              window.cancelAnimationFrame(bootRafId);
+              bootRafId = 0;
+            }
+            displayedPct = 100;
+            renderPct(100, '首幀繪製完成 · READY FOR TAKEOFF');
+            if (!splashEl) return;
+            splashEl.style.pointerEvents = 'none';
+            var removed = false;
+            function removeSplash() {
+              if (removed) return;
+              removed = true;
+              if (splashEl && splashEl.parentNode) {
+                splashEl.parentNode.removeChild(splashEl);
+              }
+            }
+            splashEl.addEventListener('transitionend', removeSplash, { once: true });
+            window.requestAnimationFrame(function () {
+              if (splashEl) splashEl.classList.add('is-fading');
+              window.setTimeout(removeSplash, 420);
+            });
+          }
+
+          function smoothStep(now) {
+            if (finished || failed) {
+              rafRunning = false;
+              bootRafId = 0;
+              return;
+            }
+            var dtMs = lastFrameTs ? Math.min(50, Math.max(0, now - lastFrameTs)) : 16.67;
+            lastFrameTs = now;
+            var gap = Math.max(0, targetPct - displayedPct);
+            if (gap <= 0.04) {
+              displayedPct = targetPct;
+            } else {
+              var dtSec = dtMs / 1000;
+              var easeDelta = gap * (1 - Math.exp(-dtSec * 12.0));
+              var minDelta = Math.min(gap, 28 * dtSec);
+              var maxDelta = Math.min(3.2, 115 * dtSec);
+              var step = Math.min(gap, Math.min(maxDelta, Math.max(minDelta, easeDelta)));
+              displayedPct = Math.min(targetPct, displayedPct + step);
+            }
+            renderPct(displayedPct);
+
+            if (finishRequested && targetPct >= 100 && displayedPct >= 99.95) {
+              dismissSplash();
+              return;
+            }
+            if (displayedPct < targetPct - 0.001 || (finishRequested && displayedPct < 99.95)) {
+              bootRafId = window.requestAnimationFrame(smoothStep);
+            } else {
+              rafRunning = false;
+              bootRafId = 0;
+              lastFrameTs = 0;
+            }
+          }
+
+          function startSmoothLoop() {
+            if (rafRunning || finished || failed) return;
+            rafRunning = true;
+            lastFrameTs = 0;
+            bootRafId = window.requestAnimationFrame(smoothStep);
+          }
+
+          window.__getBootProgressState = function () {
+            return {
+              targetPct: targetPct,
+              displayedPct: displayedPct,
+              finishRequested: finishRequested,
+              finished: finished,
+              failed: failed
+            };
+          };
 
           window.__setBootProgress = function (percent, statusText) {
             if (finished || failed) return;
             var num = Number(percent);
             if (!isFinite(num)) return;
-            var nextPct = Math.max(currentPct, Math.min(100, num));
-            currentPct = nextPct;
-            renderPct(currentPct, statusText);
+            var maxAllowed = finishRequested ? 100 : 99;
+            var nextPct = Math.max(targetPct, Math.min(maxAllowed, num));
+            targetPct = nextPct;
+            if (statusText && statusEl) statusEl.textContent = statusText;
+            if (displayedPct < targetPct - 0.001) {
+              startSmoothLoop();
+            }
           };
 
           window.__reportBootError = function (reason, detail) {
             if (finished) return false;
             if (failed) return true;
             failed = true;
+            rafRunning = false;
+            if (bootRafId) {
+              window.cancelAnimationFrame(bootRafId);
+              bootRafId = 0;
+            }
             if (splashEl) splashEl.classList.add('is-error');
-            if (statusEl) statusEl.textContent = '啟動中斷 · 停在 ' + Math.round(currentPct) + '%';
+            if (statusEl) statusEl.textContent = '啟動中斷 · 停在 ' + Math.round(displayedPct) + '%';
             if (errorBoxEl) errorBoxEl.hidden = false;
             if (errorMsgEl) errorMsgEl.textContent = String(reason || '未知初始化錯誤');
             if (errorDetailEl) {
@@ -509,25 +601,24 @@
           }
 
           window.__finishFlightBootSplash = function () {
-            if (finished || failed) return;
-            finished = true;
-            currentPct = 100;
-            renderPct(100, '首幀繪製完成 · READY FOR TAKEOFF');
-            if (!splashEl) return;
-            splashEl.style.pointerEvents = 'none';
-            var removed = false;
-            function removeSplash() {
-              if (removed) return;
-              removed = true;
-              if (splashEl && splashEl.parentNode) {
-                splashEl.parentNode.removeChild(splashEl);
-              }
+            if (finished || failed || finishRequested) return;
+            finishRequested = true;
+            targetPct = 100;
+            if (statusEl) statusEl.textContent = '首幀繪製完成 · READY FOR TAKEOFF';
+            if (document.visibilityState === 'hidden') {
+              dismissSplash();
+              return;
             }
-            splashEl.addEventListener('transitionend', removeSplash, { once: true });
-            window.requestAnimationFrame(function () {
-              if (splashEl) splashEl.classList.add('is-fading');
-              window.setTimeout(removeSplash, 420);
-            });
+            document.addEventListener(
+              'visibilitychange',
+              function onVis() {
+                if (document.visibilityState === 'hidden' && finishRequested && !finished && !failed) {
+                  document.removeEventListener('visibilitychange', onVis);
+                  dismissSplash();
+                }
+              }
+            );
+            startSmoothLoop();
           };
 
           window.onerror = function (message, source, lineno, colno, error) {
@@ -545,7 +636,7 @@
             return false;
           };
 
-          window.__setBootProgress(5, '啟動畫面與基礎 DOM 就緒');
+          renderPct(5, '啟動畫面與基礎 DOM 就緒');
           if (window.__pendingBootError) {
             window.__reportBootError(window.__pendingBootError);
             window.__pendingBootError = null;

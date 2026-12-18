@@ -380,3 +380,82 @@ export function computeSmoothChaseTargetFov(
   const abBoost = smoothAb * 3.8;
   return THREE.MathUtils.clamp(62 + mach * 10.5 + abBoost, 62, 78);
 }
+
+export interface CameraTransitionState {
+  active: boolean;
+  elapsedSec: number;
+  durationSec: number;
+  fromPos: THREE.Vector3;
+  fromQuat: THREE.Quaternion;
+  fromMode: string;
+  toMode: string;
+}
+
+const _transEndQuat = new THREE.Quaternion();
+
+export function createCameraTransitionState(initialMode: string = 'chase'): CameraTransitionState {
+  return {
+    active: false,
+    elapsedSec: 0,
+    durationSec: 0.28,
+    fromPos: new THREE.Vector3(),
+    fromQuat: new THREE.Quaternion(),
+    fromMode: initialMode,
+    toMode: initialMode,
+  };
+}
+
+/**
+ * Starts a brief, smooth pose/orientation blend when switching camera modes
+ * without resetting or clamping 360° free-look yaw/pitch offsets.
+ */
+export function triggerCameraTransition(
+  state: CameraTransitionState,
+  fromMode: string,
+  toMode: string,
+  currentCamPos: THREE.Vector3,
+  currentCamQuat: THREE.Quaternion
+): void {
+  if (fromMode === toMode) return;
+  // Switching into or out of cockpit should seat immediately without clipping through rear fuselage/tail
+  if (fromMode === 'cockpit' || toMode === 'cockpit') {
+    state.active = false;
+    state.fromMode = fromMode;
+    state.toMode = toMode;
+    return;
+  }
+  state.active = true;
+  state.elapsedSec = 0;
+  state.fromMode = fromMode;
+  state.toMode = toMode;
+  state.durationSec = 0.30;
+  state.fromPos.copy(currentCamPos);
+  state.fromQuat.copy(currentCamQuat);
+}
+
+/**
+ * Applies smooth cubic ease-out blending from the previous camera pose to the active target pose.
+ * Zero allocations per frame.
+ */
+export function blendCameraPoseTransition(
+  state: CameraTransitionState,
+  camera: THREE.Camera,
+  dt: number
+): void {
+  if (!state.active) return;
+  const safeDt = Number.isFinite(dt) ? Math.max(0.001, Math.min(dt, 0.05)) : 1 / 60;
+  state.elapsedSec += safeDt;
+  const rawT = THREE.MathUtils.clamp(state.elapsedSec / Math.max(0.05, state.durationSec), 0, 1);
+  if (rawT >= 1) {
+    state.active = false;
+    return;
+  }
+  // Smooth ease-out cubic: 1 - (1 - t)^3
+  const inv = 1 - rawT;
+  const alpha = 1 - inv * inv * inv;
+  _transEndQuat.copy(camera.quaternion);
+  camera.position.lerpVectors(state.fromPos, camera.position, alpha);
+  camera.quaternion.copy(state.fromQuat).slerp(_transEndQuat, alpha);
+  camera.up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+}
+
