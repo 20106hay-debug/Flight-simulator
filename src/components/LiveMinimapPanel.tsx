@@ -50,12 +50,23 @@ import {
   DestinationGuidanceTelemetry,
   formatDestinationDistance,
 } from '../utils/destinationGuidance';
+import {
+  AirspaceTrafficContact,
+  ApproachGuidanceResult,
+  getAirspaceQualityBudget,
+  projectGeoPoint,
+  shortestDeltaLonDeg,
+} from '../utils/airspaceApproach';
+import { EffectiveQualityLevel } from '../utils/performanceSystems';
 
 interface LiveMinimapPanelProps {
   flight: FlightState;
   navAirport: AirportInfo | null;
   activeFlightPlan: AiFlightPlan | null;
   destinationGuidance?: DestinationGuidanceTelemetry | null;
+  airspaceContacts?: AirspaceTrafficContact[];
+  approachGuidance?: ApproachGuidanceResult | null;
+  effectiveQualityLevel?: EffectiveQualityLevel;
   dynamicBuildings: DynamicBuildingSpec[];
   streamedSectorCount?: number;
   autoEnhanceEnabled?: boolean;
@@ -165,6 +176,9 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
   navAirport,
   activeFlightPlan,
   destinationGuidance = null,
+  airspaceContacts = [],
+  approachGuidance = null,
+  effectiveQualityLevel = 'HIGH',
   dynamicBuildings,
   streamedSectorCount = 0,
   autoEnhanceEnabled = true,
@@ -293,10 +307,11 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
 
     const prev = terrainRasterMetaRef.current;
     const cosLat = Math.max(0.2, Math.cos((centerLat * Math.PI) / 180));
+    const qualityBudget = getAirspaceQualityBudget(effectiveQualityLevel);
     const movedM = prev
       ? Math.hypot(
           (centerLat - prev.lat) * 111320,
-          (centerLon - prev.lon) * 111320 * cosLat
+          shortestDeltaLonDeg(prev.lon, centerLon) * 111320 * cosLat
         )
       : Infinity;
 
@@ -305,7 +320,8 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
       prev &&
       prev.rangeMeters === curRangeM &&
       prev.style === style &&
-      (movedM < curRangeM * 0.16 || (movedM < curRangeM * 0.42 && nowMs - prev.builtAtMs < 260))
+      (movedM < curRangeM * 0.16 ||
+        (movedM < curRangeM * 0.45 && nowMs - prev.builtAtMs < Math.max(260, qualityBudget.updateIntervalMs)))
     ) {
       return off;
     }
@@ -439,7 +455,8 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     );
     const meta = terrainRasterMetaRef.current!;
     const cosLat = Math.max(0.2, Math.cos((mapCenterLat * Math.PI) / 180));
-    const rasterOffsetEastPx = (meta.lon - mapCenterLon) * 111320 * cosLat * pxPerMeter;
+    const rasterOffsetEastPx =
+      shortestDeltaLonDeg(mapCenterLon, meta.lon) * 111320 * cosLat * pxPerMeter;
     const rasterOffsetNorthPx = (meta.lat - mapCenterLat) * 111320 * pxPerMeter;
     const rasterDrawSizePx = rangeMeters * 1.55 * 2 * pxPerMeter;
 
@@ -656,11 +673,28 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
       ctx.restore();
     }
 
-    // 5. Nav Target Bearing Vector (when navAirport set)
+    // 5. Nav Target Bearing Vector & 10km Extended Runway Approach Centerline (when navAirport set)
     if (navAirport) {
       const navProj = projectGeoToMinimap({
         lat: navAirport.lat,
         lon: navAirport.lon,
+        centerLat: mapCenterLat,
+        centerLon: mapCenterLon,
+        headingDeg: flight.headingDeg,
+        orientation,
+        rangeMeters,
+        widthPx: cssW,
+        heightPx: cssH,
+      });
+      const iafGeo = projectGeoPoint(
+        navAirport.lat,
+        navAirport.lon,
+        (navAirport.runwayHeadingDeg + 180) % 360,
+        10000
+      );
+      const iafProj = projectGeoToMinimap({
+        lat: iafGeo.lat,
+        lon: iafGeo.lon,
         centerLat: mapCenterLat,
         centerLon: mapCenterLon,
         headingDeg: flight.headingDeg,
@@ -677,6 +711,18 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
       ctx.moveTo(ownProj.x, ownProj.y);
       ctx.lineTo(navProj.x, navProj.y);
       ctx.stroke();
+
+      // Extended final approach centerline (solid/dashed angular line, no circles)
+      ctx.strokeStyle = approachGuidance?.aligned
+        ? 'rgba(52, 211, 153, 0.9)'
+        : 'rgba(251, 191, 36, 0.65)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 3]);
+      ctx.beginPath();
+      ctx.moveTo(navProj.x, navProj.y);
+      ctx.lineTo(iafProj.x, iafProj.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
       ctx.restore();
     }
 
@@ -842,6 +888,90 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     }
     lastRenderedRunwaysRef.current = renderedRunways;
 
+    // 6b. Clean Airspace Traffic Tracks & Altitude-Delta Markers (directional chevrons only; zero circles, zero UAVs)
+    const trafficBudget = getAirspaceQualityBudget(effectiveQualityLevel);
+    const visibleTrafficCount = Math.min(airspaceContacts.length, trafficBudget.maxContacts);
+    for (let i = 0; i < visibleTrafficCount; i++) {
+      const tc = airspaceContacts[i];
+      const p = projectGeoToMinimap({
+        lat: tc.lat,
+        lon: tc.lon,
+        centerLat: mapCenterLat,
+        centerLon: mapCenterLon,
+        headingDeg: flight.headingDeg,
+        orientation,
+        rangeMeters,
+        widthPx: cssW,
+        heightPx: cssH,
+      });
+      if (!p.withinBounds) continue;
+
+      const markerColor =
+        tc.proximity === 'alert'
+          ? '#f87171'
+          : tc.proximity === 'advisory'
+          ? '#fbbf24'
+          : '#38bdf8';
+
+      ctx.save();
+      if (trafficBudget.showTrail && tc.trail.length > 0) {
+        ctx.strokeStyle =
+          tc.proximity === 'alert'
+            ? 'rgba(248, 113, 113, 0.55)'
+            : 'rgba(56, 189, 248, 0.35)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        for (let k = 0; k < tc.trail.length; k++) {
+          const tp = projectGeoToMinimap({
+            lat: tc.trail[k].lat,
+            lon: tc.trail[k].lon,
+            centerLat: mapCenterLat,
+            centerLon: mapCenterLon,
+            headingDeg: flight.headingDeg,
+            orientation,
+            rangeMeters,
+            widthPx: cssW,
+            heightPx: cssH,
+          });
+          ctx.lineTo(tp.x, tp.y);
+        }
+        ctx.stroke();
+      }
+
+      const tcRotRad =
+        orientation === 'heading-up'
+          ? ((tc.headingDeg - flight.headingDeg) * Math.PI) / 180
+          : (tc.headingDeg * Math.PI) / 180;
+      ctx.translate(p.x, p.y);
+      ctx.rotate(tcRotRad);
+      ctx.fillStyle = markerColor;
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(0, -5.5);
+      ctx.lineTo(4.2, 4.2);
+      ctx.lineTo(0, 2.0);
+      ctx.lineTo(-4.2, 4.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      if (trafficBudget.showLabels) {
+        ctx.save();
+        ctx.font = 'bold 7.5px monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        const tag = `${tc.callsign} ${tc.altDeltaLabel}`;
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.80)';
+        ctx.fillRect(p.x + 6, p.y - 5.5, tag.length * 4.8 + 4, 10.5);
+        ctx.fillStyle = markerColor;
+        ctx.fillText(tag, p.x + 8, p.y);
+        ctx.restore();
+      }
+    }
+
     // 7. Ownship Aircraft Marker & Forward Track Leader (UAV & circle overlays removed)
     const craftRotRad =
       orientation === 'heading-up' ? 0 : (flight.headingDeg * Math.PI) / 180;
@@ -896,6 +1026,9 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     navAirport,
     activeFlightPlan,
     destinationGuidance,
+    airspaceContacts,
+    approachGuidance,
+    effectiveQualityLevel,
     buildingHotspots,
     tileTrigger,
     activeConfig.activeMapSource,
@@ -1193,6 +1326,20 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
           {mapCenterLat >= 0 ? `${mapCenterLat.toFixed(3)}°N` : `${Math.abs(mapCenterLat).toFixed(3)}°S`},{' '}
           {mapCenterLon >= 0 ? `${mapCenterLon.toFixed(3)}°E` : `${Math.abs(mapCenterLon).toFixed(3)}°W`}
         </div>
+
+        {/* Approach Alignment Hint Strip (shown when within 45km of selected runway) */}
+        {approachGuidance && approachGuidance.distanceMeters <= 45000 && (
+          <div
+            data-testid="minimap-approach-cue"
+            className={`absolute bottom-7 left-1/2 -translate-x-1/2 pointer-events-none px-2 py-0.5 rounded border text-[8px] font-bold whitespace-nowrap shadow ${
+              approachGuidance.aligned
+                ? 'bg-emerald-950/90 border-emerald-400/70 text-emerald-200'
+                : 'bg-slate-950/88 border-sky-400/55 text-sky-200'
+            }`}
+          >
+            {approachGuidance.airportIcao} · {approachGuidance.cueText}
+          </div>
+        )}
       </div>
 
       {/* Footer: Destination Guidance / Nav Target & GeoFSNavMapModal Sync */}

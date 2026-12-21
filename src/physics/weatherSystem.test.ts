@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   DEFAULT_WEATHER_STATE,
   WEATHER_PRESETS,
@@ -8,20 +10,33 @@ import {
   computeIfrVisibilityMeters,
   computeStormLightningFlash,
   computeWeatherShaderParams,
+  createInitialSmoothWeatherVisualState,
   evaluateLowAltitudeSafetyCue,
   formatCompassCardinal,
   resolveDynamicWeatherWind,
   resolveWeatherWind,
   stepAirframeIcing,
+  stepSmoothWeatherTransition,
 } from './weatherSystem';
-import { computeAltitudeWind } from './flightModel';
+import { computeAltitudeWind, computeAtmosphericTurbulence } from './flightModel';
+import { computeEngineAudioProfile } from '../audio/soundEffects';
 
 test('applyWeatherPreset populates coherent cloud, wind, and precipitation configurations', () => {
-  assert.equal(WEATHER_PRESETS.length, 6);
+  assert.equal(WEATHER_PRESETS.length, 8);
   const clear = applyWeatherPreset('clear');
   assert.equal(clear.precipitationType, 'none');
   assert.equal(clear.precipitationIntensity, 0);
   assert.ok(clear.cloudDensity < 0.12);
+
+  const mist = applyWeatherPreset('mist');
+  assert.ok((mist.fogBoost ?? 0) > 0.5);
+  assert.equal(mist.turbulenceLevel, 'calm');
+  assert.equal(mist.windShearLevel, 'off');
+
+  const cloudDeck = applyWeatherPreset('cloud_deck');
+  assert.ok(cloudDeck.cloudDensity >= 0.85);
+  assert.equal(cloudDeck.turbulenceLevel, 'moderate');
+  assert.equal(cloudDeck.windShearLevel, 'moderate');
 
   const storm = applyWeatherPreset('storm');
   assert.equal(storm.mode, 'manual');
@@ -294,4 +309,152 @@ test('evaluateLowAltitudeSafetyCue covers ground silence, high-sink pull-up, gea
   assert.equal(gearDownNormalApproach.gpwsPullUp, false);
   assert.equal(gearDownNormalApproach.lowAltitudeCaution, true);
 });
+
+test('Phase 7/9: turbulenceLevel and windShearLevel overrides scale wind shear and yaw/roll perturbations cleanly', () => {
+  const base = computeAltitudeWind(800, 25);
+  const calmWx = { ...applyWeatherPreset('partly_cloudy'), turbulenceLevel: 'calm' as const, windShearLevel: 'off' as const };
+  const severeWx = { ...applyWeatherPreset('cloud_deck'), turbulenceLevel: 'severe' as const, windShearLevel: 'strong' as const };
+
+  const calmWind = resolveDynamicWeatherWind(base, calmWx, 800, { timeSec: 2.0, aglMeters: 800 });
+  const severeWind = resolveDynamicWeatherWind(base, severeWx, 800, { timeSec: 2.0, aglMeters: 800 });
+
+  assert.equal(calmWind.lowLevelShear, 0);
+  assert.ok(severeWind.lowLevelShear > 0.7);
+  assert.ok(severeWind.shearIntensity > calmWind.shearIntensity + 0.5);
+
+  const turb = computeAtmosphericTurbulence({
+    timeSec: 1.7,
+    altitudeMeters: 900,
+    airSpeedMs: 110,
+    windSpeedMs: severeWind.speedMs,
+    cloudDensity: 0.88,
+    windShearIntensity: severeWind.shearIntensity,
+    isOnGround: false,
+  });
+  assert.ok(turb.intensity > 0.2);
+  assert.ok(typeof turb.yawRateRadS === 'number' && Number.isFinite(turb.yawRateRadS));
+  const cloudTurb = computeAtmosphericTurbulence({
+    timeSec: 1.7,
+    altitudeMeters: 2000,
+    airSpeedMs: 190,
+    windSpeedMs: severeWind.speedMs,
+    cloudDensity: 0.88,
+    windShearIntensity: severeWind.shearIntensity,
+    isOnGround: false,
+  });
+  assert.ok(cloudTurb.intensity > turb.intensity, 'Turbulence inside cloud deck at cruise speed should exceed 900m approach');
+});
+
+test('Phase 7/9: stepSmoothWeatherTransition prevents hard fog pops and cloud-interior blackouts', () => {
+  const s0 = createInitialSmoothWeatherVisualState();
+  const frame1 = stepSmoothWeatherTransition(s0, {
+    dt: 0.016,
+    baseFogDensity: 0.000014,
+    baseHazeColorHex: '#9fd2f9',
+    cloudLitColorHex: '#eef4ff',
+    cloudFogDensityBoost: 0.00075,
+    targetInCloudFactor: 1.0,
+    precipFogFactor: 0.4,
+    stormDarkness: 0.1,
+    visibilityMeters: 950,
+    altitudeMeters: 2100,
+  });
+  // Single frame must transition smoothly without snapping instantly to full density
+  assert.ok(frame1.state.fogDensity > s0.fogDensity);
+  assert.ok(frame1.state.fogDensity < 0.00025);
+  assert.ok(frame1.state.inCloudFactor > 0 && frame1.state.inCloudFactor < 0.2);
+
+  // After ~2s inside cloud, density settles smoothly below blackout cap with positive scatter light
+  let cur = frame1.state;
+  for (let i = 0; i < 120; i++) {
+    cur = stepSmoothWeatherTransition(cur, {
+      dt: 0.016,
+      baseFogDensity: 0.000014,
+      baseHazeColorHex: '#9fd2f9',
+      cloudLitColorHex: '#eef4ff',
+      cloudFogDensityBoost: 0.00075,
+      targetInCloudFactor: 1.0,
+      precipFogFactor: 0.4,
+      stormDarkness: 0.1,
+      visibilityMeters: 950,
+      altitudeMeters: 2100,
+    }).state;
+  }
+  assert.ok(cur.fogDensity > 0.0006 && cur.fogDensity <= 0.00095);
+  assert.ok(cur.ambientScatterBoost > 0.2);
+  assert.ok(cur.farClipScale < 0.65 && cur.farClipScale >= 0.45);
+});
+
+test('Phase 7/9: Web Audio wind filter softens hiss and lifts rumble smoothly inside clouds', () => {
+  const clearAudio = computeEngineAudioProfile({
+    category: 'fighter',
+    throttle: 0.72,
+    speedRatio: 0.55,
+    mach: 0.78,
+    airbrake: false,
+    gearDown: false,
+    aoaDeg: 2.5,
+    turbulenceIntensity: 0.2,
+    isOnGround: false,
+    hasAfterburner: true,
+    reverseThrustActive: false,
+    airDensityRatio: 0.85,
+    isOnPavedRunway: false,
+    rcsActivity: 0,
+    inCloudFactor: 0,
+  });
+  const cloudAudio = computeEngineAudioProfile({
+    category: 'fighter',
+    throttle: 0.72,
+    speedRatio: 0.55,
+    mach: 0.78,
+    airbrake: false,
+    gearDown: false,
+    aoaDeg: 2.5,
+    turbulenceIntensity: 0.2,
+    isOnGround: false,
+    hasAfterburner: true,
+    reverseThrustActive: false,
+    airDensityRatio: 0.85,
+    isOnPavedRunway: false,
+    rcsActivity: 0,
+    inCloudFactor: 1.0,
+  });
+  assert.ok(cloudAudio.windCutoffHz < clearAudio.windCutoffHz, 'In-cloud wind cutoff should soften sharp high-frequency hiss');
+  assert.ok(cloudAudio.windGain > clearAudio.windGain, 'In-cloud humid airflow should gently lift ambient wind rumble');
+});
+
+test('Phase 7/9: cloud and precipitation renderOrder stay strictly below afterburner exhaust flames', () => {
+  const cloudSrc = fs.readFileSync(path.resolve('src/models/volumetricClouds360.ts'), 'utf8');
+  const precipSrc = fs.readFileSync(path.resolve('src/models/precipitationSystem.ts'), 'utf8');
+  const jetSrc = fs.readFileSync(path.resolve('src/models/jetShared.ts'), 'utf8');
+
+  const cloudOrderMatch = cloudSrc.match(/mesh\.renderOrder\s*=\s*(\d+)/);
+  const rainOrderMatch = precipSrc.match(/rainLines\.renderOrder\s*=\s*(\d+)/);
+  const snowOrderMatch = precipSrc.match(/snowPoints\.renderOrder\s*=\s*(\d+)/);
+  const outerOrderMatch = jetSrc.match(/outerMesh\.renderOrder\s*=\s*(\d+)/);
+  const innerOrderMatch = jetSrc.match(/innerMesh\.renderOrder\s*=\s*(\d+)/);
+  const diamondOrderMatch = jetSrc.match(/dMesh\.renderOrder\s*=\s*(\d+)/);
+
+  assert.ok(cloudOrderMatch && rainOrderMatch && snowOrderMatch);
+  assert.ok(outerOrderMatch && innerOrderMatch && diamondOrderMatch);
+
+  const maxWxOrder = Math.max(
+    Number(cloudOrderMatch[1]),
+    Number(rainOrderMatch[1]),
+    Number(snowOrderMatch[1])
+  );
+  const minFlameOrder = Math.min(
+    Number(outerOrderMatch[1]),
+    Number(innerOrderMatch[1]),
+    Number(diamondOrderMatch[1])
+  );
+  assert.ok(
+    minFlameOrder > maxWxOrder,
+    `Expected afterburner flames renderOrder (${minFlameOrder}) > max weather renderOrder (${maxWxOrder})`
+  );
+  assert.equal(/depthWrite:\s*false/.test(cloudSrc), true);
+  assert.equal(/fog\s*=\s*false/.test(jetSrc), true);
+});
+
 

@@ -106,3 +106,95 @@ test('soundEngine master volume clamps cleanly in [0, 1] without throwing in hea
   assert.equal(soundEngine.getVolume(), 0);
   soundEngine.setVolume(initial);
 });
+
+test('dynamicPressureKpa scales slipstream wind rush and cockpit muffles external wind distinctly', async () => {
+  const { computeEngineAudioProfile: calc } = await import('./soundEffects');
+  const common = {
+    category: 'fighter' as const,
+    throttle: 0.85,
+    speedRatio: 0.65,
+    mach: 1.15,
+    airbrake: false,
+    gearDown: false,
+    aoaDeg: 2,
+    turbulenceIntensity: 0,
+    isOnGround: false,
+    hasAfterburner: true,
+    reverseThrustActive: false,
+    airDensityRatio: 0.72,
+    isOnPavedRunway: true,
+    rcsActivity: 0,
+  };
+
+  const lowQExt = calc({ ...common, dynamicPressureKpa: 4, inCockpit: false });
+  const highQExt = calc({ ...common, dynamicPressureKpa: 48, inCockpit: false });
+  const highQCockpit = calc({ ...common, dynamicPressureKpa: 48, inCockpit: true });
+
+  assert.ok(highQExt.windGain > lowQExt.windGain + 0.03);
+  assert.ok(highQExt.windCutoffHz > lowQExt.windCutoffHz + 150);
+  assert.ok(highQCockpit.windGain < highQExt.windGain);
+  assert.ok(highQCockpit.windCutoffHz < highQExt.windCutoffHz);
+});
+
+test('computeFlightAlertState evaluates stall proximity, overspeed, and high-G safely per aircraft envelope', async () => {
+  const { computeFlightAlertState } = await import('./soundEffects');
+
+  const onGround = computeFlightAlertState({
+    isOnGround: true,
+    isStalled: true,
+    aoaDeg: 25,
+    mach: 2.5,
+    maxMach: 2.0,
+    speedKmh: 2800,
+    maxSpeedKmh: 2150,
+    gForce: 9.5,
+    maxSafeG: 9.0,
+  });
+  assert.deepEqual(onGround, {
+    stallActive: false,
+    stallProximity: 0,
+    overspeedActive: false,
+    highGActive: false,
+  });
+
+  const preStall = computeFlightAlertState({
+    isOnGround: false,
+    isStalled: false,
+    aoaDeg: 18,
+    mach: 0.4,
+    maxMach: 2.0,
+    speedKmh: 420,
+    maxSpeedKmh: 2150,
+    gForce: 1.4,
+    maxSafeG: 9.0,
+  });
+  assert.equal(preStall.stallActive, false);
+  assert.ok(preStall.stallProximity > 0.5 && preStall.stallProximity < 1);
+  assert.equal(preStall.overspeedActive, false);
+
+  const a350OverspeedHighG = computeFlightAlertState({
+    isOnGround: false,
+    isStalled: false,
+    aoaDeg: 3,
+    mach: 0.94,
+    maxMach: 0.89,
+    speedKmh: 1010,
+    maxSpeedKmh: 950,
+    gForce: 2.42,
+    maxSafeG: 2.5,
+  });
+  assert.equal(a350OverspeedHighG.overspeedActive, true);
+  assert.equal(a350OverspeedHighG.highGActive, true);
+
+  // Headless mobile lifecycle methods must never throw without AudioContext
+  assert.doesNotThrow(() => {
+    soundEngine.suspend();
+    soundEngine.resume();
+    soundEngine.setStallAlarm(false, 0.72);
+    soundEngine.setOverspeedAlarm(true);
+    soundEngine.setOverspeedAlarm(false);
+    soundEngine.playSonicBoom();
+    soundEngine.playTouchdown(0.8, true);
+  });
+});
+

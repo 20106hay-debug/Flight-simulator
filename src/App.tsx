@@ -87,7 +87,7 @@ import { TouchFlightControls } from './components/TouchFlightControls';
 import { HangarModal } from './components/HangarModal';
 import { MiniMapRadar } from './components/MiniMapRadar';
 import { LiveMinimapPanel } from './components/LiveMinimapPanel';
-import { soundEngine } from './audio/soundEffects';
+import { computeFlightAlertState, soundEngine } from './audio/soundEffects';
 import { optimizeMapLocally, planOfflineAiRoute } from './utils/offlineFlightPlanner';
 import {
   ContinuousSceneryStatus,
@@ -163,10 +163,20 @@ import {
   WeatherState,
   computeIfrVisibilityMeters,
   computeWeatherShaderParams,
+  createInitialSmoothWeatherVisualState,
   evaluateLowAltitudeSafetyCue,
   resolveDynamicWeatherWind,
   resolveWeatherWind,
+  stepSmoothWeatherTransition,
 } from './physics/weatherSystem';
+import {
+  FaultSystemSnapshot,
+  FaultToggles,
+  computeFaultSnapshot,
+  createDefaultFaultToggles,
+  createInitialStructuralThermalState,
+  stepStructuralThermalState,
+} from './physics/faultSystem';
 import {
   FdrBufferSummary,
   FdrTelemetryPoint,
@@ -205,6 +215,16 @@ import {
   computeDestinationGuidance,
   resolveDestinationInput,
 } from './utils/destinationGuidance';
+import {
+  APPROACH_WAYPOINT_PRESETS,
+  AirspaceTrafficContact,
+  ApproachGuidanceResult,
+  buildAirportApproachFixes,
+  computeAirspaceTraffic,
+  computeApproachGuidance,
+  findAirportByIcao,
+  getAirspaceQualityBudget,
+} from './utils/airspaceApproach';
 
 const GOOGLE_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 
@@ -422,11 +442,24 @@ export default function App() {
   const activeDestinationRef = useRef<ActiveDestinationTarget | null>(null);
   const [destinationGuidance, setDestinationGuidance] =
     useState<DestinationGuidanceTelemetry | null>(null);
+  const [airspaceContacts, setAirspaceContacts] = useState<AirspaceTrafficContact[]>([]);
+  const [approachGuidance, setApproachGuidance] = useState<ApproachGuidanceResult | null>(null);
+  const waypointCycleIdxRef = useRef<number>(0);
+  const lastAirspaceUpdateMsRef = useRef<number>(0);
   const latestCoordsRef = useRef<{ lat: number; lon: number; headingDeg: number }>({
     lat: 25.08,
     lon: 121.23,
     headingDeg: 53,
   });
+  // Phase 8 / 9: Structural overload, aero-thermal soak & switchable faults
+  const faultTogglesRef = useRef<FaultToggles>(createDefaultFaultToggles());
+  const structuralThermalRef = useRef(createInitialStructuralThermalState());
+  const [faultSnapshot, setFaultSnapshot] = useState<FaultSystemSnapshot>(() =>
+    computeFaultSnapshot(createDefaultFaultToggles(), createInitialStructuralThermalState(), 0)
+  );
+  const faultSnapshotRef = useRef<FaultSystemSnapshot>(faultSnapshot);
+  faultSnapshotRef.current = faultSnapshot;
+  const lastFaultSigRef = useRef<string>('');
 
   useEffect(() => {
     const unlockAudio = () => {
@@ -1424,6 +1457,7 @@ export default function App() {
           activeQualityPreset = preset;
           geoTerrain.setQualityConfig(preset);
           vfxPool.setParticleBudgetScale(preset.particleCapScale);
+          wingtipVortexRibbons.setQualityScale(preset.particleCapScale);
           lowAltWakeSystem.setParticleBudgetScale(preset.particleCapScale);
           const shadowEnabled = !isSoftwareGl && preset.enableShadows;
           if (renderer.shadowMap.enabled !== shadowEnabled) {
@@ -1729,7 +1763,14 @@ export default function App() {
     const onVisibilityChange = () => {
       if (document.visibilityState !== 'visible') {
         clearDragInteractionState();
+        soundEngine.suspend();
+      } else {
+        soundEngine.resume();
       }
+    };
+    const onPageHide = () => {
+      clearDragInteractionState();
+      soundEngine.suspend();
     };
 
     domEl.addEventListener('mousedown', onMouseDown);
@@ -1743,6 +1784,7 @@ export default function App() {
     domEl.addEventListener('touchend', onTouchEndOrCancel);
     domEl.addEventListener('touchcancel', onTouchEndOrCancel);
     window.addEventListener('blur', clearDragInteractionState);
+    window.addEventListener('pagehide', onPageHide);
     document.addEventListener('visibilitychange', onVisibilityChange);
     cleanups.push(() => {
       domEl.removeEventListener('mousedown', onMouseDown);
@@ -1756,6 +1798,7 @@ export default function App() {
       domEl.removeEventListener('touchend', onTouchEndOrCancel);
       domEl.removeEventListener('touchcancel', onTouchEndOrCancel);
       window.removeEventListener('blur', clearDragInteractionState);
+      window.removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     });
 
@@ -1801,6 +1844,7 @@ export default function App() {
     let tireSkidEmitCooldown = 0;
     let tireSkidSmokeToggle = 0;
     let touchdownCameraJolt = 0;
+    let sonicBoomCameraJolt = 0;
     let cannonShakeTimer = 0;
     let prevScramjetActive = false;
     let prevRcsActive = false;
@@ -1812,6 +1856,7 @@ export default function App() {
     let bellyScrapeCooldown = 0;
     let thunderCooldown = 0;
     let prevInCloudFactor = 0;
+    let smoothWxVisual = createInitialSmoothWeatherVisualState();
     let prevWasCockpit = cameraModeRef.current === 'cockpit';
     let prevCamModeForTransition: CameraViewMode = cameraModeRef.current;
     let lastOpticsBundle: unknown = null;
@@ -1981,9 +2026,11 @@ export default function App() {
         state = _replayFlightState;
 
         soundEngine.setStallAlarm(false);
+        soundEngine.setOverspeedAlarm(false);
         soundEngine.setGpwsAlarm(false);
         soundEngine.setThermalWarning(false);
         soundEngine.setIcingCaution(false);
+        soundEngine.setSystemFaultAlarm('nominal');
         const replayProfile = getAircraftProfile(currentAircraftIdRef.current);
         const replayHasAfterburner = replayProfile.hasAfterburner !== false;
         const replayIsRocket = Boolean(replayProfile.hasRocketEngine);
@@ -2251,7 +2298,9 @@ export default function App() {
             precipitationType: wx.precipitationType,
             precipitationIntensity: wx.precipitationIntensity,
             windShearIntensity: state.windShearIntensity ?? 0,
+            inCloudFactor: prevInCloudFactor,
             icingLevel: state.icingLevel ?? 0,
+            dynamicPressureKpa: state.dynamicPressureKpa ?? 0,
           }
         );
         soundEngine.updateGroundRoll(
@@ -2262,7 +2311,20 @@ export default function App() {
           physics.isOnPavedRunway,
           state.wheelBrakes
         );
-        soundEngine.setStallAlarm(state.isStalled);
+        const maxSafeG = liveAudioProfile.isCivilian ? 2.5 : 9.0;
+        const flightAlerts = computeFlightAlertState({
+          isOnGround: state.isOnGround,
+          isStalled: state.isStalled,
+          aoaDeg: state.aoaDeg,
+          mach: state.mach,
+          maxMach: liveAudioProfile.maxMach,
+          speedKmh: state.speedKmh,
+          maxSpeedKmh: liveAudioProfile.baseStats.maxSpeed,
+          gForce: state.gForce,
+          maxSafeG,
+        });
+        soundEngine.setStallAlarm(flightAlerts.stallActive, flightAlerts.stallProximity);
+        soundEngine.setOverspeedAlarm(flightAlerts.overspeedActive);
         soundEngine.setThermalWarning(
           Boolean(state.thermalWarn) && !state.isOnGround,
           state.thermalLoadRatio ?? 0
@@ -2270,7 +2332,49 @@ export default function App() {
         soundEngine.setIcingCaution(
           (state.icingLevel ?? 0) >= 0.25 && !antiIceRef.current && !state.isOnGround
         );
-        soundEngine.setGForceFeedback(state.gForce, liveAudioProfile.isCivilian ? 2.5 : 9.0);
+        // Phase 8 / 9: Advance structural fatigue & thermal accumulation
+        structuralThermalRef.current = stepStructuralThermalState(structuralThermalRef.current, {
+          dt,
+          isOnGround: state.isOnGround,
+          gForce: state.gForce,
+          maxSafeG,
+          mach: state.mach,
+          dynamicPressureKpa: state.dynamicPressureKpa ?? 0,
+          thermalLoadRatio: state.thermalLoadRatio ?? 0,
+          isCivilian: Boolean(liveAudioProfile.isCivilian),
+        });
+        const nextFaultSnap = computeFaultSnapshot(
+          faultTogglesRef.current,
+          structuralThermalRef.current,
+          state.thermalLoadRatio ?? 0
+        );
+        physics.setFaultConstraints({
+          thrustMult: nextFaultSnap.thrustMult,
+          controlMult: nextFaultSnap.controlMult,
+          flapsLocked: nextFaultSnap.flapsLocked,
+          gearLocked: nextFaultSnap.gearLocked,
+        });
+        soundEngine.setSystemFaultAlarm(
+          state.isOnGround ? 'nominal' : nextFaultSnap.alertLevel
+        );
+        (window as unknown as { __flightFaultDiag?: Record<string, unknown> }).__flightFaultDiag = {
+          alertLevel: nextFaultSnap.alertLevel,
+          thrustMult: nextFaultSnap.thrustMult,
+          controlMult: nextFaultSnap.controlMult,
+          fatigueRatio: nextFaultSnap.fatigueRatio,
+          thermalAccumRatio: nextFaultSnap.thermalAccumRatio,
+          flapsLocked: nextFaultSnap.flapsLocked,
+          gearLocked: nextFaultSnap.gearLocked,
+          damagedParts: nextFaultSnap.damagedParts.map((p) => `${p.id}:${p.lossPct}%`),
+          hasActiveIssue: nextFaultSnap.hasActiveIssue,
+        };
+        const faultSig = `${nextFaultSnap.alertLevel}|${nextFaultSnap.hasActiveIssue ? 1 : 0}|${nextFaultSnap.thrustMult}|${nextFaultSnap.controlMult}|${nextFaultSnap.flapsLocked ? 1 : 0}|${nextFaultSnap.gearLocked ? 1 : 0}|${Math.round(nextFaultSnap.fatigueRatio * 100)}|${Math.round(nextFaultSnap.thermalAccumRatio * 100)}|${nextFaultSnap.damagedParts.map((p) => `${p.id}:${p.lossPct}`).join(',')}`;
+        if (faultSig !== lastFaultSigRef.current) {
+          lastFaultSigRef.current = faultSig;
+          faultSnapshotRef.current = nextFaultSnap;
+          setFaultSnapshot(nextFaultSnap);
+        }
+        soundEngine.setGForceFeedback(state.gForce, maxSafeG);
         const lowAltCue = evaluateLowAltitudeSafetyCue({
           isOnGround: state.isOnGround,
           gearDown: state.gearDown,
@@ -2368,6 +2472,7 @@ export default function App() {
 
         if (state.justSonicBoom && sonicBoomCooldown <= 0) {
           sonicBoomCooldown = 4.0;
+          sonicBoomCameraJolt = 0.65;
           soundEngine.playSonicBoom();
           vfxPool.spawnShockwave(_activeOrigin, _activeOrigin, _activeJetQuat);
           showHudNotice('💥 SONIC BOOM! 突破音障 MACH 1.0+', 'sky', 3200);
@@ -2448,12 +2553,15 @@ export default function App() {
       hemiLight.color.set(atmo.hemiSkyColorHex);
       hemiLight.groundColor.set(atmo.hemiGroundColorHex);
       hemiLight.intensity = atmo.hemiIntensity;
-      ambientFill.intensity = atmo.ambientIntensity;
+      ambientFill.intensity = atmo.ambientIntensity + smoothWxVisual.ambientScatterBoost;
       scene.environmentIntensity =
-        activeQualityPreset.effectiveLevel === 'LOW' || !activeQualityPreset.enableHeavyPost
-          ? 0
-          : atmo.environmentIntensity;
-      sunLight.castShadow = !isSoftwareGl && timeOfDayRef.current !== 'night';
+        activeQualityPreset.effectiveLevel === 'LOW'
+          ? 0.22
+          : !activeQualityPreset.enableHeavyPost
+            ? atmo.environmentIntensity * 0.72
+            : atmo.environmentIntensity;
+      sunLight.castShadow =
+        !isSoftwareGl && activeQualityPreset.enableShadows && timeOfDayRef.current !== 'night';
 
       if (timeOfDayRef.current === 'noon') {
         const suborbitalStarBoost = Math.max(0, Math.min(1, (state.altitudeMeters - 18000) / 34000));
@@ -2480,7 +2588,8 @@ export default function App() {
       const cloudDayOpacity =
         timeOfDayRef.current === 'night' ? 0.24 : timeOfDayRef.current === 'sunset' ? 0.58 : 0.64;
       const wxCloudScale = 0.16 + postWx.cloudCoverage * 1.18;
-      let effectiveCloudOpacity = Math.min(0.95, cloudDayOpacity * wxCloudScale);
+      const globalCloudPresetScale = 0.55 + 0.45 * activeQualityPreset.cloudDensityScale;
+      let effectiveCloudOpacity = Math.min(0.95, cloudDayOpacity * wxCloudScale * globalCloudPresetScale);
       let terrainVisible = false;
       let earthOpacity = 1.0;
 
@@ -2492,7 +2601,7 @@ export default function App() {
         effectiveCloudOpacity = 0;
         terrainVisible = false;
       } else if (isMapBg) {
-        earthOpacity = orbitalBlend * 0.94;
+        earthOpacity = Math.min(1.0, orbitalBlend * 1.05);
         earthMesh.visible = orbitalBlend > 0.02;
         const showAtmosphereInBg =
           activeQualityPreset.enableAtmosphereHalo &&
@@ -2503,7 +2612,8 @@ export default function App() {
           atmosphereMesh.userData.setSunDir?.(_sunDir);
         }
         cloudsMesh.visible = orbitalBlend > 0.06 && postWx.cloudCoverage > 0.03;
-        effectiveCloudOpacity = orbitalBlend * Math.min(0.95, cloudDayOpacity * wxCloudScale);
+        effectiveCloudOpacity =
+          orbitalBlend * Math.min(0.95, cloudDayOpacity * wxCloudScale * globalCloudPresetScale);
         terrainVisible = false;
       } else {
         earthOpacity = 1.0;
@@ -2517,7 +2627,7 @@ export default function App() {
           atmosphereMesh.userData.setSunDir?.(_sunDir);
         }
         cloudsMesh.visible = postWx.cloudCoverage > 0.03;
-        effectiveCloudOpacity = Math.min(0.95, cloudDayOpacity * wxCloudScale);
+        effectiveCloudOpacity = Math.min(0.95, cloudDayOpacity * wxCloudScale * globalCloudPresetScale);
       }
 
       sceneFog.color.set(atmo.hazeColorHex);
@@ -2610,9 +2720,46 @@ export default function App() {
         visible: clouds360Visible,
         opacityScale: clouds360OpacityScale,
         densityScale: activeQualityPreset.cloudDensityScale,
+        qualityLevel: activeQualityPreset.effectiveLevel,
       });
-      sceneFog.density = atmo.fogDensity + (clouds360Visible ? cloud360Immersion.fogDensityBoost : 0);
-      prevInCloudFactor = clouds360Visible ? cloud360Immersion.inCloudFactor : 0;
+      const rawInCloudFactor = clouds360Visible ? cloud360Immersion.inCloudFactor : 0;
+      const rawCloudFogBoost = clouds360Visible ? cloud360Immersion.fogDensityBoost : 0;
+      const smoothVisMeters = computeIfrVisibilityMeters(postWx, rawInCloudFactor, state.altitudeMeters);
+      const wxStep = stepSmoothWeatherTransition(smoothWxVisual, {
+        dt: isReplaying && !replayPlayingRef.current ? 0 : dt,
+        baseFogDensity: atmo.fogDensity,
+        baseHazeColorHex: atmo.hazeColorHex,
+        cloudLitColorHex: atmo.cloudLitColorHex,
+        cloudFogDensityBoost: rawCloudFogBoost,
+        targetInCloudFactor: rawInCloudFactor,
+        precipFogFactor: postWx.precipFogFactor,
+        stormDarkness: postWx.stormDarkness,
+        visibilityMeters: smoothVisMeters,
+        altitudeMeters: state.altitudeMeters,
+      });
+      smoothWxVisual = wxStep.state;
+      sceneFog.color.set(wxStep.fogColorHex);
+      sceneFog.density = smoothWxVisual.fogDensity;
+      prevInCloudFactor = smoothWxVisual.inCloudFactor;
+      if (typeof window !== 'undefined' && hudUpdateCounter % 4 === 0) {
+        const afterburnerOrders = (jetBundleRef.current?.afterburnerFlames ?? []).map((m) => m.renderOrder);
+        (window as unknown as { __flightWxDiag?: Record<string, unknown> }).__flightWxDiag = {
+          preset: wx.preset,
+          fogDensity: Number(smoothWxVisual.fogDensity.toFixed(6)),
+          fogColorHex: wxStep.fogColorHex,
+          inCloudFactor: Number(smoothWxVisual.inCloudFactor.toFixed(3)),
+          ambientScatterBoost: Number(smoothWxVisual.ambientScatterBoost.toFixed(3)),
+          farClipScale: Number(smoothWxVisual.farClipScale.toFixed(3)),
+          visibilityMeters: smoothVisMeters,
+          windShearIntensity: Number((altWind.shearIntensity ?? 0).toFixed(3)),
+          qualityLevel: activeQualityPreset.effectiveLevel,
+          cloudRenderOrder: volumetricClouds360.mesh.renderOrder,
+          precipRenderOrder: precipSystem.group.children.map((c) => c.renderOrder),
+          afterburnerRenderOrders: afterburnerOrders,
+          clouds360Visible,
+          cloudInstanceCount: volumetricClouds360.instances.length,
+        };
+      }
       thunderCooldown = Math.max(0, thunderCooldown - dt);
       if (!isReplaying && postWx.lightningFlash > 0.78 && thunderCooldown <= 0) {
         soundEngine.playDistantThunder(0.55 + wx.precipitationIntensity * 0.45);
@@ -2640,6 +2787,7 @@ export default function App() {
         daylightFactor: atmo.daylightFactor,
         inCockpit: activeCamModeForWx === 'cockpit',
         densityScale: activeQualityPreset.vfxDensityScale,
+        qualityLevel: activeQualityPreset.effectiveLevel,
       });
 
       const horizonDistSq = (isMap3d ? 28000 : 260000) * (isMap3d ? 28000 : 260000);
@@ -2696,6 +2844,12 @@ export default function App() {
         postWx.cloudCoverage > 0.42 || postWx.stormDarkness > 0.12 || postWx.snowCover > 0.12;
       skyDome.mesh.visible = !isMap3d || showSkyOverlayIn3d;
       if (skyDome.mesh.visible) {
+        const skyCloudOctaves =
+          activeQualityPreset.effectiveLevel === 'LOW'
+            ? 3
+            : activeQualityPreset.effectiveLevel === 'MED'
+              ? 4
+              : 5;
         skyDome.update(
           _earthUp,
           _sunDir,
@@ -2704,7 +2858,8 @@ export default function App() {
           isMap3d || (isMapBg && orbitalBlend < 0.85),
           elapsedSec,
           cloudWindUv,
-          cloudWeatherArg
+          cloudWeatherArg,
+          skyCloudOctaves
         );
       }
 
@@ -2763,6 +2918,13 @@ export default function App() {
         _exhaustGroundClearance.cgHeightAboveGroundM =
           state.altitudeMeters * exhaustSlopeCos + effectiveDrop;
         const liveAirDensity = state.airDensityRatio ?? computeAtmosphere(state.altitudeMeters).densityRatio;
+        const exhaustDiamondCap =
+          activeQualityPreset.effectiveLevel === 'LOW'
+            ? 3
+            : activeQualityPreset.effectiveLevel === 'MED'
+              ? 4
+              : 5;
+        group.userData.setExhaustDiamondCap?.(exhaustDiamondCap);
         updateExhaust(
           state.throttle,
           state.mach,
@@ -3445,6 +3607,9 @@ export default function App() {
             speedKmh: state.speedKmh,
             isOnPavedRunway: isReplaying ? true : physics.isOnPavedRunway,
             touchdownJolt: touchdownCameraJolt,
+            aoaDeg: state.aoaDeg,
+            isStalled: state.isStalled,
+            sonicBoomImpulse: sonicBoomCameraJolt,
             cannonRecoilTimer: cannonShakeTimer,
             freeLookYawOffset: yawOffset,
             freeLookPitchOffset: pitchOffset,
@@ -3512,6 +3677,9 @@ export default function App() {
         const groundRollVib = mode === 'chase' ? chaseCamState.groundRollVibAmp : 0;
         if (touchdownCameraJolt > 0) {
           touchdownCameraJolt = Math.max(0, touchdownCameraJolt - dt * 1.6);
+        }
+        if (sonicBoomCameraJolt > 0) {
+          sonicBoomCameraJolt = Math.max(0, sonicBoomCameraJolt - dt * 1.45);
         }
         if (cannonShakeTimer > 0) {
           cannonShakeTimer = Math.max(0, cannonShakeTimer - dt);
@@ -3972,6 +4140,35 @@ export default function App() {
               setDestinationGuidance(nextGuidance);
             }
           }
+          const approachTargetApt =
+            findAirportByIcao(currentDestTarget?.icao) ?? navAirportRef.current;
+          if (approachTargetApt) {
+            setApproachGuidance(
+              computeApproachGuidance({
+                aircraftLat: state.latitude,
+                aircraftLon: state.longitude,
+                aircraftAltMeters: state.altitudeMeters,
+                aircraftHeadingDeg: state.headingDeg,
+                groundSpeedMs: state.speedKmh / 3.6,
+                airport: approachTargetApt,
+              })
+            );
+          } else {
+            setApproachGuidance(null);
+          }
+          const airspaceBudget = getAirspaceQualityBudget(effectiveQualityLevelRef.current);
+          if (now - lastAirspaceUpdateMsRef.current >= airspaceBudget.updateIntervalMs) {
+            lastAirspaceUpdateMsRef.current = now;
+            setAirspaceContacts(
+              computeAirspaceTraffic({
+                aircraftLat: state.latitude,
+                aircraftLon: state.longitude,
+                aircraftAltMeters: state.altitudeMeters,
+                timeSec: simClockSecRef.current,
+                qualityLevel: effectiveQualityLevelRef.current,
+              })
+            );
+          }
         }
       }
       if (mode === 'cockpit') {
@@ -4361,10 +4558,26 @@ export default function App() {
     });
   }, [applyMapPreferencesNow]);
 
-  const handleSetNavWaypoint = useCallback((airport: AirportInfo) => {
-    setNavAirport(airport);
-    setIsNavMapOpen(false);
-  }, []);
+  const handleSetNavWaypoint = useCallback(
+    (airport: AirportInfo) => {
+      setNavAirport(airport);
+      navAirportRef.current = airport;
+      const syncedTarget: ActiveDestinationTarget = {
+        name: `${airport.icao} ${airport.city}`,
+        lat: airport.lat,
+        lon: airport.lon,
+        icao: airport.icao,
+        queryText: airport.icao,
+      };
+      activeDestinationRef.current = syncedTarget;
+      const { lat: oLat, lon: oLon, headingDeg } = latestCoordsRef.current;
+      const g = computeDestinationGuidance(oLat, oLon, headingDeg, syncedTarget);
+      setDestinationGuidance(g);
+      waypointCycleIdxRef.current = 0;
+      setIsNavMapOpen(false);
+    },
+    []
+  );
 
   const handleLaunchAiRoute = useCallback(
     async (params: {
@@ -4701,18 +4914,93 @@ export default function App() {
 
   const handleToggleGear = useCallback(() => {
     if (!physicsRef.current) return;
+    if (faultSnapshotRef.current.gearLocked && !physicsRef.current.gearDown) {
+      showHudNotice('⚠️ 起落架故障鎖死，請準備機腹迫降或點擊「全面維修」', 'red', 3200);
+      return;
+    }
     const nextGear = physicsRef.current.toggleGear();
     soundEngine.playGearActuation(nextGear);
     setFlightSurfaces((prev) => ({ ...prev, gearDown: nextGear }));
-  }, []);
+  }, [showHudNotice]);
 
   const handleStepFlaps = useCallback(() => {
     if (!physicsRef.current) return;
+    if (faultSnapshotRef.current.flapsLocked) {
+      showHudNotice('⚠️ 襟翼卡滯無法調整，請提高進場空速或點擊「全面維修」', 'amber', 3200);
+      return;
+    }
     const nextLevel = ((flightSurfaces.flapsLevel + 1) % 4) as 0 | 1 | 2 | 3;
     physicsRef.current.setFlaps(nextLevel);
     soundEngine.playFlapActuation();
     setFlightSurfaces((prev) => ({ ...prev, flapsLevel: nextLevel }));
-  }, [flightSurfaces.flapsLevel]);
+  }, [flightSurfaces.flapsLevel, showHudNotice]);
+
+  const syncFaultSnapshotNow = useCallback((heatRatio: number) => {
+    const nextSnap = computeFaultSnapshot(
+      faultTogglesRef.current,
+      structuralThermalRef.current,
+      heatRatio
+    );
+    physicsRef.current?.setFaultConstraints({
+      thrustMult: nextSnap.thrustMult,
+      controlMult: nextSnap.controlMult,
+      flapsLocked: nextSnap.flapsLocked,
+      gearLocked: nextSnap.gearLocked,
+    });
+    faultSnapshotRef.current = nextSnap;
+    lastFaultSigRef.current = `${nextSnap.alertLevel}|${nextSnap.hasActiveIssue ? 1 : 0}|${nextSnap.thrustMult}|${nextSnap.controlMult}|${nextSnap.flapsLocked ? 1 : 0}|${nextSnap.gearLocked ? 1 : 0}|${Math.round(nextSnap.fatigueRatio * 100)}|${Math.round(nextSnap.thermalAccumRatio * 100)}|${nextSnap.damagedParts.map((p) => `${p.id}:${p.lossPct}`).join(',')}`;
+    setFaultSnapshot(nextSnap);
+    (window as unknown as { __flightFaultDiag?: Record<string, unknown> }).__flightFaultDiag = {
+      alertLevel: nextSnap.alertLevel,
+      thrustMult: nextSnap.thrustMult,
+      controlMult: nextSnap.controlMult,
+      fatigueRatio: nextSnap.fatigueRatio,
+      thermalAccumRatio: nextSnap.thermalAccumRatio,
+      flapsLocked: nextSnap.flapsLocked,
+      gearLocked: nextSnap.gearLocked,
+      damagedParts: nextSnap.damagedParts.map((p) => `${p.id}:${p.lossPct}%`),
+      hasActiveIssue: nextSnap.hasActiveIssue,
+    };
+    return nextSnap;
+  }, []);
+
+  const handleToggleFault = useCallback(
+    (key: keyof FaultToggles) => {
+      const next = {
+        ...faultTogglesRef.current,
+        [key]: !faultTogglesRef.current[key],
+      };
+      faultTogglesRef.current = next;
+      const snap = syncFaultSnapshotNow(flightState.thermalLoadRatio ?? 0);
+      if (flightState.isOnGround) {
+        soundEngine.setSystemFaultAlarm('nominal');
+      } else {
+        soundEngine.setSystemFaultAlarm(snap.alertLevel);
+      }
+      const labelMap: Record<keyof FaultToggles, string> = {
+        engineLimited: '單發推力受限',
+        flapsJammed: '襟翼卡滯',
+        gearStuck: '起落架無法放下',
+        hydraulicLag: '液壓反應遲緩',
+      };
+      showHudNotice(
+        next[key] ? `⚠️ 已啟用故障：${labelMap[key]}` : `✅ 已解除故障：${labelMap[key]}`,
+        next[key] ? 'amber' : 'emerald',
+        2600
+      );
+    },
+    [flightState.isOnGround, flightState.thermalLoadRatio, showHudNotice, syncFaultSnapshotNow]
+  );
+
+  const handleRepairAll = useCallback(() => {
+    faultTogglesRef.current = createDefaultFaultToggles();
+    structuralThermalRef.current = createInitialStructuralThermalState();
+    physicsRef.current?.resetFaultConstraints();
+    soundEngine.setSystemFaultAlarm('nominal');
+    soundEngine.setThermalWarning(false, 0);
+    syncFaultSnapshotNow(0);
+    showHudNotice('🛠️ 已完成全面維修與熱負荷重置，所有系統恢復正常', 'emerald', 3000);
+  }, [showHudNotice, syncFaultSnapshotNow]);
 
   const handleToggleWheelBrakes = useCallback(() => {
     if (!physicsRef.current) return;
@@ -4743,6 +5031,12 @@ export default function App() {
         };
       }
       activeDestinationRef.current = resolved;
+      const matchedApt = findAirportByIcao(resolved.icao);
+      if (matchedApt) {
+        setNavAirport(matchedApt);
+        navAirportRef.current = matchedApt;
+        waypointCycleIdxRef.current = 0;
+      }
       const initialGuidance = computeDestinationGuidance(
         originLat,
         originLon,
@@ -4766,6 +5060,8 @@ export default function App() {
   const handleClearDestination = useCallback(() => {
     activeDestinationRef.current = null;
     setDestinationGuidance(null);
+    setApproachGuidance(null);
+    waypointCycleIdxRef.current = 0;
     if (typeof window !== 'undefined') {
       (
         window as unknown as {
@@ -4774,6 +5070,56 @@ export default function App() {
       ).__flightDestGuidance = null;
     }
     showHudNotice('🧭 已清除目的地指向', 'amber', 2000);
+  }, [showHudNotice]);
+
+  const handleNextWaypoint = useCallback(() => {
+    const { lat: oLat, lon: oLon, headingDeg } = latestCoordsRef.current;
+    const activePlan = aiFlightPlanRef.current;
+    const currentApt = navAirportRef.current;
+    const routeList: ActiveDestinationTarget[] =
+      activePlan && activePlan.waypoints.length > 0
+        ? activePlan.waypoints.map((wp) => ({
+            name: wp.name,
+            lat: wp.lat,
+            lon: wp.lon,
+            icao: activePlan.destination.icao,
+            queryText: wp.name,
+          }))
+        : currentApt
+        ? buildAirportApproachFixes(currentApt).map((fx) => ({
+            name: fx.label,
+            lat: fx.lat,
+            lon: fx.lon,
+            icao: fx.icao,
+            queryText: fx.label,
+          }))
+        : APPROACH_WAYPOINT_PRESETS.map((wp) => ({
+            name: wp.label,
+            lat: wp.lat,
+            lon: wp.lon,
+            icao: wp.icao,
+            queryText: wp.icao || wp.label,
+          }));
+    if (routeList.length === 0) return;
+    const nextIdx = waypointCycleIdxRef.current % routeList.length;
+    waypointCycleIdxRef.current = (nextIdx + 1) % routeList.length;
+    const nextTarget = routeList[nextIdx];
+    activeDestinationRef.current = nextTarget;
+    const matchedApt = findAirportByIcao(nextTarget.icao);
+    if (matchedApt) {
+      setNavAirport(matchedApt);
+      navAirportRef.current = matchedApt;
+    }
+    const g = computeDestinationGuidance(oLat, oLon, headingDeg, nextTarget);
+    setDestinationGuidance(g);
+    if (typeof window !== 'undefined') {
+      (
+        window as unknown as {
+          __flightDestGuidance?: DestinationGuidanceTelemetry | null;
+        }
+      ).__flightDestGuidance = g;
+    }
+    showHudNotice(`📍 切換航點：${nextTarget.name}`, 'sky', 2400);
   }, [showHudNotice]);
 
   // Flight Data Recorder (FDR) Replay Handlers
@@ -5052,12 +5398,15 @@ export default function App() {
           activeAchievement={activeAchievement}
           onDismissAchievement={dismissActiveAchievement}
           cockpitOptics={cockpitOptics}
+          destinationGuidance={destinationGuidance}
+          faultSnapshot={faultSnapshot}
           onReturnToBase={handleReturnToBase}
           miniMapSlot={
             <MiniMapRadar
               flight={flightState}
               waypointRings={waypointRingsList}
               destinationGuidance={destinationGuidance}
+              airspaceContacts={airspaceContacts}
               embedded
             />
           }
@@ -5189,6 +5538,11 @@ export default function App() {
           destinationGuidance={destinationGuidance}
           onSetDestination={handleSetDestination}
           onClearDestination={handleClearDestination}
+          onNextWaypoint={handleNextWaypoint}
+          approachGuidance={approachGuidance}
+          faultSnapshot={faultSnapshot}
+          onToggleFault={handleToggleFault}
+          onRepairAll={handleRepairAll}
           thermalTelemetry={{
             mach: flightState.mach,
             skinTempCelsius: flightState.skinTempCelsius ?? flightState.oatCelsius ?? 15,
@@ -5233,6 +5587,9 @@ export default function App() {
           navAirport={navAirport}
           activeFlightPlan={activeFlightPlan}
           destinationGuidance={destinationGuidance}
+          airspaceContacts={airspaceContacts}
+          approachGuidance={approachGuidance}
+          effectiveQualityLevel={effectiveQualityLevel}
           dynamicBuildings={minimapBuildings}
           streamedSectorCount={sceneryStatus?.cachedSectors ?? 0}
           autoEnhanceEnabled={autoMapEnhance}
@@ -5243,7 +5600,27 @@ export default function App() {
           onResetMapPrefsToAuto={handleResetMapPrefsToAuto}
           onSelectNavAirport={(apt) => {
             setNavAirport(apt);
+            navAirportRef.current = apt;
             setNavModalInitialIcao(apt.icao);
+            const syncedTarget: ActiveDestinationTarget = {
+              name: `${apt.icao} ${apt.city}`,
+              lat: apt.lat,
+              lon: apt.lon,
+              icao: apt.icao,
+              queryText: apt.icao,
+            };
+            activeDestinationRef.current = syncedTarget;
+            const { lat: oLat, lon: oLon, headingDeg } = latestCoordsRef.current;
+            const g = computeDestinationGuidance(oLat, oLon, headingDeg, syncedTarget);
+            setDestinationGuidance(g);
+            if (typeof window !== 'undefined') {
+              (
+                window as unknown as {
+                  __flightDestGuidance?: DestinationGuidanceTelemetry | null;
+                }
+              ).__flightDestGuidance = g;
+            }
+            waypointCycleIdxRef.current = 0;
             showHudNotice(`🧭 小地圖設定目標航點：${apt.icao} ${apt.city}`, 'emerald', 2400);
           }}
           onOpenFullNavMap={(icao) => {
@@ -5391,6 +5768,8 @@ export default function App() {
           destinationGuidance={destinationGuidance}
           onSetDestination={handleSetDestination}
           onClearDestination={handleClearDestination}
+          onNextWaypoint={handleNextWaypoint}
+          approachGuidance={approachGuidance}
           onClose={() => setIsAutopilotPanelOpen(false)}
         />
       )}

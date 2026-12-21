@@ -277,6 +277,51 @@ export function computeNozzlePetalPitch(throttle: number): number {
   return Number((-0.25 + thr * 0.14 + abOpen * 0.15).toFixed(4));
 }
 
+/**
+ * Dynamic hydraulic/aerodynamic blowback stiffness factor for primary control surfaces.
+ * Keeps full 1.0 deflection authority at subsonic/approach speeds and smoothly stiffens
+ * under high supersonic dynamic pressure to prevent unrealistic full-throw flapping.
+ */
+export function computeControlSurfaceBlowbackScale(
+  mach: number,
+  airDensityRatio: number = 1.0
+): number {
+  const m = Math.max(0, Number.isFinite(mach) ? mach : 0.65);
+  const rho = Math.max(0, Math.min(1.5, Number.isFinite(airDensityRatio) ? airDensityRatio : 1.0));
+  // Effective dynamic pressure proxy relative to sea-level M=0.72
+  const qProxy = m * m * rho;
+  const excessQ = Math.max(0, qProxy - 0.52);
+  return Number(Math.max(0.56, Math.min(1.0, 1.0 - excessQ * 0.14)).toFixed(4));
+}
+
+export interface NozzleThermalEmissiveSpec {
+  colorHex: string;
+  intensity: number;
+}
+
+/**
+ * Computes heat-tempered convergent-divergent nozzle throat glow color & intensity.
+ * Shifts smoothly from dark cherry-red (low power) -> amber-orange (MIL) -> incandescent white-gold (AB),
+ * or cool ionized blue-violet -> cyan-white for hypersonic engines.
+ */
+export function computeNozzleThermalEmissive(
+  throttle: number,
+  isHypersonic: boolean = false
+): NozzleThermalEmissiveSpec {
+  const thr = Math.max(0, Math.min(1, Number.isFinite(throttle) ? throttle : 0));
+  const abFactor = Math.max(0, Math.min(1, (thr - 0.72) / 0.28));
+  const intensity = Number((0.06 + thr * 0.34 + abFactor * 1.48).toFixed(4));
+  if (isHypersonic) {
+    if (abFactor > 0.35) return { colorHex: '#bae6fd', intensity };
+    if (thr > 0.55) return { colorHex: '#38bdf8', intensity };
+    return { colorHex: '#6366f1', intensity };
+  }
+  if (abFactor > 0.5) return { colorHex: '#ffedd5', intensity };
+  if (abFactor > 0.05) return { colorHex: '#fb923c', intensity };
+  if (thr > 0.45) return { colorHex: '#ea580c', intensity };
+  return { colorHex: '#7c2d12', intensity };
+}
+
 export function computeGearDoorOpenFraction(gearProgress: number): number {
   const p = Math.max(0, Math.min(1, Number.isFinite(gearProgress) ? gearProgress : 0));
   const c = Math.max(0, Math.min(1, p / 0.34));
@@ -772,12 +817,18 @@ export function createRealisticExhaustSystem(
     glowDisc.frustumCulled = false;
     nozzleGroup.add(glowDisc);
 
+    const nozzlePbr = getAircraftSurfacePbrMaps('titanium-nozzle');
     const irisMat = new THREE.MeshStandardMaterial({
-      color: '#1e293b',
+      color: '#283244',
+      normalMap: nozzlePbr.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: nozzlePbr.roughnessMap,
+      metalnessMap: nozzlePbr.metalnessMap,
       emissive: primaryColorHex,
       emissiveIntensity: 0.2,
-      metalness: 0.9,
-      roughness: 0.26,
+      metalness: 0.96,
+      roughness: 0.78,
+      envMapIntensity: 1.75,
     });
     const irisRing = new THREE.Mesh(
       new THREE.TorusGeometry(spec.radius * 0.92, Math.max(0.03, spec.radius * 0.085), 8, 20),
@@ -903,7 +954,7 @@ export function createRealisticExhaustSystem(
   });
   const mainVaporMesh = new THREE.Mesh(buildParabolicVaporBell(0.45, 3.9, 3.6), mainVaporMat);
   mainVaporMesh.position.set(0, 0.12, avgZ * 0.05);
-  mainVaporMesh.renderOrder = 5;
+  mainVaporMesh.renderOrder = 6;
   mainVaporMesh.frustumCulled = false;
   mainVaporMesh.visible = false;
   parent.add(mainVaporMesh);
@@ -918,7 +969,7 @@ export function createRealisticExhaustSystem(
   });
   const aftVaporMesh = new THREE.Mesh(buildParabolicVaporBell(0.38, 2.35, 2.1), aftVaporMat);
   aftVaporMesh.position.set(0, 0.08, avgZ * 0.52);
-  aftVaporMesh.renderOrder = 5;
+  aftVaporMesh.renderOrder = 6;
   aftVaporMesh.frustumCulled = false;
   aftVaporMesh.visible = false;
   parent.add(aftVaporMesh);
@@ -934,10 +985,23 @@ export function createRealisticExhaustSystem(
   );
   const shockDiscMesh = new THREE.Mesh(new THREE.RingGeometry(0.9, 3.7, 32), shockDiscMat);
   shockDiscMesh.position.set(0, 0.12, avgZ * 0.08);
-  shockDiscMesh.renderOrder = 5;
+  shockDiscMesh.renderOrder = 6;
   shockDiscMesh.frustumCulled = false;
   shockDiscMesh.visible = false;
   parent.add(shockDiscMesh);
+
+  let maxVisibleDiamonds = 5;
+  parent.userData.setExhaustDiamondCap = (cap: number) => {
+    const clamped = Math.max(1, Math.min(5, Math.round(Number.isFinite(cap) ? cap : 5)));
+    if (clamped !== maxVisibleDiamonds) {
+      maxVisibleDiamonds = clamped;
+      for (const rt of runtimes) {
+        for (let i = maxVisibleDiamonds; i < rt.diamonds.length; i++) {
+          rt.diamonds[i].mesh.visible = false;
+        }
+      }
+    }
+  };
 
   const _nozzlePosInGroup = new THREE.Vector3();
   const _plumeDirInGroup = new THREE.Vector3();
@@ -1085,12 +1149,14 @@ export function createRealisticExhaustSystem(
       rt.glowDiscMat.opacity = 0.18 + thr * 0.42 + abFactor * 0.4;
       const irisScale = 0.78 + thr * 0.22 + abFactor * 0.18;
       rt.irisRing.scale.set(irisScale, irisScale, 1);
-      rt.irisMat.emissiveIntensity = thr * 0.35 + abFactor * 1.45;
+      const thermalEmissive = computeNozzleThermalEmissive(thr, isHypersonic);
+      rt.irisMat.emissive.set(thermalEmissive.colorHex);
+      rt.irisMat.emissiveIntensity = thermalEmissive.intensity;
 
       const diamondVacSoften = 1.0 - vacuumExpansion * 0.45;
       for (let i = 0; i < rt.diamonds.length; i++) {
         const d = rt.diamonds[i];
-        const visible = abFactor > 0.05 && diamondVacSoften > 0.15;
+        const visible = i < maxVisibleDiamonds && abFactor > 0.05 && diamondVacSoften > 0.15;
         d.mesh.visible = visible;
         if (visible) {
           const pulse = 0.86 + 0.14 * Math.sin(timeSec * 64.0 + i * 1.4);

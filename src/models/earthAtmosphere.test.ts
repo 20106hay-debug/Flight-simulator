@@ -1,9 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { computeAtmosphereLightingState, createAtmosphereGlowMesh, createSkyDomeMesh } from './earthAtmosphere';
+import {
+  computeAtmosphereLightingState,
+  createAtmosphereGlowMesh,
+  createSkyDomeMesh,
+  createStarfield,
+  createVolumetricCloudLayerMesh,
+} from './earthAtmosphere';
 import { GLOBAL_AIRPORTS } from '../data/globalAirports';
 import { latLonToVector3 } from './runwayModel';
+import { EARTH_RADIUS } from '../physics/flightModel';
 
 test('computeAtmosphereLightingState maintains consistent local tangent sun elevation globally across Noon, Sunset, and Night', () => {
   const sampleIcaos = ['RCTP', 'KJFK', 'EGLL', 'YSSY'];
@@ -78,4 +85,52 @@ test('high-altitude Kármán line atmosphere sharpens solar contrast, zeroes vac
   skyDome.update(up, sunVec, 102000, 'noon', false, 2.5);
   const mat = skyDome.mesh.material as THREE.ShaderMaterial;
   assert.ok(mat.uniforms.uSpaceRatio.value > 0.98);
+});
+
+test('renderOrder depth hierarchy keeps starfield, skyDome, Earth, Rayleigh limb, and clouds strictly behind afterburner layers', () => {
+  const stars = createStarfield();
+  const skyDome = createSkyDomeMesh();
+  const atmoLimb = createAtmosphereGlowMesh();
+  const cloudLayer = createVolumetricCloudLayerMesh(new THREE.Texture());
+
+  assert.ok(stars.renderOrder < skyDome.mesh.renderOrder, 'starfield must render before skyDome');
+  assert.ok(skyDome.mesh.renderOrder < -3, 'skyDome must render behind planet Earth (-3)');
+  assert.equal(atmoLimb.children[0].renderOrder, -2, 'outer Rayleigh halo renders just after Earth (-3)');
+  assert.equal(atmoLimb.children[1].renderOrder, -2, 'inner grazing Rayleigh shell renders at -2');
+  assert.ok(cloudLayer.mesh.renderOrder === 1, 'global cloud deck renders at 1 above terrain (-1/0)');
+  assert.ok(cloudLayer.mesh.renderOrder < 5, 'cloud deck must stay strictly behind afterburner/heat-haze layers (5..9)');
+});
+
+test('SkyDome radius clears 120km horizon tangent, horizon dip matches spherical Earth above 300k ft, and cloudOctaves respects quality tiers', () => {
+  const up = new THREE.Vector3(0, 1, 0);
+  const sunVec = new THREE.Vector3(0.4, 0.8, 0.3).normalize();
+  const skyDome = createSkyDomeMesh();
+  const geo = skyDome.mesh.geometry as THREE.SphereGeometry;
+  assert.ok(geo.parameters.radius >= 4000000, 'SkyDome radius must far exceed 120 km orbital horizon tangent');
+
+  const mat = skyDome.mesh.material as THREE.ShaderMaterial;
+  const testAlts = [91440, 100000]; // 300,000 ft and Kármán line (100 km)
+  for (const alt of testAlts) {
+    skyDome.update(up, sunVec, alt, 'noon', false, 1.0);
+    const expectedDip = -Math.acos(EARTH_RADIUS / (EARTH_RADIUS + alt));
+    const actualDip = mat.uniforms.uHorizonDip.value;
+    assert.ok(
+      Math.abs(actualDip - expectedDip) < 0.002,
+      `Horizon dip at ${alt}m should match spherical formula (${expectedDip}), got ${actualDip}`
+    );
+  }
+
+  skyDome.update(up, sunVec, 5000, 'noon', false, 1.0, undefined, undefined, 3);
+  assert.equal(mat.uniforms.uCloudOctaves.value, 3);
+  skyDome.update(up, sunVec, 5000, 'noon', false, 1.0, undefined, undefined, 4);
+  assert.equal(mat.uniforms.uCloudOctaves.value, 4);
+  skyDome.update(up, sunVec, 5000, 'noon', false, 1.0, undefined, undefined, 5);
+  assert.equal(mat.uniforms.uCloudOctaves.value, 5);
+  skyDome.update(up, sunVec, 5000, 'noon', false, 1.0, undefined, undefined, 9);
+  assert.equal(mat.uniforms.uCloudOctaves.value, 5, 'cloudOctaves must clamp to max 5');
+  skyDome.update(up, sunVec, 5000, 'noon', false, 1.0, undefined, undefined, 1);
+  assert.equal(mat.uniforms.uCloudOctaves.value, 2, 'cloudOctaves must clamp to min 2');
+
+  // Verify fragment shader declares vDir matching vertex shader varying
+  assert.match(mat.fragmentShader, /varying\s+vec3\s+vDir\s*;/);
 });

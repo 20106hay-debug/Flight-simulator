@@ -5,11 +5,14 @@ import {
   QUICK_DESTINATION_PRESETS,
   formatDestinationDistance,
 } from '../utils/destinationGuidance';
+import { ApproachGuidanceResult } from '../utils/airspaceApproach';
 
 interface DestinationGuidanceBarProps {
   guidance: DestinationGuidanceTelemetry | null;
   onSetDestination: (query: string) => { ok: boolean; error?: string };
   onClearDestination: () => void;
+  onNextWaypoint?: () => void;
+  approachGuidance?: ApproachGuidanceResult | null;
   variant: 'desktop_deck' | 'mobile_bar' | 'autopilot_panel';
 }
 
@@ -17,6 +20,8 @@ export const DestinationGuidanceBar: React.FC<DestinationGuidanceBarProps> = ({
   guidance,
   onSetDestination,
   onClearDestination,
+  onNextWaypoint,
+  approachGuidance = null,
   variant,
 }) => {
   const [query, setQuery] = useState('');
@@ -155,6 +160,28 @@ export const DestinationGuidanceBar: React.FC<DestinationGuidanceBarProps> = ({
             </div>
           </div>
         )}
+        {approachGuidance && approachGuidance.distanceMeters <= 45000 && (
+          <div
+            data-testid="dest-approach-cue-autopilot_panel"
+            className={`px-2 py-1 rounded border text-[9.5px] font-mono font-bold tabular-nums flex items-center justify-between gap-2 ${
+              approachGuidance.aligned
+                ? 'bg-emerald-950/75 border-emerald-400/60 text-emerald-200'
+                : 'bg-sky-950/75 border-sky-400/55 text-sky-200'
+            }`}
+          >
+            <span className="truncate">{approachGuidance.cueText}</span>
+            {onNextWaypoint && (
+              <button
+                type="button"
+                data-testid="dest-next-wp-btn-autopilot_panel"
+                onClick={onNextWaypoint}
+                className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-cyan-950 border border-cyan-500/45 text-cyan-200 text-[8.5px] font-bold shrink-0"
+              >
+                下一航點
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -253,6 +280,19 @@ export const DestinationGuidanceBar: React.FC<DestinationGuidanceBarProps> = ({
                 <span className="text-amber-300 font-black">
                   {formatDestinationDistance(guidance.distanceMeters)}
                 </span>
+                {onNextWaypoint && (
+                  <button
+                    type="button"
+                    data-testid={`dest-next-wp-btn-${variant}`}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onNextWaypoint();
+                    }}
+                    className="px-1 py-0.2 rounded bg-cyan-950/90 border border-cyan-400/50 text-cyan-200 text-[8px] font-bold"
+                  >
+                    下點
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid={`dest-edit-btn-${variant}`}
@@ -268,70 +308,108 @@ export const DestinationGuidanceBar: React.FC<DestinationGuidanceBarProps> = ({
                 </button>
               </div>
             </div>
-          </div>
-        ) : (
-          <div
-            data-testid={`dest-guidance-indicator-${variant}`}
-            className="flex items-center gap-1.5 bg-slate-950/88 border border-cyan-400/65 rounded-lg shadow-lg px-2.5 py-1 text-[10.5px]"
-          >
-            <div
-              className="w-6 h-6 rounded-full border border-emerald-400/80 bg-emerald-950/75 flex items-center justify-center shrink-0"
-              title={`相對機頭 ${arrowDeg >= 0 ? `+${arrowDeg}` : arrowDeg}°`}
-            >
-              <Navigation2
-                data-testid={`dest-arrow-${variant}`}
-                className="w-3.5 h-3.5 text-emerald-300 transition-transform duration-75"
-                style={{ transform: `rotate(${arrowDeg}deg)` }}
-              />
-            </div>
-            <span className="font-bold text-cyan-200 truncate max-w-[96px] sm:max-w-[160px]">
-              {guidance.target.icao || guidance.target.name}
-            </span>
-            {(guidance.arrived || guidance.approaching) && (
-              <span
-                data-testid={`dest-status-badge-${variant}`}
-                className={`px-1.5 py-0.2 rounded text-[9px] font-black whitespace-nowrap ${
-                  guidance.arrived
-                    ? 'bg-emerald-400 text-slate-950'
-                    : 'bg-amber-400/90 text-slate-950'
+            {approachGuidance && approachGuidance.distanceMeters <= 45000 && (
+              <div
+                data-testid={`dest-approach-cue-${variant}`}
+                className={`text-[8px] font-mono font-bold truncate ${
+                  approachGuidance.aligned ? 'text-emerald-300' : 'text-sky-200'
                 }`}
               >
-                {guidance.statusLabel}
-              </span>
+                {approachGuidance.cueText}
+              </div>
             )}
-            <span className="font-mono font-bold text-emerald-300 tabular-nums whitespace-nowrap">
-              {String(guidance.bearingDeg).padStart(3, '0')}° · {guidance.cardinalHint}
-            </span>
-            <span className="font-mono font-black text-amber-300 tabular-nums whitespace-nowrap">
-              {formatDestinationDistance(guidance.distanceMeters)}
-            </span>
-            <button
-              type="button"
-              data-testid={`dest-edit-btn-${variant}`}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setQuery(guidance.target.queryText);
-                setIsEditing(true);
-                setShowPresets(true);
-              }}
-              className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-cyan-950 border border-cyan-500/40 text-cyan-200 text-[9px] font-bold whitespace-nowrap"
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-0.5">
+            <div
+              data-testid={`dest-guidance-indicator-${variant}`}
+              className="flex items-center gap-1.5 bg-slate-950/88 border border-cyan-400/65 rounded-lg shadow-lg px-2.5 py-1 text-[10.5px]"
             >
-              改點
-            </button>
-            <button
-              type="button"
-              data-testid={`dest-clear-btn-${variant}`}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setErrorMsg(null);
-                onClearDestination();
-              }}
-              title="清除目的地"
-              className="px-1.5 py-0.5 rounded bg-red-950/90 hover:bg-red-900 border border-red-500/55 text-red-200 text-[9px] font-bold flex items-center gap-0.5 whitespace-nowrap"
-            >
-              <X className="w-2.5 h-2.5" />
-              <span>清除</span>
-            </button>
+              <div
+                className="w-6 h-6 rounded-full border border-emerald-400/80 bg-emerald-950/75 flex items-center justify-center shrink-0"
+                title={`相對機頭 ${arrowDeg >= 0 ? `+${arrowDeg}` : arrowDeg}°`}
+              >
+                <Navigation2
+                  data-testid={`dest-arrow-${variant}`}
+                  className="w-3.5 h-3.5 text-emerald-300 transition-transform duration-75"
+                  style={{ transform: `rotate(${arrowDeg}deg)` }}
+                />
+              </div>
+              <span className="font-bold text-cyan-200 truncate max-w-[96px] sm:max-w-[160px]">
+                {guidance.target.icao || guidance.target.name}
+              </span>
+              {(guidance.arrived || guidance.approaching) && (
+                <span
+                  data-testid={`dest-status-badge-${variant}`}
+                  className={`px-1.5 py-0.2 rounded text-[9px] font-black whitespace-nowrap ${
+                    guidance.arrived
+                      ? 'bg-emerald-400 text-slate-950'
+                      : 'bg-amber-400/90 text-slate-950'
+                  }`}
+                >
+                  {guidance.statusLabel}
+                </span>
+              )}
+              <span className="font-mono font-bold text-emerald-300 tabular-nums whitespace-nowrap">
+                {String(guidance.bearingDeg).padStart(3, '0')}° · {guidance.cardinalHint}
+              </span>
+              <span className="font-mono font-black text-amber-300 tabular-nums whitespace-nowrap">
+                {formatDestinationDistance(guidance.distanceMeters)}
+              </span>
+              {onNextWaypoint && (
+                <button
+                  type="button"
+                  data-testid={`dest-next-wp-btn-${variant}`}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onNextWaypoint();
+                  }}
+                  title="一鍵切換下一個航點 / 進場點"
+                  className="px-1.5 py-0.5 rounded bg-cyan-950/90 hover:bg-cyan-900 border border-cyan-400/55 text-cyan-200 text-[9px] font-bold whitespace-nowrap"
+                >
+                  下點
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid={`dest-edit-btn-${variant}`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setQuery(guidance.target.queryText);
+                  setIsEditing(true);
+                  setShowPresets(true);
+                }}
+                className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-cyan-950 border border-cyan-500/40 text-cyan-200 text-[9px] font-bold whitespace-nowrap"
+              >
+                改點
+              </button>
+              <button
+                type="button"
+                data-testid={`dest-clear-btn-${variant}`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setErrorMsg(null);
+                  onClearDestination();
+                }}
+                title="清除目的地"
+                className="px-1.5 py-0.5 rounded bg-red-950/90 hover:bg-red-900 border border-red-500/55 text-red-200 text-[9px] font-bold flex items-center gap-0.5 whitespace-nowrap"
+              >
+                <X className="w-2.5 h-2.5" />
+                <span>清除</span>
+              </button>
+            </div>
+            {approachGuidance && approachGuidance.distanceMeters <= 45000 && (
+              <div
+                data-testid={`dest-approach-cue-${variant}`}
+                className={`px-2 py-0.5 rounded border text-[9px] font-mono font-bold tabular-nums whitespace-nowrap shadow ${
+                  approachGuidance.aligned
+                    ? 'bg-emerald-950/90 border-emerald-400/65 text-emerald-200'
+                    : 'bg-slate-950/88 border-sky-400/55 text-sky-200'
+                }`}
+              >
+                {approachGuidance.airportIcao} · {approachGuidance.cueText}
+              </div>
+            )}
           </div>
         )
       ) : isEditing ? (

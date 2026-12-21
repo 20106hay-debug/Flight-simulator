@@ -40,6 +40,9 @@ export interface PilotHeadInput {
   hasRocketEngine?: boolean;
   thermalGlowIntensity?: number;
   thermalLoadRatio?: number;
+  aoaDeg?: number;
+  isStalled?: boolean;
+  sonicBoomImpulse?: number;
 }
 
 export interface PilotHeadOutput {
@@ -136,19 +139,29 @@ export function computePilotHeadDynamics(
     : 0;
   const touchdownVib = clamp(input.touchdownJolt || 0, 0, 1) * 0.028;
   const cannonVib = input.cannonRecoilTimer > 0 ? clamp(input.cannonRecoilTimer / 0.08, 0, 1) * 0.018 : 0;
+  const absAoa = Math.abs(input.aoaDeg ?? 0);
+  const stallBuffetVib = !input.isOnGround
+    ? (input.isStalled ? 0.019 : absAoa > 15 ? clamp((absAoa - 15) / 10, 0, 1) * 0.012 : 0)
+    : 0;
+  const sonicBoomVib = clamp(input.sonicBoomImpulse ?? 0, 0, 1) * 0.024;
 
-  const vibrationAmpM =
+  // Clamp peak micro-vibration so collimated HUD symbology remains crisp in extreme maneuvers
+  const vibrationAmpM = Math.min(
+    0.068,
     buffetWindow * 0.026 +
-    highGShudder +
-    abRumble +
-    rocketChamberRumble +
-    hypersonicThermalBuffet +
-    thermalStressShudder +
-    airbrakeBuffet +
-    turbShake +
-    groundRollVib +
-    touchdownVib +
-    cannonVib;
+      highGShudder +
+      abRumble +
+      rocketChamberRumble +
+      hypersonicThermalBuffet +
+      thermalStressShudder +
+      airbrakeBuffet +
+      turbShake +
+      groundRollVib +
+      touchdownVib +
+      cannonVib +
+      stallBuffetVib +
+      sonicBoomVib
+  );
 
   return {
     verticalSagM: state.verticalSagM,

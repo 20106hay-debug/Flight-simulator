@@ -109,7 +109,7 @@ export const OnboardingTutorialCard: React.FC<OnboardingTutorialCardProps> = ({
         onPointerDown={(e) => e.stopPropagation()}
         onPointerUp={(e) => e.stopPropagation()}
         style={{ contain: 'layout style' }}
-        className="pointer-events-auto absolute top-[196px] sm:top-[246px] left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-3 w-[min(90vw,312px)] bg-slate-950/94 border border-emerald-400/55 rounded-xl px-3.5 py-2.5 shadow-[0_8px_28px_rgba(0,0,0,0.62)] text-zinc-100 will-change-transform"
+        className="pointer-events-auto absolute top-[196px] sm:top-[226px] left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-[114px] w-[min(90vw,312px)] bg-slate-950/94 border border-emerald-400/55 rounded-xl px-3.5 py-2.5 shadow-[0_8px_28px_rgba(0,0,0,0.62)] text-zinc-100 will-change-transform"
       >
         <div
           className={`flex items-center justify-between gap-2 ${

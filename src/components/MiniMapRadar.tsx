@@ -8,12 +8,15 @@ import {
   projectDestinationToRadarBlip,
 } from '../utils/destinationGuidance';
 
+import { AirspaceTrafficContact } from '../utils/airspaceApproach';
+
 export { RADAR_RANGE_STEPS_M, getNextRadarRangeMeters, projectDestinationToRadarBlip };
 
 interface MiniMapRadarProps {
   flight: FlightState;
   waypointRings?: WaypointRing[];
   destinationGuidance?: DestinationGuidanceTelemetry | null;
+  airspaceContacts?: AirspaceTrafficContact[];
   embedded?: boolean;
 }
 
@@ -21,6 +24,7 @@ export const MiniMapRadar: React.FC<MiniMapRadarProps> = ({
   flight,
   waypointRings = [],
   destinationGuidance = null,
+  airspaceContacts = [],
   embedded = false,
 }) => {
   const [rangeMeters, setRangeMeters] = useState<number>(15000);
@@ -133,6 +137,32 @@ export const MiniMapRadar: React.FC<MiniMapRadarProps> = ({
         >
           <div className="w-0 h-0 border-l-[3px] border-l-transparent border-r-[3px] border-r-transparent border-b-[6px] border-b-emerald-400" />
         </div>
+
+        {airspaceContacts.map((contact) => {
+          if (contact.distanceMeters > rangeMeters * 1.05) return null;
+          const pt = projectDestinationToRadarBlip(
+            contact.bearingDeg,
+            contact.distanceMeters,
+            rangeMeters,
+            29
+          );
+          const colorClass =
+            contact.proximity === 'alert'
+              ? 'border-b-red-400'
+              : contact.proximity === 'advisory'
+              ? 'border-b-amber-300'
+              : 'border-b-sky-300';
+          return (
+            <div
+              key={contact.id}
+              data-testid="radar-traffic-marker"
+              className={`absolute w-0 h-0 border-l-[2.5px] border-l-transparent border-r-[2.5px] border-r-transparent border-b-[5px] ${colorClass}`}
+              style={{
+                transform: `translate(${pt.sx}px, ${pt.sy}px) rotate(${contact.headingDeg}deg)`,
+              }}
+            />
+          );
+        })}
 
         {waypointRings
           .filter((r) => !r.passed)

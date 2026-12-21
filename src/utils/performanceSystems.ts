@@ -429,6 +429,7 @@ export class VfxObjectPool {
         depthWrite: false,
       });
       const mesh = new THREE.Mesh(this.explosionGeo, mat);
+      mesh.renderOrder = 5;
       mesh.visible = false;
       mesh.frustumCulled = false;
       this.scene.add(mesh);
@@ -450,6 +451,8 @@ export class VfxObjectPool {
           uOpacity: { value: 0.36 },
         },
         vertexShader: /* glsl */ `
+          #include <common>
+          #include <logdepthbuf_pars_vertex>
           varying vec3 vViewNormal;
           varying vec3 vViewDir;
           void main() {
@@ -457,14 +460,18 @@ export class VfxObjectPool {
             vViewNormal = normalize(normalMatrix * normal);
             vViewDir = normalize(-mvPos.xyz);
             gl_Position = projectionMatrix * mvPos;
+            #include <logdepthbuf_vertex>
           }
         `,
         fragmentShader: /* glsl */ `
+          #include <common>
+          #include <logdepthbuf_pars_fragment>
           uniform vec3 uColor;
           uniform float uOpacity;
           varying vec3 vViewNormal;
           varying vec3 vViewDir;
           void main() {
+            #include <logdepthbuf_fragment>
             float ndv = clamp(abs(dot(normalize(vViewNormal), normalize(vViewDir))), 0.0, 1.0);
             float softEdge = pow(ndv, 2.25);
             gl_FragColor = vec4(uColor, uOpacity * softEdge);
@@ -472,6 +479,7 @@ export class VfxObjectPool {
         `,
       });
       const mesh = new THREE.Mesh(this.smokeGeo, mat);
+      mesh.renderOrder = 4;
       mesh.visible = false;
       mesh.frustumCulled = false;
       this.scene.add(mesh);
@@ -497,6 +505,7 @@ export class VfxObjectPool {
         side: THREE.DoubleSide,
       });
       const mesh = new THREE.Mesh(this.shockwaveGeo, mat);
+      mesh.renderOrder = 5;
       mesh.visible = false;
       mesh.frustumCulled = false;
       this.scene.add(mesh);
@@ -516,6 +525,7 @@ export class VfxObjectPool {
         opacity: 1.0,
       });
       const mesh = new THREE.Mesh(this.flareGeo, mat);
+      mesh.renderOrder = 6;
       mesh.visible = false;
       mesh.frustumCulled = false;
       this.scene.add(mesh);
@@ -565,6 +575,7 @@ export class VfxObjectPool {
         depthWrite: false,
       });
       const sprite = new THREE.Sprite(mat);
+      sprite.renderOrder = 4;
       sprite.visible = false;
       sprite.frustumCulled = false;
       this.scene.add(sprite);
@@ -1461,7 +1472,7 @@ export function getQualityPreset(
       enableTerrainBump: true,
       enableShadows: !caps.isSoftwareGl,
       enableHeavyPost: false,
-      enableAtmosphereHalo: false,
+      enableAtmosphereHalo: true,
       enableHeatHaze: false,
       enableVolumetricClouds360: false,
       enableMachVaporCone: false,
@@ -2134,6 +2145,7 @@ export class WingtipVortexRibbonSystem {
   private readonly ribbonTex: THREE.CanvasTexture | null;
   private readonly sharedMat: THREE.MeshBasicMaterial;
   private readonly capacity = 44;
+  private activeCapacity = 44;
   private readonly leftRibbon: VortexRibbonSide;
   private readonly rightRibbon: VortexRibbonSide;
   private readonly _tmpRel = new THREE.Vector3();
@@ -2198,6 +2210,7 @@ export class WingtipVortexRibbonSystem {
 
     const mesh = new THREE.Mesh(geo, this.sharedMat);
     mesh.name = name;
+    mesh.renderOrder = 4;
     mesh.frustumCulled = false;
     mesh.visible = false;
 
@@ -2255,7 +2268,7 @@ export class WingtipVortexRibbonSystem {
     }
 
     let targetIdx: number;
-    if (side.count < cap) {
+    if (side.count < this.activeCapacity) {
       targetIdx = (side.head + side.count) % cap;
       side.count++;
     } else {
@@ -2289,6 +2302,19 @@ export class WingtipVortexRibbonSystem {
     const clampedInt = Math.max(0.05, Math.min(1.0, intensity));
     this.pushSample(this.leftRibbon, leftTipWorldPos, spreadAxis, clampedInt, maxAge, halfWidth);
     this.pushSample(this.rightRibbon, rightTipWorldPos, spreadAxis, clampedInt, maxAge, halfWidth);
+  }
+
+  public setQualityScale(scale: number) {
+    const clamped = Math.max(0.25, Math.min(1.0, Number.isFinite(scale) ? scale : 1.0));
+    this.activeCapacity = Math.max(18, Math.min(this.capacity, Math.round(this.capacity * clamped)));
+    for (const side of [this.leftRibbon, this.rightRibbon]) {
+      while (side.count > this.activeCapacity) {
+        side.nodes[side.head].active = false;
+        side.head = (side.head + 1) % this.capacity;
+        side.count--;
+        if (side.count > 0) side.nodes[side.head].breakBefore = true;
+      }
+    }
   }
 
   public endTrail() {
@@ -2417,6 +2443,8 @@ export class MachVaporConeSystem {
           uOpacityBias: { value: opacityBias },
         },
         vertexShader: `
+          #include <common>
+          #include <logdepthbuf_pars_vertex>
           varying vec2 vUv;
           varying vec3 vNormalView;
           varying vec3 vViewPos;
@@ -2426,9 +2454,12 @@ export class MachVaporConeSystem {
             vViewPos = -mvPosition.xyz;
             vNormalView = normalize(normalMatrix * normal);
             gl_Position = projectionMatrix * mvPosition;
+            #include <logdepthbuf_vertex>
           }
         `,
         fragmentShader: `
+          #include <common>
+          #include <logdepthbuf_pars_fragment>
           uniform float uTime;
           uniform float uIntensity;
           uniform float uOpacityBias;
@@ -2454,6 +2485,7 @@ export class MachVaporConeSystem {
           }
 
           void main() {
+            #include <logdepthbuf_fragment>
             // vUv.y: 0 at wide aft skirt, 1 at tapered leading apex
             float axialFront = smoothstep(1.0, 0.72, vUv.y);
             float axialRear = smoothstep(0.0, 0.34, vUv.y);
@@ -2494,12 +2526,14 @@ export class MachVaporConeSystem {
 
     this.coneMesh = new THREE.Mesh(primaryConeGeo, this.coneMat);
     this.coneMesh.name = 'mach_vapor_cone_primary';
-    this.coneMesh.renderOrder = 8;
+    this.coneMesh.renderOrder = 7;
+    this.coneMesh.frustumCulled = false;
 
     this.secondarySkirtMesh = new THREE.Mesh(secondaryConeGeo, this.skirtMat);
     this.secondarySkirtMesh.name = 'mach_vapor_cone_secondary';
     this.secondarySkirtMesh.position.z = 0.28;
-    this.secondarySkirtMesh.renderOrder = 8;
+    this.secondarySkirtMesh.renderOrder = 6;
+    this.secondarySkirtMesh.frustumCulled = false;
 
     this.group.add(this.coneMesh, this.secondarySkirtMesh);
     this.scene.add(this.group);

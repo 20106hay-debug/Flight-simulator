@@ -55,6 +55,7 @@ export interface VolumetricClouds360UpdateInput {
   visible: boolean;
   opacityScale?: number;
   densityScale?: number;
+  qualityLevel?: 'LOW' | 'MED' | 'HIGH';
 }
 
 export interface VolumetricClouds360Handle {
@@ -693,12 +694,16 @@ export function createVolumetricClouds360System(
     const densityScale = clamp01(input.densityScale ?? 1.0);
     const effectiveDensityScale = Math.max(0.25, densityScale);
     const dDensity = Math.abs(effectiveDensityScale - lastUploadedDensityScale);
+    const qualityLevel = input.qualityLevel ?? (isThrottleMode ? 'LOW' : 'HIGH');
+    const isLowTier = isThrottleMode || qualityLevel === 'LOW';
+    const travelThresholdM = isLowTier ? 48 : qualityLevel === 'MED' ? 28 : 22;
+    const advectThresholdM = isLowTier ? 32 : qualityLevel === 'MED' ? 20 : 15;
     const needsMatrixRebuild =
       !hasUploadedOnce ||
       wasHiddenLastTick ||
-      !isThrottleMode ||
-      dTravel > 22 ||
-      dAdvect > 15 ||
+      (!isLowTier && qualityLevel === 'HIGH') ||
+      dTravel > travelThresholdM ||
+      dAdvect > advectThresholdM ||
       dCov > 0.02 ||
       dStorm > 0.02 ||
       dDensity > 0.05;
@@ -720,7 +725,9 @@ export function createVolumetricClouds360System(
         let activeAlpha = 0;
         const densityKeep =
           effectiveDensityScale >= 0.99 || ((i * 7 + 3) % 10) / 10 < effectiveDensityScale;
-        if (cov > 0.025 && densityKeep) {
+        const lowTierBandKeep =
+          !(isLowTier && inst.band === 'high-cirrus' && effectiveDensityScale < 0.65);
+        if (cov > 0.025 && densityKeep && lowTierBandKeep) {
           if (inst.band === 'storm-cumulonimbus') {
             activeAlpha =
               storm > 0.08

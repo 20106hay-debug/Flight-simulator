@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
+  computeAeroBuffet,
   computeAeroLiftCurve,
   computeAeroMomentsAndStability,
   computeAeroThermalTarget,
@@ -10,21 +11,28 @@ import {
   computeDragPolar,
   computeDynamicPressure,
   computeEffectiveAspectRatio,
+  computeEffectiveWingspanMeters,
   computeF14SweepFraction,
+  computeGroundEffect,
   computeHypersonicStagnationHeat,
+  computeMachTrimTuckRadS,
   computePropulsionThrustFactor,
   computeRcsControlBlend,
   createComponentAeroScratch,
   evaluateComponentAerodynamics,
   getAircraftAeroComponents,
   getAircraftAeroPolar,
+  getAircraftBrakeSpec,
+  getAircraftStructuralGLimits,
   stepAeroThermalState,
 } from './aerodynamics';
 import {
   EARTH_RADIUS,
   FlightPhysics,
   MIN_ALTITUDE,
+  applyGroundFrictionAndBrakes,
   computeAtmosphere,
+  resolveGroundContactImpact,
 } from './flightModel';
 import { AIRCRAFT_REGISTRY, getAircraftProfile } from '../data/aircraftConfigs';
 import { latLonToVector3 } from '../models/runwayModel';
@@ -770,6 +778,159 @@ test('computeBrakeThermalStep heats brake discs rapidly under high-speed ground 
     cooled = computeBrakeThermalStep(cooled, false, false, false, 140, 0.2);
   }
   assert.ok(cooled < brakeHeat * 0.35, `Airborne airflow should cool brake discs rapidly (${brakeHeat} -> ${cooled})`);
+});
+
+test('computeAtmosphere ISA 1976 is continuous across every layer boundary with monotonic pressure and density lapse', () => {
+  // Geopotential boundary altitudes converted back to geometric h = (R_E * H) / (R_E - H)
+  const geopotBoundaries = [11000, 20000, 32000, 47000, 51000, 71000, 84852];
+  for (const hGeopot of geopotBoundaries) {
+    const hGeom = (EARTH_RADIUS * hGeopot) / (EARTH_RADIUS - hGeopot);
+    const below = computeAtmosphere(hGeom - 1.0);
+    const above = computeAtmosphere(hGeom + 1.0);
+    assert.ok(
+      Math.abs(above.temperatureK - below.temperatureK) < 0.05,
+      `Temperature jump at H=${hGeopot}m: ${below.temperatureK} -> ${above.temperatureK}`
+    );
+    const relP = Math.abs(above.pressurePa - below.pressurePa) / Math.max(1e-9, below.pressurePa);
+    assert.ok(relP < 0.002, `Pressure discontinuity at H=${hGeopot}m: rel=${relP}`);
+  }
+
+  let prev = computeAtmosphere(0);
+  for (let alt = 2000; alt <= 100000; alt += 2000) {
+    const cur = computeAtmosphere(alt);
+    assert.ok(cur.pressurePa < prev.pressurePa, `Pressure must decrease at ${alt}m`);
+    assert.ok(cur.densityKgM3 <= prev.densityKgM3, `Density must not rise at ${alt}m`);
+    prev = cur;
+  }
+});
+
+test('computeGroundEffect scales physically with wingspan and aspect ratio (A350 > F-16 > X-15)', () => {
+  const f16Polar = getAircraftAeroPolar('f16');
+  const a350Polar = getAircraftAeroPolar('a350');
+  const x15Polar = getAircraftAeroPolar('x15');
+  const f14Polar = getAircraftAeroPolar('f14');
+
+  const f16Span = computeEffectiveWingspanMeters(f16Polar, 0.25);
+  const a350Span = computeEffectiveWingspanMeters(a350Polar, 0.25);
+  const x15Span = computeEffectiveWingspanMeters(x15Polar, 0.25);
+  const f14UnsweptSpan = computeEffectiveWingspanMeters(f14Polar, 0.35);
+  const f14SweptSpan = computeEffectiveWingspanMeters(f14Polar, 1.5);
+
+  assert.ok(a350Span > f16Span * 5, `A350 span (${a350Span.toFixed(1)}m) must vastly exceed F-16 (${f16Span.toFixed(1)}m)`);
+  assert.ok(f14UnsweptSpan > f14SweptSpan + 5, 'F-14D unswept span must exceed swept supersonic span');
+
+  const f16Low = computeGroundEffect(2.5, f16Span, f16Polar.aspectRatio);
+  const a350Low = computeGroundEffect(2.5, a350Span, a350Polar.aspectRatio);
+  const x15Low = computeGroundEffect(2.5, x15Span, x15Polar.aspectRatio);
+
+  assert.ok(a350Low.geRatio > f16Low.geRatio && f16Low.geRatio > x15Low.geRatio);
+  assert.ok(a350Low.inducedDragMult < f16Low.inducedDragMult);
+  assert.ok(f16Low.liftBoost > 1.1 && f16Low.inducedDragMult < 0.8);
+
+  // At 30m AGL, F-16 is completely out of ground effect while widebody A350 still rides the cushion
+  const f16High = computeGroundEffect(30, f16Span, f16Polar.aspectRatio);
+  const a350High = computeGroundEffect(30, a350Span, a350Polar.aspectRatio);
+  assert.equal(f16High.geRatio, 0);
+  assert.equal(f16High.liftBoost, 1.0);
+  assert.equal(f16High.inducedDragMult, 1.0);
+  assert.ok(a350High.geRatio > 0.3 && a350High.inducedDragMult < 0.88);
+});
+
+test('computeAeroBuffet and computeMachTrimTuckRadS remain zero in calm cruise and activate across transonic/high-G regimes', () => {
+  const calmCruise = computeAeroBuffet({
+    stallBuffetIntensity: 0,
+    iasStallDepth: 0,
+    mach: 0.72,
+    qPa: 18000,
+    aoaDeg: 2.5,
+    criticalAoaDeg: 19.5,
+    absGForce: 1.0,
+    maxStructuralG: 9.0,
+    isOnGround: false,
+    isVacuumExempt: false,
+    tvcActive: false,
+  });
+  assert.equal(calmCruise.totalBuffet, 0);
+
+  const transonic = computeAeroBuffet({
+    stallBuffetIntensity: 0,
+    iasStallDepth: 0,
+    mach: 1.0,
+    qPa: 32000,
+    aoaDeg: 1.5,
+    criticalAoaDeg: 19.5,
+    absGForce: 1.0,
+    maxStructuralG: 9.0,
+    isOnGround: false,
+    isVacuumExempt: false,
+    tvcActive: false,
+  });
+  const transonicWaverider = computeAeroBuffet({
+    stallBuffetIntensity: 0,
+    iasStallDepth: 0,
+    mach: 1.0,
+    qPa: 32000,
+    aoaDeg: 1.5,
+    criticalAoaDeg: 21.0,
+    absGForce: 1.0,
+    maxStructuralG: 6.0,
+    isOnGround: false,
+    isVacuumExempt: false,
+    tvcActive: false,
+    isWaverider: true,
+  });
+  assert.ok(transonic.transonicBuffet > 0.15 && transonic.totalBuffet > 0.15);
+  assert.ok(transonicWaverider.transonicBuffet < transonic.transonicBuffet);
+
+  const highG = computeAeroBuffet({
+    stallBuffetIntensity: 0,
+    iasStallDepth: 0,
+    mach: 0.78,
+    qPa: 25000,
+    aoaDeg: 12,
+    criticalAoaDeg: 19.5,
+    absGForce: 8.4,
+    maxStructuralG: 9.0,
+    isOnGround: false,
+    isVacuumExempt: false,
+    tvcActive: false,
+  });
+  assert.ok(highG.maneuverBuffet > 0.1);
+
+  const tuckOff = computeMachTrimTuckRadS(0.99, 25000, false, false, false);
+  const tuckSas = computeMachTrimTuckRadS(0.99, 25000, false, true, false);
+  assert.ok(tuckOff < 0 && Math.abs(tuckSas) < Math.abs(tuckOff) * 0.4);
+  assert.equal(computeMachTrimTuckRadS(0.7, 25000, false, false, false), 0);
+});
+
+test('per-aircraft structural G limits, brake fade, weight-on-wheels grip, and damped touchdown behave physically', () => {
+  assert.equal(getAircraftStructuralGLimits('a350', true).maxG, 2.5);
+  assert.ok(getAircraftStructuralGLimits('f14', true).maxG < getAircraftStructuralGLimits('f16', true).maxG);
+  assert.ok(getAircraftStructuralGLimits('a10', true).maxG > getAircraftStructuralGLimits('darkstar', true).maxG);
+
+  const f16Brake = getAircraftBrakeSpec('f16');
+  const a350Brake = getAircraftBrakeSpec('a350');
+  const x15Brake = getAircraftBrakeSpec('x15');
+  assert.ok(f16Brake.maxDecelMs2 > a350Brake.maxDecelMs2 && a350Brake.maxDecelMs2 > x15Brake.maxDecelMs2);
+
+  // Cool weighted tire stops decisively faster than unloaded hot brakes, yet hot brakes still decelerate strongly
+  const coolWeighted = applyGroundFrictionAndBrakes({
+    vLong: 65, vLat: 0, dt: 0.05, isOnPavedRunway: true, wheelBrakes: true, gearReady: true,
+    frictionMult: 1.0, throttleCmd: 0, liftRelief: 0.0, brakeTempRatio: 0.2, brakeDecelMaxMs2: f16Brake.maxDecelMs2,
+  });
+  const hotUnloaded = applyGroundFrictionAndBrakes({
+    vLong: 65, vLat: 0, dt: 0.05, isOnPavedRunway: true, wheelBrakes: true, gearReady: true,
+    frictionMult: 1.0, throttleCmd: 0, liftRelief: 0.7, brakeTempRatio: 0.98, brakeDecelMaxMs2: f16Brake.maxDecelMs2,
+  });
+  assert.ok(coolWeighted.vLong < hotUnloaded.vLong && hotUnloaded.vLong < 65);
+
+  // Normal landing sink rate (-4.2 m/s ~ 825 fpm) plants cleanly without bouncing
+  const normalLanding = resolveGroundContactImpact({
+    gearDown: true, gearDeployProgress: 1.0, normalVelocityMs: -4.2, forwardSpeedMs: 70,
+    upDotNormal: 0.99, fwdDotNormal: 0.05, wasOnGround: false, durabilityMult: 1.0,
+  });
+  assert.equal(normalLanding.outcome, 'roll');
+  assert.equal(normalLanding.isGrounded, true);
 });
 
 

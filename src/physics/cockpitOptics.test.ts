@@ -387,3 +387,78 @@ test('elevated thermalLoadRatio introduces subtle structural cockpit thermal shu
   assert.ok(hotOut.vibrationAmpM > coolOut.vibrationAmpM + 0.005);
 });
 
+test('high AoA, stall buffet, and sonic boom impulse drive cockpit micro-shake within safe HUD clarity clamp', () => {
+  const baseInput = {
+    dt: 0.016,
+    isOnGround: false,
+    gForce: 1.0,
+    throttle: 0.5,
+    mach: 0.72,
+    rollInput: 0,
+    pitchInput: 0,
+    yawInput: 0,
+    rollDeg: 0,
+    driftDeg: 0,
+    airbrake: false,
+    turbulenceIntensity: 0,
+    speedKmh: 520,
+    isOnPavedRunway: false,
+    touchdownJolt: 0,
+    cannonRecoilTimer: 0,
+    freeLookYawOffset: 0,
+    freeLookPitchOffset: 0,
+  };
+
+  const levelOut = computePilotHeadDynamics(createPilotHeadState(), {
+    ...baseInput,
+    aoaDeg: 2,
+    isStalled: false,
+  });
+  const highAoaOut = computePilotHeadDynamics(createPilotHeadState(), {
+    ...baseInput,
+    aoaDeg: 22,
+    isStalled: false,
+  });
+  const stalledOut = computePilotHeadDynamics(createPilotHeadState(), {
+    ...baseInput,
+    aoaDeg: 24,
+    isStalled: true,
+  });
+  const boomOut = computePilotHeadDynamics(createPilotHeadState(), {
+    ...baseInput,
+    mach: 1.01,
+    sonicBoomImpulse: 0.65,
+  });
+  const extremeOut = computePilotHeadDynamics(createPilotHeadState(), {
+    ...baseInput,
+    gForce: 10.5,
+    throttle: 1.0,
+    mach: 1.0,
+    airbrake: true,
+    turbulenceIntensity: 1.5,
+    touchdownJolt: 1.0,
+    cannonRecoilTimer: 0.08,
+    aoaDeg: 28,
+    isStalled: true,
+    sonicBoomImpulse: 1.0,
+    hasRocketEngine: true,
+    thermalGlowIntensity: 1.0,
+    thermalLoadRatio: 1.0,
+  });
+
+  assert.ok(highAoaOut.vibrationAmpM > levelOut.vibrationAmpM + 0.005);
+  assert.ok(stalledOut.vibrationAmpM > highAoaOut.vibrationAmpM + 0.005);
+  assert.ok(boomOut.vibrationAmpM > levelOut.vibrationAmpM + 0.02);
+  assert.ok(extremeOut.vibrationAmpM <= 0.068 + 1e-9);
+});
+
+test('AviationHUD maintains exact 3.5 px/deg pitch ladder scale, destination compass bug, and high-contrast tapes', async () => {
+  const { readFileSync } = await import('node:fs');
+  const hudSrc = readFileSync(new URL('../components/AviationHUD.tsx', import.meta.url), 'utf8');
+
+  assert.match(hudSrc, /deg \* 3\.5|top:\s*`\$\{-deg \* 3\.5\}px`|translateY\(|-\$\{deg \* 3\.5\}|pitchOffset\s*=\s*flight\.pitchDeg\s*\*\s*3\.5/);
+  assert.ok(hudSrc.includes('data-testid="hud-pitch-ladder"'), 'Expected hud-pitch-ladder test id');
+  assert.ok(hudSrc.includes('data-testid="hud-compass-dest-bug"'), 'Expected hud-compass-dest-bug test id');
+  assert.ok(hudSrc.includes('data-testid="hud-dest-readout"'), 'Expected hud-dest-readout test id');
+  assert.ok(hudSrc.includes('bg-black/72'), 'Expected dark translucent backing on HUD tapes');
+});

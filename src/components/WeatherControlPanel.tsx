@@ -1,5 +1,5 @@
 import React from 'react';
-import { CloudRain, CloudSnow, CloudSun, CloudLightning, Wind, X, RotateCcw } from 'lucide-react';
+import { Cloud, CloudFog, CloudRain, CloudSnow, CloudSun, CloudLightning, Wind, X, RotateCcw } from 'lucide-react';
 import { FloatingWindowShell } from './FloatingWindowShell';
 import { resolveDefaultWeatherRect } from '../utils/floatingWindowMath';
 import {
@@ -7,6 +7,8 @@ import {
   WeatherState,
   WeatherPreset,
   PrecipitationType,
+  TurbulenceLevel,
+  WindShearLevel,
   applyWeatherPreset,
   computeIfrVisibilityMeters,
   computeWeatherShaderParams,
@@ -35,6 +37,20 @@ const PRECIP_OPTIONS: ReadonlyArray<{ id: PrecipitationType; label: string }> = 
   { id: 'rain', label: '鋒面降雨' },
   { id: 'storm', label: '強雷暴' },
   { id: 'snow', label: '寒流降雪' },
+];
+
+const TURB_OPTIONS: ReadonlyArray<{ id: TurbulenceLevel; label: string }> = [
+  { id: 'auto', label: '自動' },
+  { id: 'calm', label: '平穩' },
+  { id: 'moderate', label: '中度' },
+  { id: 'severe', label: '劇烈' },
+];
+
+const SHEAR_OPTIONS: ReadonlyArray<{ id: WindShearLevel; label: string }> = [
+  { id: 'auto', label: '自動' },
+  { id: 'off', label: '關閉' },
+  { id: 'moderate', label: '中度' },
+  { id: 'strong', label: '強烈' },
 ];
 
 export const WeatherControlPanel: React.FC<WeatherControlPanelProps> = ({
@@ -137,6 +153,8 @@ export const WeatherControlPanel: React.FC<WeatherControlPanelProps> = ({
     if (id === 'rain') return <CloudRain className="w-3.5 h-3.5 text-sky-300" />;
     if (id === 'storm') return <CloudLightning className="w-3.5 h-3.5 text-amber-300" />;
     if (id === 'snow') return <CloudSnow className="w-3.5 h-3.5 text-cyan-200" />;
+    if (id === 'mist') return <CloudFog className="w-3.5 h-3.5 text-slate-300" />;
+    if (id === 'cloud_deck') return <Cloud className="w-3.5 h-3.5 text-indigo-200" />;
     return <CloudSun className="w-3.5 h-3.5 text-emerald-300" />;
   };
 
@@ -198,7 +216,7 @@ export const WeatherControlPanel: React.FC<WeatherControlPanelProps> = ({
       {/* Weather Presets Grid */}
       <div className="mb-2.5">
         <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1">快速天象預設</div>
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-4 gap-1.5">
           {WEATHER_PRESETS.map((preset) => {
             const active =
               weather.preset === preset.id &&
@@ -312,6 +330,47 @@ export const WeatherControlPanel: React.FC<WeatherControlPanelProps> = ({
               onChange={(e) => handleWindDirChange(Number(e.target.value))}
               className="w-full accent-emerald-400 cursor-pointer"
             />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 pt-1 border-t border-zinc-800/80">
+            <div>
+              <div className="text-[10px] text-zinc-400 mb-1">亂流強度 (Turbulence)</div>
+              <div className="grid grid-cols-4 gap-1">
+                {TURB_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    data-testid={`wx-turb-${opt.id}`}
+                    onClick={() => onChange({ ...weather, turbulenceLevel: opt.id })}
+                    className={`py-0.5 rounded text-[9px] font-bold border transition-colors ${
+                      (weather.turbulenceLevel ?? 'auto') === opt.id
+                        ? 'bg-emerald-400 text-zinc-950 border-emerald-200'
+                        : 'bg-zinc-950 text-zinc-400 border-zinc-700 hover:border-emerald-400/50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] text-zinc-400 mb-1">風切變 (Wind Shear)</div>
+              <div className="grid grid-cols-4 gap-1">
+                {SHEAR_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    data-testid={`wx-shear-${opt.id}`}
+                    onClick={() => onChange({ ...weather, windShearLevel: opt.id })}
+                    className={`py-0.5 rounded text-[9px] font-bold border transition-colors ${
+                      (weather.windShearLevel ?? 'auto') === opt.id
+                        ? 'bg-amber-400 text-zinc-950 border-amber-200'
+                        : 'bg-zinc-950 text-zinc-400 border-zinc-700 hover:border-amber-400/50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       </div>

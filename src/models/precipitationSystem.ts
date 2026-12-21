@@ -17,6 +17,7 @@ export interface PrecipitationSystemHandle {
     daylightFactor?: number;
     inCockpit?: boolean;
     densityScale?: number;
+    qualityLevel?: 'LOW' | 'MED' | 'HIGH';
   }) => void;
   dispose: () => void;
 }
@@ -142,6 +143,7 @@ export function createPrecipitationSystem(isSoftwareGl: boolean = false): Precip
   const _streakVec = new THREE.Vector3();
   const _northPole = new THREE.Vector3(0, 1, 0);
   let swirlClock = 0;
+  let lowStepParity = 0;
 
   const wrapAxis = (val: number, half: number) => {
     const full = half * 2;
@@ -162,18 +164,28 @@ export function createPrecipitationSystem(isSoftwareGl: boolean = false): Precip
     daylightFactor = 1.0,
     inCockpit = false,
     densityScale = 1.0,
+    qualityLevel = 'HIGH',
   }) => {
     const activeCeilingFade =
       altitudeMeters > 10500
         ? Math.max(0, 1 - (altitudeMeters - 10500) / 3000)
         : 1.0;
 
-    const clampedDensity = Math.max(0.25, Math.min(1, Number.isFinite(densityScale) ? densityScale : 1.0));
+    const qualityCapScale = qualityLevel === 'LOW' ? 0.5 : qualityLevel === 'MED' ? 0.78 : 1.0;
+    const clampedDensity =
+      Math.max(0.25, Math.min(1, Number.isFinite(densityScale) ? densityScale : 1.0)) *
+      qualityCapScale;
     const effIntensity = Math.max(0, Math.min(1, intensity)) * activeCeilingFade;
     if (precipitationType === 'none' || effIntensity <= 0.015) {
       rainLines.visible = false;
       snowPoints.visible = false;
       return;
+    }
+    if (qualityLevel === 'LOW') {
+      lowStepParity = (lowStepParity + 1) & 1;
+      if (lowStepParity === 1 && dt < 0.032) {
+        return;
+      }
     }
 
     const clampedDt = Math.max(0.001, Math.min(0.05, dt));

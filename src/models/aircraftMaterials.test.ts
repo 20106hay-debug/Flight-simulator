@@ -197,3 +197,87 @@ test('All 7 aircraft models attach full PBR maps (map, normalMap, roughnessMap, 
     assert.equal(missingUvCount, 0, `${cfg.id}: found ${missingUvCount} PBR-textured meshes missing UVs`);
   }
 });
+
+test('Phase 3 control blowback, nozzle thermal emissive ramp, and Mach diamond quality cap operate accurately', async () => {
+  const {
+    computeControlSurfaceBlowbackScale,
+    computeNozzleThermalEmissive,
+  } = await import('./jetShared');
+
+  assert.equal(computeControlSurfaceBlowbackScale(0.45, 1.0), 1.0);
+  assert.equal(computeControlSurfaceBlowbackScale(0.65, 1.0), 1.0);
+  const superBlowback = computeControlSurfaceBlowbackScale(2.0, 1.0);
+  const highAltBlowback = computeControlSurfaceBlowbackScale(2.0, 0.12);
+  assert.ok(superBlowback < 0.75 && superBlowback >= 0.56, `Expected stiffened supersonic throw, got ${superBlowback}`);
+  assert.ok(highAltBlowback > superBlowback, 'Thinner air at altitude reduces aerodynamic blowback stiffness');
+
+  const idleGlow = computeNozzleThermalEmissive(0.0, false);
+  const milGlow = computeNozzleThermalEmissive(0.7, false);
+  const abGlow = computeNozzleThermalEmissive(1.0, false);
+  assert.ok(idleGlow.intensity < milGlow.intensity && milGlow.intensity < abGlow.intensity);
+  assert.equal(abGlow.colorHex, '#ffedd5');
+  assert.equal(computeNozzleThermalEmissive(1.0, true).colorHex, '#bae6fd');
+
+  // Verify Mach diamond quality cap on built F-16C limits visible diamonds strictly at full AB
+  const f16 = buildAircraftMesh('f16', 0);
+  f16.group.userData.setExhaustDiamondCap?.(3);
+  f16.updateExhaust(1.0, 1.2, 1.0, 1.0, 1000);
+  let visibleDiamonds = 0;
+  f16.group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.renderOrder === 9 && obj.visible) {
+      visibleDiamonds++;
+    }
+  });
+  assert.equal(visibleDiamonds, 3, 'LOW preset diamond cap (3) must hide diamonds 4 & 5');
+
+  f16.group.userData.setExhaustDiamondCap?.(5);
+  f16.updateExhaust(1.0, 1.2, 1.0, 1.0, 1000);
+  visibleDiamonds = 0;
+  f16.group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.renderOrder === 9 && obj.visible) {
+      visibleDiamonds++;
+    }
+  });
+  assert.equal(visibleDiamonds, 5, 'HIGH preset diamond cap (5) restores all 5 Mach diamonds');
+});
+
+test('Phase 3 VFX systems enforce logdepthbuf, unoccluded 360° renderOrder (>=4), and quality-tier vortex node cap', async () => {
+  const {
+    WingtipVortexRibbonSystem,
+    MachVaporConeSystem,
+    VfxObjectPool,
+  } = await import('../utils/performanceSystems');
+
+  const scene = new THREE.Scene();
+  const vfxPool = new VfxObjectPool(scene);
+  const vortex = new WingtipVortexRibbonSystem(scene);
+  const cone = new MachVaporConeSystem(scene);
+
+  const leftRibbon = scene.getObjectByName('wingtip_vortex_left') as THREE.Mesh;
+  const rightRibbon = scene.getObjectByName('wingtip_vortex_right') as THREE.Mesh;
+  assert.ok(leftRibbon && rightRibbon);
+  assert.equal(leftRibbon.renderOrder, 4, 'wingtip vortices must render above clouds (<=3) and below exhaust (5..9)');
+  assert.equal(rightRibbon.renderOrder, 4);
+
+  // Quality cap trims excess vortex trail nodes immediately
+  for (let i = 0; i < 40; i++) {
+    vortex.emit(new THREE.Vector3(-5, 0, -i * 5), new THREE.Vector3(5, 0, -i * 5), new THREE.Vector3(1, 0, 0), 0.8);
+  }
+  assert.equal(vortex.getActiveNodeCounts().left, 40);
+  vortex.setQualityScale(0.4);
+  assert.ok(vortex.getActiveNodeCounts().left <= 18, `Expected trimmed LOW node cap <=18, got ${vortex.getActiveNodeCounts().left}`);
+
+  const primaryCone = scene.getObjectByName('mach_vapor_cone_primary') as THREE.Mesh;
+  const secondaryCone = scene.getObjectByName('mach_vapor_cone_secondary') as THREE.Mesh;
+  assert.ok(primaryCone && secondaryCone);
+  assert.ok(primaryCone.renderOrder >= 6 && primaryCone.renderOrder <= 7);
+  assert.ok(secondaryCone.renderOrder >= 6 && secondaryCone.renderOrder <= 7);
+  const coneMat = primaryCone.material as THREE.ShaderMaterial;
+  assert.match(coneMat.vertexShader, /#include <logdepthbuf_vertex>/);
+  assert.match(coneMat.fragmentShader, /#include <logdepthbuf_fragment>/);
+  assert.equal(primaryCone.frustumCulled, false);
+
+  vfxPool.dispose();
+  vortex.dispose();
+  cone.dispose();
+});

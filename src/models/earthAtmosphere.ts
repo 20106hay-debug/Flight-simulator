@@ -966,6 +966,7 @@ export function createVolumetricCloudLayerMesh(
     material
   );
   mesh.name = 'volumetric_cloud_layer';
+  mesh.renderOrder = 1;
   mesh.frustumCulled = false;
 
   const update = (
@@ -1405,10 +1406,13 @@ float planetOceanMask = 0.0;
   float horizonHaze = smoothstep(hazeNear, hazeFar, earthCamDist) * (1.0 - uSpaceRatio * 0.92);
   outgoingLight = mix(outgoingLight, uHazeColor, horizonHaze);
 
-  float limbGrazing = pow(1.0 - clamp(dot(wViewDir, pN), 0.0, 1.0), 4.2);
-  float orbitalSun = smoothstep(-0.32, 0.45, dot(pN, sDir));
-  vec3 rayleighLimbCol = mix(vec3(0.06, 0.14, 0.36), vec3(0.24, 0.68, 1.0), orbitalSun) * (1.0 - uNightFactor * 0.85);
-  outgoingLight = mix(outgoingLight, rayleighLimbCol, clamp(limbGrazing * uSpaceRatio * 0.88, 0.0, 0.9));
+  float limbGrazing = pow(1.0 - clamp(dot(wViewDir, pN), 0.0, 1.0), 4.0);
+  float orbitalSun = smoothstep(-0.32, 0.48, dot(pN, sDir));
+  float sunForward = pow(max(0.0, dot(-wViewDir, sDir)), 6.0);
+  vec3 rayleighNight = vec3(0.05, 0.13, 0.34);
+  vec3 rayleighDay = mix(vec3(0.20, 0.62, 1.0), vec3(0.76, 0.88, 1.0), sunForward * 0.42);
+  vec3 rayleighLimbCol = mix(rayleighNight, rayleighDay, orbitalSun) * (1.0 - uNightFactor * 0.82);
+  outgoingLight = mix(outgoingLight, rayleighLimbCol, clamp(limbGrazing * uSpaceRatio * 0.9, 0.0, 0.92));
 }
 #include <opaque_fragment>`
       );
@@ -1533,10 +1537,13 @@ export function createAtmosphereGlowMesh(): THREE.Group & {
 
       vec3 limbCol = ${
         isInnerBand
-          ? 'mix(vec3(0.28, 0.78, 1.0), vec3(0.55, 0.94, 1.0), outerScatter)'
-          : 'mix(vec3(0.08, 0.38, 0.96), vec3(0.26, 0.72, 1.0), outerScatter)'
+          ? 'mix(vec3(0.28, 0.78, 1.0), vec3(0.58, 0.95, 1.0), outerScatter)'
+          : 'mix(vec3(0.08, 0.38, 0.96), vec3(0.26, 0.74, 1.0), outerScatter)'
       };
-      limbCol = mix(limbCol, vec3(0.95, 0.56, 0.28), twilightBand * 0.42);
+      // Subtle forward Mie scatter when looking toward the Sun across the curved atmospheric limb
+      float mieLimb = pow(max(0.0, dot(rd, normalize(uSunDir))), 12.0) * smoothstep(-0.22, 0.32, sunCos);
+      limbCol = mix(limbCol, vec3(0.95, 0.56, 0.28), twilightBand * 0.45);
+      limbCol += vec3(1.0, 0.9, 0.72) * (mieLimb * 0.38 * outerScatter);
       limbCol *= (0.14 + 0.86 * dayScatter);
 
       float alpha = clamp(density * ${peakOpacity.toFixed(3)} * orbitalWeight * uOpacity, 0.0, 0.96);
@@ -1548,7 +1555,7 @@ export function createAtmosphereGlowMesh(): THREE.Group & {
   const outerMaterial = new THREE.ShaderMaterial({
     uniforms: { uOpacity, uSunDir },
     vertexShader,
-    fragmentShader: makeLimbFragmentShader(26000.0, 0.82, false),
+    fragmentShader: makeLimbFragmentShader(26000.0, 0.84, false),
     blending: THREE.AdditiveBlending,
     side: THREE.BackSide,
     transparent: true,
@@ -1556,9 +1563,10 @@ export function createAtmosphereGlowMesh(): THREE.Group & {
   });
 
   // Exact 100 km Kármán atmosphere boundary sphere (EARTH_RADIUS + 100,000m)
-  const outerGeo = new THREE.SphereGeometry(EARTH_RADIUS + ATMOSPHERE_ALTITUDE_METERS, 64, 64);
+  const outerGeo = new THREE.SphereGeometry(EARTH_RADIUS + ATMOSPHERE_ALTITUDE_METERS, 96, 64);
   const outerMesh = new THREE.Mesh(outerGeo, outerMaterial);
   outerMesh.name = 'karman_100km_atmosphere';
+  outerMesh.renderOrder = -2;
   outerMesh.frustumCulled = false;
   group.add(outerMesh);
 
@@ -1566,14 +1574,15 @@ export function createAtmosphereGlowMesh(): THREE.Group & {
   const innerMaterial = new THREE.ShaderMaterial({
     uniforms: { uOpacity, uSunDir },
     vertexShader,
-    fragmentShader: makeLimbFragmentShader(9500.0, 0.68, true),
+    fragmentShader: makeLimbFragmentShader(9500.0, 0.7, true),
     blending: THREE.AdditiveBlending,
     side: THREE.BackSide,
     transparent: true,
     depthWrite: false,
   });
-  const innerGeo = new THREE.SphereGeometry(EARTH_RADIUS + 45000, 64, 64);
+  const innerGeo = new THREE.SphereGeometry(EARTH_RADIUS + 45000, 96, 64);
   const innerMesh = new THREE.Mesh(innerGeo, innerMaterial);
+  innerMesh.renderOrder = -2;
   innerMesh.frustumCulled = false;
   group.add(innerMesh);
 
@@ -1598,7 +1607,8 @@ export function createSkyDomeMesh(): {
     mapBgActive: boolean,
     elapsedSec?: number,
     windUvOffset?: { u: number; v: number },
-    weather?: CloudWeatherInput
+    weather?: CloudWeatherInput,
+    cloudOctaves?: number
   ) => void;
 } {
   const uniforms = {
@@ -1622,6 +1632,7 @@ export function createSkyDomeMesh(): {
     uLightningFlash: { value: 0.0 },
     uCloudWindOffset: { value: new THREE.Vector2(0, 0) },
     uAltitudeMeters: { value: 3800 },
+    uCloudOctaves: { value: 5.0 },
   };
 
   const material = new THREE.ShaderMaterial({
@@ -1664,6 +1675,7 @@ export function createSkyDomeMesh(): {
       uniform float uLightningFlash;
       uniform vec2 uCloudWindOffset;
       uniform float uAltitudeMeters;
+      uniform float uCloudOctaves;
       varying vec3 vDir;
 
       float hash21(vec2 p) {
@@ -1687,6 +1699,7 @@ export function createSkyDomeMesh(): {
         float v = 0.0;
         float a = 0.5;
         for (int i = 0; i < 5; i++) {
+          if (float(i) >= uCloudOctaves) break;
           v += a * noise2D(p);
           p = p * 2.04 + vec2(11.3, 7.1);
           a *= 0.5;
@@ -1807,8 +1820,10 @@ export function createSkyDomeMesh(): {
     `,
   });
 
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(1200000, 48, 32), material);
+  // 4,500 km radius keeps SkyDome strictly behind Earth's curved horizon even well above 120 km orbital altitude
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(4500000, 48, 32), material);
   mesh.name = 'sky_dome';
+  mesh.renderOrder = -6;
   mesh.frustumCulled = false;
 
   const update = (
@@ -1819,14 +1834,21 @@ export function createSkyDomeMesh(): {
     mapBgActive: boolean,
     elapsedSec: number = 0,
     windUvOffset?: { u: number; v: number },
-    weather?: CloudWeatherInput
+    weather?: CloudWeatherInput,
+    cloudOctaves?: number
   ) => {
     uniforms.uEarthUp.value.copy(earthUp).normalize();
     uniforms.uSunDir.value.copy(sunDir).normalize();
     uniforms.uTime.value = elapsedSec;
     uniforms.uAltitudeMeters.value = altitudeMeters;
     const safeAlt = Math.max(0, altitudeMeters);
-    uniforms.uHorizonDip.value = -Math.sqrt((2 * (safeAlt + 420)) / EARTH_RADIUS);
+    // Exact spherical horizon dip angle: -acos(R / (R + h)) with gentle low-altitude atmospheric refraction allowance
+    const ratio = Math.min(1, EARTH_RADIUS / (EARTH_RADIUS + safeAlt));
+    const refractionDip = 0.008 * Math.exp(-safeAlt / 25000);
+    uniforms.uHorizonDip.value = -(Math.acos(ratio) + refractionDip);
+    if (cloudOctaves !== undefined && Number.isFinite(cloudOctaves)) {
+      uniforms.uCloudOctaves.value = Math.max(2, Math.min(5, Math.round(cloudOctaves)));
+    }
     uniforms.uCloudDensity.value = weather?.cloudDensity ?? 0.35;
     uniforms.uOvercastDim.value = weather?.overcastDim ?? 0.0;
     uniforms.uStormDarkness.value = weather?.stormDarkness ?? 0.0;
@@ -1915,6 +1937,8 @@ export function createStarfield(): THREE.Points {
   });
 
   const points = new THREE.Points(geometry, material);
+  points.name = 'cosmic_starfield';
+  points.renderOrder = -7;
   points.frustumCulled = false;
   return points;
 }

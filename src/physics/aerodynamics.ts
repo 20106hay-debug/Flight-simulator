@@ -283,6 +283,201 @@ export function computeEffectiveAspectRatio(polar: AircraftAeroPolar, mach: numb
   return polar.aspectRatio + (polar.supersonicAspectRatio - polar.aspectRatio) * sweepT;
 }
 
+/**
+ * Effective geometric wingspan b = sqrt(AR_eff * S) in meters, accounting for F-14D sweep.
+ */
+export function computeEffectiveWingspanMeters(polar: AircraftAeroPolar, mach: number): number {
+  const effAr = computeEffectiveAspectRatio(polar, mach);
+  return Math.sqrt(Math.max(1.0, effAr * polar.wingAreaM2));
+}
+
+export interface GroundEffectResult {
+  geRatio: number; // 0..1 normalized proximity cushion
+  heightOverSpan: number; // dimensionless h / b
+  liftBoost: number; // multiplier >= 1.0
+  inducedDragMult: number; // multiplier in [0.45..1.0]
+}
+
+/**
+ * Physically scaled Ground Effect (Wieselsberger / Hoerner height-over-span h/b model):
+ * High-wingspan aircraft (e.g., A350 b~65m) experience ground cushion much higher AGL
+ * than compact delta/fighter wings (F-16 b~9.3m, X-15 b~6.8m), with aspect-ratio scaling.
+ */
+export function computeGroundEffect(
+  aglMeters: number,
+  wingspanMeters: number,
+  aspectRatio: number
+): GroundEffectResult {
+  const safeSpan = Math.max(3.0, Number.isFinite(wingspanMeters) ? wingspanMeters : 9.3);
+  const safeAgl = Math.max(0, Number.isFinite(aglMeters) ? aglMeters : 0);
+  const heightOverSpan = safeAgl / safeSpan;
+
+  if (heightOverSpan >= 1.5) {
+    return {
+      geRatio: 0,
+      heightOverSpan,
+      liftBoost: 1.0,
+      inducedDragMult: 1.0,
+    };
+  }
+
+  const rawRatio = Math.exp(-2.15 * heightOverSpan);
+  const cutoff = 1.0 - smoothstep01((heightOverSpan - 1.0) / 0.5);
+  const geRatio = clamp(rawRatio * cutoff, 0, 1);
+
+  const arFactor = clamp((aspectRatio - 2.5) / 7.0, 0, 1);
+  const liftBoost = 1.0 + geRatio * (0.21 + 0.05 * arFactor);
+  const inducedDragMult = Math.max(0.45, 1.0 - geRatio * (0.38 + 0.14 * arFactor));
+
+  return {
+    geRatio,
+    heightOverSpan,
+    liftBoost,
+    inducedDragMult,
+  };
+}
+
+export interface AircraftStructuralGLimits {
+  maxG: number;
+  minG: number;
+}
+
+/**
+ * Per-aircraft structural Fly-by-Wire / airframe load-factor ratings (+G / -G).
+ */
+export function getAircraftStructuralGLimits(
+  aircraftId: string,
+  sasEnabled: boolean,
+  aeroUpgradeMult: number = 1.0
+): AircraftStructuralGLimits {
+  const safeMult = Math.max(1.0, Number.isFinite(aeroUpgradeMult) ? aeroUpgradeMult : 1.0);
+  switch (aircraftId) {
+    case 'a350':
+      return { maxG: sasEnabled ? 2.5 : 2.8, minG: sasEnabled ? -1.0 : -1.2 };
+    case 'a10':
+      return { maxG: sasEnabled ? 7.33 : 7.6, minG: sasEnabled ? -3.0 : -3.5 };
+    case 'f14':
+      return { maxG: sasEnabled ? 6.5 : 7.0, minG: sasEnabled ? -2.5 : -3.0 };
+    case 'darkstar':
+      return { maxG: sasEnabled ? 6.0 : 6.5, minG: sasEnabled ? -2.5 : -3.0 };
+    case 'x15':
+      return { maxG: sasEnabled ? 7.3 : 7.8, minG: sasEnabled ? -3.0 : -3.5 };
+    default:
+      // f16, f22, su57 high-G airframes
+      return { maxG: sasEnabled ? 9.0 : 9.0 * safeMult, minG: sasEnabled ? -3.0 : -3.5 };
+  }
+}
+
+export interface AircraftBrakeSpec {
+  maxDecelMs2: number;
+  fadeStartRatio: number;
+  maxFadeLoss: number; // Fraction of braking force lost at 100% thermal saturation
+}
+
+/**
+ * Per-aircraft wheel braking capability and high-temperature disc fade profile.
+ */
+export function getAircraftBrakeSpec(aircraftId: string): AircraftBrakeSpec {
+  switch (aircraftId) {
+    case 'a350':
+      return { maxDecelMs2: 4.8, fadeStartRatio: 0.78, maxFadeLoss: 0.24 };
+    case 'a10':
+      return { maxDecelMs2: 5.3, fadeStartRatio: 0.74, maxFadeLoss: 0.28 };
+    case 'x15':
+      return { maxDecelMs2: 4.2, fadeStartRatio: 0.80, maxFadeLoss: 0.20 };
+    case 'darkstar':
+      return { maxDecelMs2: 5.2, fadeStartRatio: 0.78, maxFadeLoss: 0.24 };
+    case 'f14':
+      return { maxDecelMs2: 5.3, fadeStartRatio: 0.76, maxFadeLoss: 0.26 };
+    default:
+      return { maxDecelMs2: 5.5, fadeStartRatio: 0.78, maxFadeLoss: 0.22 };
+  }
+}
+
+export interface AeroBuffetParams {
+  stallBuffetIntensity: number;
+  iasStallDepth: number;
+  mach: number;
+  qPa: number;
+  aoaDeg: number;
+  criticalAoaDeg: number;
+  absGForce: number;
+  maxStructuralG: number;
+  isOnGround: boolean;
+  isVacuumExempt: boolean;
+  tvcActive: boolean;
+  isWaverider?: boolean;
+}
+
+export interface AeroBuffetResult {
+  totalBuffet: number; // 0..1 combined aerodynamic vibration intensity
+  stallBuffet: number;
+  transonicBuffet: number;
+  maneuverBuffet: number;
+}
+
+/**
+ * Combined aerodynamic buffet model:
+ * - Pre-stall / deep-stall separation buffet
+ * - Mild transonic shockwave buffet peaking around Mach 0.96–1.04
+ * - Mild high-AoA / high-G maneuver buffet in dense air
+ * Strictly zero in calm subsonic 1G cruise, on ground, or in near-vacuum.
+ */
+export function computeAeroBuffet(params: AeroBuffetParams): AeroBuffetResult {
+  if (params.isOnGround || params.isVacuumExempt) {
+    return { totalBuffet: 0, stallBuffet: 0, transonicBuffet: 0, maneuverBuffet: 0 };
+  }
+
+  const qScale = smoothstep01((Math.max(0, params.qPa) - 800) / 7200);
+  const stallBuffet = params.tvcActive
+    ? 0
+    : clamp(Math.max(params.stallBuffetIntensity, params.iasStallDepth), 0, 1);
+
+  // Transonic shock-wave buffet (peaks gently across Mach 0.94..1.05, attenuated on area-ruled/waverider airframes)
+  let transonicBuffet = 0;
+  if (params.mach > 0.86 && params.mach < 1.18 && qScale > 0.01) {
+    const waveBell = Math.exp(-Math.pow((params.mach - 1.0) / 0.08, 2));
+    const waveAtten = params.isWaverider ? 0.55 : 1.0;
+    transonicBuffet = clamp(waveBell * 0.28 * qScale * waveAtten, 0, 0.35);
+  }
+
+  // Mild high-G / high-AoA dynamic-pressure buffet (strictly 0 in calm cruise < 72% limit)
+  const aoaRatio = Math.abs(params.aoaDeg) / Math.max(8, params.criticalAoaDeg);
+  const gRatio = Math.abs(params.absGForce) / Math.max(2.0, params.maxStructuralG);
+  const aoaOnset = smoothstep01((aoaRatio - 0.72) / 0.28);
+  const gOnset = smoothstep01((gRatio - 0.74) / 0.26);
+  const maneuverBuffet = params.tvcActive
+    ? 0
+    : clamp(Math.max(aoaOnset, gOnset) * 0.22 * qScale, 0, 0.28);
+
+  const totalBuffet = clamp(
+    Math.max(stallBuffet, Math.min(1, transonicBuffet + maneuverBuffet * 0.75)),
+    0,
+    1
+  );
+
+  return { totalBuffet, stallBuffet, transonicBuffet, maneuverBuffet };
+}
+
+/**
+ * Subtle transonic nose-down Mach tuck pitch-rate tendency (Mach 0.88–1.08),
+ * strongly compensated by fly-by-wire SAS when engaged.
+ */
+export function computeMachTrimTuckRadS(
+  mach: number,
+  qPa: number,
+  isCivilian: boolean,
+  sasEnabled: boolean,
+  hasTvc2D: boolean
+): number {
+  if (hasTvc2D || mach < 0.88 || mach > 1.18 || qPa < 1200) return 0;
+  const bell = Math.exp(-Math.pow((mach - 0.99) / 0.085, 2));
+  const qScale = smoothstep01((qPa - 1200) / 14000);
+  const sasAtten = sasEnabled ? 0.24 : 1.0;
+  const airframeFactor = isCivilian ? 1.35 : 0.75;
+  return -0.045 * bell * qScale * sasAtten * airframeFactor;
+}
+
 export interface DynamicPressureResult {
   qPa: number; // Dynamic pressure q = 0.5 * rho * V^2 (Pascals)
   qKpa: number;
@@ -459,6 +654,8 @@ export interface DragPolarParams {
   flapsLevel: number;
   spoilersDeployed: boolean;
   groundEffectRatio: number;
+  /** Optional AR/span-scaled induced drag multiplier from computeGroundEffect() */
+  groundEffectInducedMult?: number;
   boundaryRatio: number;
   stallDepth: number;
   aeroUpgradeMult: number;
@@ -498,6 +695,7 @@ export function computeDragPolar(params: DragPolarParams): DragPolarResult {
     flapsLevel,
     spoilersDeployed,
     groundEffectRatio,
+    groundEffectInducedMult,
     boundaryRatio,
     stallDepth,
     aeroUpgradeMult,
@@ -527,7 +725,10 @@ export function computeDragPolar(params: DragPolarParams): DragPolarResult {
   const inducedK = 1.0 / (Math.PI * effectiveAspectRatio * polar.oswaldEfficiency);
   const preStallDragMult = 1.0 + boundaryRatio * boundaryRatio * 1.35;
   const stallDragMult = preStallDragMult + (3.8 - preStallDragMult) * stallDepth;
-  const geInducedRelief = 1.0 - clamp(groundEffectRatio, 0, 1) * 0.38;
+  const geInducedRelief =
+    groundEffectInducedMult !== undefined
+      ? clamp(groundEffectInducedMult, 0.45, 1.0)
+      : 1.0 - clamp(groundEffectRatio, 0, 1) * 0.38;
   const waveriderRelief = isScramjetHypersonic && mach > 2.5 ? 0.58 : 1.0;
 
   // High-AoA Newtonian shock compression braking during atmospheric hypersonic reentry

@@ -40,7 +40,9 @@ export interface EngineAudioInput {
   precipitationType?: 'none' | 'rain' | 'storm' | 'snow';
   precipitationIntensity?: number;
   windShearIntensity?: number;
+  inCloudFactor?: number;
   icingLevel?: number;
+  dynamicPressureKpa?: number;
 }
 
 export interface EngineAudioProfile {
@@ -67,7 +69,49 @@ export interface EngineAudioOptions {
   precipitationType?: 'none' | 'rain' | 'storm' | 'snow';
   precipitationIntensity?: number;
   windShearIntensity?: number;
+  inCloudFactor?: number;
   icingLevel?: number;
+  dynamicPressureKpa?: number;
+}
+
+export interface FlightAlertEvalInput {
+  isOnGround: boolean;
+  isStalled: boolean;
+  aoaDeg: number;
+  mach: number;
+  maxMach: number;
+  speedKmh: number;
+  maxSpeedKmh: number;
+  gForce: number;
+  maxSafeG: number;
+}
+
+export interface FlightAlertState {
+  stallActive: boolean;
+  stallProximity: number; // 0..1 pre-stall buffet cue
+  overspeedActive: boolean;
+  highGActive: boolean;
+}
+
+export function computeFlightAlertState(input: FlightAlertEvalInput): FlightAlertState {
+  if (input.isOnGround) {
+    return { stallActive: false, stallProximity: 0, overspeedActive: false, highGActive: false };
+  }
+  const absAoa = Math.abs(Number.isFinite(input.aoaDeg) ? input.aoaDeg : 0);
+  const stallProximity = input.isStalled ? 1 : clamp((absAoa - 14) / 7, 0, 1);
+  const maxMach = Math.max(0.4, Number.isFinite(input.maxMach) ? input.maxMach : 2.0);
+  const maxSpeedKmh = Math.max(250, Number.isFinite(input.maxSpeedKmh) ? input.maxSpeedKmh : 2200);
+  const machRatio = Math.max(0, Number.isFinite(input.mach) ? input.mach : 0) / maxMach;
+  const speedRatio = Math.max(0, Number.isFinite(input.speedKmh) ? input.speedKmh : 0) / maxSpeedKmh;
+  const overspeedActive = machRatio > 1.03 || speedRatio > 1.04;
+  const maxSafeG = Math.max(2.3, Number.isFinite(input.maxSafeG) ? input.maxSafeG : 9.0);
+  const highGActive = (Number.isFinite(input.gForce) ? input.gForce : 1.0) > maxSafeG * 0.92;
+  return {
+    stallActive: Boolean(input.isStalled),
+    stallProximity,
+    overspeedActive,
+    highGActive,
+  };
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -182,21 +226,41 @@ export function computeEngineAudioProfile(input: EngineAudioInput): EngineAudioP
       ? Math.min(0.11, (mach - 2.6) * 0.024 * Math.sqrt(clamp(airDensity / 0.012, 0, 1)))
       : 0;
 
+  const qBarKpa =
+    input.dynamicPressureKpa !== undefined && Number.isFinite(input.dynamicPressureKpa)
+      ? Math.max(0, input.dynamicPressureKpa)
+      : null;
+  const qWindBoost = qBarKpa !== null ? Math.min(0.11, Math.sqrt(qBarKpa / 38) * 0.085) : 0;
+  const cockpitWindAtten = inCockpit ? 0.78 : 1.0;
+
+  const cloudAudio = clamp(input.inCloudFactor ?? 0, 0, 1);
+  const cloudWindDamp = 1 - cloudAudio * 0.24; // humid air softens sharp hiss
+  const cloudRumbleLift = cloudAudio * 0.022;
   const windGain = Math.min(
     0.25,
-    (speedNorm * 0.052 + dragNoise * Math.min(1, speedNorm * 1.4) + aoaBuffet + shearNoise + icingBuffet) *
+    ((speedNorm * 0.052 +
+      qWindBoost +
+      dragNoise * Math.min(1, speedNorm * 1.4) +
+      aoaBuffet +
+      shearNoise +
+      cloudRumbleLift +
+      icingBuffet) *
       windDensityScale +
-      reentryRush
+      reentryRush) *
+      cockpitWindAtten
   );
   const windCutoffHz =
     (420 +
       speedNorm * 900 +
+      (qBarKpa !== null ? Math.min(520, Math.sqrt(qBarKpa) * 58) : 0) +
       (input.airbrake ? 300 : 0) +
       (input.reverseThrustActive ? 220 : 0) +
       Math.max(input.turbulenceIntensity, input.windShearIntensity ?? 0) * 280) *
     (1 + Math.min(0.45, Math.max(0, mach - 1.8) * 0.12)) *
     (input.isOnGround && !input.isOnPavedRunway ? 0.8 : 1.0) *
-    (0.65 + 0.35 * densityGain);
+    (0.65 + 0.35 * densityGain) *
+    cloudWindDamp *
+    (inCockpit ? 0.72 : 1.0);
 
   // Canopy rain / storm / snow acoustic layer (strongest when precipitation is active inside troposphere)
   const precipType = input.precipitationType ?? 'none';
@@ -293,6 +357,10 @@ class SoundEngine {
   private thermalWarnGain: GainNode | null = null;
   private icingWarnOsc: OscillatorNode | null = null;
   private icingWarnGain: GainNode | null = null;
+  private faultWarnOsc: OscillatorNode | null = null;
+  private faultWarnGain: GainNode | null = null;
+  private overspeedOsc: OscillatorNode | null = null;
+  private overspeedGain: GainNode | null = null;
   private gLocNoiseSource: AudioBufferSourceNode | null = null;
   private gLocFilter: BiquadFilterNode | null = null;
   private gLocGain: GainNode | null = null;
@@ -302,6 +370,8 @@ class SoundEngine {
   private brakeScrubSource: AudioBufferSourceNode | null = null;
   private brakeScrubFilter: BiquadFilterNode | null = null;
   private brakeScrubGain: GainNode | null = null;
+  private boomNoiseBuffer: AudioBuffer | null = null;
+  private lastSonicBoomMs: number = -10000;
   private groundSeamAccumM: number = 0;
   private lastOverGChimeMs: number = 0;
   private initialized: boolean = false;
@@ -369,6 +439,14 @@ class SoundEngine {
       const output = noiseBuffer.getChannelData(0);
       for (let i = 0; i < bufferSize; i++) {
         output[i] = Math.random() * 2 - 1;
+      }
+
+      // Reusable decaying noise buffer for sonic boom pulses (prevents per-boom GC spikes on mobile)
+      const boomLen = Math.floor(this.ctx.sampleRate * 0.28);
+      this.boomNoiseBuffer = this.ctx.createBuffer(1, boomLen, this.ctx.sampleRate);
+      const boomCh = this.boomNoiseBuffer.getChannelData(0);
+      for (let i = 0; i < boomLen; i++) {
+        boomCh[i] = (Math.random() * 2 - 1) * Math.exp(-i / (this.ctx.sampleRate * 0.075));
       }
 
       // 2. Sub-bass Engine Rumble
@@ -498,6 +576,26 @@ class SoundEngine {
       this.icingWarnGain.connect(this.masterGain);
       this.icingWarnOsc.start();
 
+      // 5d. System Fault Master Caution / Warning Tone (caution / warning / critical)
+      this.faultWarnOsc = this.ctx.createOscillator();
+      this.faultWarnOsc.type = 'sawtooth';
+      this.faultWarnOsc.frequency.setValueAtTime(520, now);
+      this.faultWarnGain = this.ctx.createGain();
+      this.faultWarnGain.gain.setValueAtTime(0.0, now);
+      this.faultWarnOsc.connect(this.faultWarnGain);
+      this.faultWarnGain.connect(this.masterGain);
+      this.faultWarnOsc.start();
+
+      // 5d. Overspeed Clacker / Alert Oscillator (cockpit avionics -> masterGain)
+      this.overspeedOsc = this.ctx.createOscillator();
+      this.overspeedOsc.type = 'square';
+      this.overspeedOsc.frequency.setValueAtTime(1180, now);
+      this.overspeedGain = this.ctx.createGain();
+      this.overspeedGain.gain.setValueAtTime(0.0, now);
+      this.overspeedOsc.connect(this.overspeedGain);
+      this.overspeedGain.connect(this.masterGain);
+      this.overspeedOsc.start();
+
       // 6. Physiological >7G Heavy Anti-G Breathing Layer
       this.gLocNoiseSource = this.ctx.createBufferSource();
       this.gLocNoiseSource.buffer = noiseBuffer;
@@ -561,8 +659,16 @@ class SoundEngine {
   }
 
   public resume() {
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (!this.ctx || this.isMuted) return;
+    if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
+    }
+  }
+
+  public suspend() {
+    if (!this.ctx) return;
+    if (this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => {});
     }
   }
 
@@ -597,10 +703,12 @@ class SoundEngine {
         this.windGain?.gain.setValueAtTime(0, t);
         this.rainGain?.gain.setValueAtTime(0, t);
         this.groundRollGain?.gain.setValueAtTime(0, t);
+        this.faultWarnGain?.gain.setValueAtTime(0, t);
         this.stallGain?.gain.setValueAtTime(0, t);
         this.gpwsGain?.gain.setValueAtTime(0, t);
         this.thermalWarnGain?.gain.setValueAtTime(0, t);
         this.icingWarnGain?.gain.setValueAtTime(0, t);
+        this.overspeedGain?.gain.setValueAtTime(0, t);
         this.gLocGain?.gain.setValueAtTime(0, t);
         this.rcsGain?.gain.setValueAtTime(0, t);
         this.brakeScrubGain?.gain.setValueAtTime(0, t);
@@ -655,7 +763,9 @@ class SoundEngine {
       precipitationType: opts?.precipitationType,
       precipitationIntensity: opts?.precipitationIntensity,
       windShearIntensity: opts?.windShearIntensity,
+      inCloudFactor: opts?.inCloudFactor,
       icingLevel: opts?.icingLevel,
+      dynamicPressureKpa: opts?.dynamicPressureKpa,
     });
 
     this.envMuffleFilter?.frequency.setTargetAtTime(profile.muffleCutoffHz, now, 0.08);
@@ -798,14 +908,35 @@ class SoundEngine {
     } catch {}
   }
 
-  public setStallAlarm(active: boolean) {
+  public setStallAlarm(active: boolean, proximity: number = 0) {
     if (!this.initialized || !this.ctx || this.isMuted) return;
     const now = this.ctx.currentTime;
     if (active) {
-      const cycle = Math.sin(now * 12);
+      const cycle = Math.sin(now * 14);
+      this.stallOsc?.frequency.setTargetAtTime(800, now, 0.02);
       this.stallGain?.gain.setValueAtTime(cycle > 0 ? 0.14 : 0.0, now);
+    } else if (proximity > 0.35) {
+      // Restrained pre-stall approach stick-shaker pulse before critical stall
+      const proxNorm = clamp((proximity - 0.35) / 0.65, 0, 1);
+      const pulse = (now * 4.5) % 1 < 0.22;
+      this.stallOsc?.frequency.setTargetAtTime(520 + proxNorm * 140, now, 0.02);
+      this.stallGain?.gain.setTargetAtTime(pulse ? 0.025 + proxNorm * 0.04 : 0.0, now, 0.012);
     } else {
-      this.stallGain?.gain.setValueAtTime(0.0, now);
+      this.stallGain?.gain.setTargetAtTime(0.0, now, 0.02);
+    }
+  }
+
+  public setOverspeedAlarm(active: boolean) {
+    if (!this.initialized || !this.ctx || this.isMuted) return;
+    const now = this.ctx.currentTime;
+    if (active) {
+      // Crisp aviation overspeed clacker cadence (5.5 Hz short clicks)
+      const cycle = (now * 5.5) % 1;
+      const clack = cycle < 0.14;
+      this.overspeedOsc?.frequency.setTargetAtTime(cycle < 0.07 ? 1280 : 960, now, 0.01);
+      this.overspeedGain?.gain.setTargetAtTime(clack ? 0.072 : 0.0, now, 0.008);
+    } else {
+      this.overspeedGain?.gain.setTargetAtTime(0.0, now, 0.025);
     }
   }
 
@@ -848,6 +979,35 @@ class SoundEngine {
       this.icingWarnGain?.gain.setTargetAtTime(chime ? 0.036 : 0.0, now, 0.02);
     } else {
       this.icingWarnGain?.gain.setTargetAtTime(0.0, now, 0.04);
+    }
+  }
+
+  /**
+   * Timer-free multi-tier system fault alarm strictly gated by mute & running AudioContext.
+   */
+  public setSystemFaultAlarm(level: 'nominal' | 'caution' | 'warning' | 'critical') {
+    if (!this.initialized || !this.ctx || !this.faultWarnGain || !this.faultWarnOsc) return;
+    const now = this.ctx.currentTime;
+    if (this.isMuted || this.ctx.state !== 'running' || level === 'nominal') {
+      this.faultWarnGain.gain.setTargetAtTime(0.0, now, 0.025);
+      return;
+    }
+    if (level === 'caution') {
+      const cycle = (now * 0.48) % 1;
+      const chirp = cycle < 0.09;
+      this.faultWarnOsc.frequency.setTargetAtTime(540, now, 0.02);
+      this.faultWarnGain.gain.setTargetAtTime(chirp ? 0.028 : 0.0, now, 0.015);
+    } else if (level === 'warning') {
+      const cycle = (now * 0.92) % 1;
+      const pulse = cycle < 0.14 || (cycle > 0.24 && cycle < 0.36);
+      this.faultWarnOsc.frequency.setTargetAtTime(720, now, 0.018);
+      this.faultWarnGain.gain.setTargetAtTime(pulse ? 0.048 : 0.0, now, 0.012);
+    } else {
+      const cycle = (now * 2.1) % 1;
+      const altHz = cycle < 0.5 ? 980 : 620;
+      const beep = (cycle % 0.5) < 0.32;
+      this.faultWarnOsc.frequency.setTargetAtTime(altHz, now, 0.012);
+      this.faultWarnGain.gain.setTargetAtTime(beep ? 0.068 : 0.0, now, 0.01);
     }
   }
 
@@ -1188,6 +1348,9 @@ class SoundEngine {
   public playSonicBoom() {
     const out = this.getOutputNode(true);
     if (!this.ctx || !out || this.isMuted) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - this.lastSonicBoomMs < 2600) return;
+    this.lastSonicBoomMs = nowMs;
     try {
       const now = this.ctx.currentTime;
       const triggerShockPulse = (offsetSec: number, startHz: number, peakGain: number) => {
@@ -1207,25 +1370,21 @@ class SoundEngine {
         osc.start(t);
         osc.stop(t + 0.44);
 
-        const len = Math.floor(this.ctx.sampleRate * 0.28);
-        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-        const ch = buf.getChannelData(0);
-        for (let i = 0; i < len; i++) {
-          ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (this.ctx.sampleRate * 0.075));
+        if (this.boomNoiseBuffer) {
+          const noise = this.ctx.createBufferSource();
+          noise.buffer = this.boomNoiseBuffer;
+          const filter = this.ctx.createBiquadFilter();
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(480, t);
+          filter.frequency.exponentialRampToValueAtTime(75, t + 0.26);
+          const nGain = this.ctx.createGain();
+          nGain.gain.setValueAtTime(peakGain * 0.85, t);
+          nGain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+          noise.connect(filter);
+          filter.connect(nGain);
+          nGain.connect(out);
+          noise.start(t);
         }
-        const noise = this.ctx.createBufferSource();
-        noise.buffer = buf;
-        const filter = this.ctx.createBiquadFilter();
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(480, t);
-        filter.frequency.exponentialRampToValueAtTime(75, t + 0.26);
-        const nGain = this.ctx.createGain();
-        nGain.gain.setValueAtTime(peakGain * 0.85, t);
-        nGain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
-        noise.connect(filter);
-        filter.connect(nGain);
-        nGain.connect(out);
-        noise.start(t);
       };
 
       triggerShockPulse(0.0, 105, 0.48);

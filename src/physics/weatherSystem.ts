@@ -3,12 +3,16 @@ import type { AltitudeWindSample } from './flightModel';
 export type WeatherPreset =
   | 'clear'
   | 'partly_cloudy'
+  | 'mist'
+  | 'cloud_deck'
   | 'overcast'
   | 'rain'
   | 'storm'
   | 'snow';
 
 export type PrecipitationType = 'none' | 'rain' | 'storm' | 'snow';
+export type TurbulenceLevel = 'auto' | 'calm' | 'moderate' | 'severe';
+export type WindShearLevel = 'auto' | 'off' | 'moderate' | 'strong';
 
 export interface WeatherState {
   mode: 'auto' | 'manual';
@@ -18,6 +22,9 @@ export interface WeatherState {
   windDirectionDeg: number; // 0 .. 359 meteorological FROM azimuth
   precipitationType: PrecipitationType;
   precipitationIntensity: number; // 0.0 .. 1.0
+  fogBoost?: number; // 0.0 .. 1.0 optional low-altitude mist/haze boost
+  turbulenceLevel?: TurbulenceLevel;
+  windShearLevel?: WindShearLevel;
 }
 
 export interface WeatherShaderParams {
@@ -44,6 +51,9 @@ export interface WeatherPresetMeta {
   precipitationType: PrecipitationType;
   precipitationIntensity: number;
   defaultAutoWind: boolean;
+  fogBoost?: number;
+  turbulenceLevel?: TurbulenceLevel;
+  windShearLevel?: WindShearLevel;
 }
 
 export const WEATHER_PRESETS: ReadonlyArray<WeatherPresetMeta> = [
@@ -68,6 +78,34 @@ export const WEATHER_PRESETS: ReadonlyArray<WeatherPresetMeta> = [
     precipitationType: 'none',
     precipitationIntensity: 0,
     defaultAutoWind: true,
+  },
+  {
+    id: 'mist',
+    label: '薄霧低能見',
+    shortLabel: '薄霧',
+    cloudDensity: 0.42,
+    windSpeedKnots: 12,
+    windDirectionDeg: 205,
+    precipitationType: 'none',
+    precipitationIntensity: 0,
+    defaultAutoWind: false,
+    fogBoost: 0.62,
+    turbulenceLevel: 'calm',
+    windShearLevel: 'off',
+  },
+  {
+    id: 'cloud_deck',
+    label: '多層穿雲',
+    shortLabel: '穿雲',
+    cloudDensity: 0.88,
+    windSpeedKnots: 28,
+    windDirectionDeg: 265,
+    precipitationType: 'none',
+    precipitationIntensity: 0,
+    defaultAutoWind: false,
+    fogBoost: 0.34,
+    turbulenceLevel: 'moderate',
+    windShearLevel: 'moderate',
   },
   {
     id: 'overcast',
@@ -146,6 +184,9 @@ export function applyWeatherPreset(preset: WeatherPreset): WeatherState {
     windDirectionDeg: meta.windDirectionDeg,
     precipitationType: meta.precipitationType,
     precipitationIntensity: meta.precipitationIntensity,
+    ...(meta.fogBoost !== undefined ? { fogBoost: meta.fogBoost } : {}),
+    ...(meta.turbulenceLevel !== undefined ? { turbulenceLevel: meta.turbulenceLevel } : {}),
+    ...(meta.windShearLevel !== undefined ? { windShearLevel: meta.windShearLevel } : {}),
   };
 }
 
@@ -249,8 +290,11 @@ export function computeWeatherShaderParams(
     Math.max(0, cloudCoverage - 0.35) * 0.48 + stormDarkness * 0.38
   ) * 0.72;
 
+  const extraFogBoost = clamp01(weather.fogBoost ?? 0);
   const precipFogFactor = clamp01(
-    (Math.max(0, cloudCoverage - 0.6) * 0.42 + precipInt * (isStorm ? 0.78 : isSnow ? 0.68 : 0.58)) *
+    (Math.max(0, cloudCoverage - 0.6) * 0.42 +
+      extraFogBoost * 0.68 +
+      precipInt * (isStorm ? 0.78 : isSnow ? 0.68 : 0.58)) *
       altTropoFade
   );
 
@@ -367,9 +411,17 @@ export function resolveDynamicWeatherWind(
   const llwsBand = agl < 480 ? Math.sin(clamp01(agl / 480) * Math.PI) : 0;
   const baseSpeedKts = steady.speedKnots;
   const windEnergyNorm = clamp01(baseSpeedKts / 55);
-  const lowLevelShear = clamp01(
-    llwsBand * (windEnergyNorm * 0.48 + (isStorm ? 0.58 : isRainOrSnow ? 0.26 : cloud * 0.14)) * tropoFade
-  );
+  const shearOverride = weather.windShearLevel ?? 'auto';
+  const shearFloor =
+    shearOverride === 'strong' ? 0.78 : shearOverride === 'moderate' ? 0.42 : 0;
+  const rawLlws =
+    shearOverride === 'off'
+      ? 0
+      : Math.max(
+          llwsBand * (windEnergyNorm * 0.48 + (isStorm ? 0.58 : isRainOrSnow ? 0.26 : cloud * 0.14)),
+          shearFloor * (agl < 1800 ? 1.0 : 0.45)
+        );
+  const lowLevelShear = clamp01(rawLlws * tropoFade);
 
   // High-altitude Jetstream Clear-Air Turbulence (CAT) around 8,500m .. 13,500m
   const jetDist = (alt - 11000) / 2400;
@@ -415,9 +467,14 @@ export function resolveDynamicWeatherWind(
       ? (Math.sin(t * 0.62 + spatialPhase * 1.9) * 0.65 + Math.cos(t * 1.48) * 0.35) * verticalDraftAmp
       : 0;
 
-  const shearIntensity = clamp01(
-    Math.max(lowLevelShear, jetstreamTurbulence * 0.85, stormGustCore * 0.9 * tropoFade)
-  );
+  const turbOverride = weather.turbulenceLevel ?? 'auto';
+  const turbFloor =
+    turbOverride === 'severe' ? 0.76 : turbOverride === 'moderate' ? 0.42 : 0;
+  const rawShear =
+    turbOverride === 'calm'
+      ? lowLevelShear * 0.25
+      : Math.max(lowLevelShear, jetstreamTurbulence * 0.85, stormGustCore * 0.9 * tropoFade, turbFloor * tropoFade);
+  const shearIntensity = clamp01(rawShear);
 
   return {
     speedMs: Number(effectiveSpeedMs.toFixed(2)),
@@ -663,5 +720,116 @@ export function evaluateLowAltitudeSafetyCue(input: LowAltitudeSafetyInput): Low
     lowAltitudeCaution: false,
     level: 'none',
     label: '',
+  };
+}
+
+export interface SmoothWeatherVisualState {
+  fogDensity: number;
+  fogR: number;
+  fogG: number;
+  fogB: number;
+  inCloudFactor: number;
+  ambientScatterBoost: number;
+  farClipScale: number;
+}
+
+export function createInitialSmoothWeatherVisualState(): SmoothWeatherVisualState {
+  return {
+    fogDensity: 0.000014,
+    fogR: 0.62,
+    fogG: 0.82,
+    fogB: 0.98,
+    inCloudFactor: 0,
+    ambientScatterBoost: 0,
+    farClipScale: 1.0,
+  };
+}
+
+function hexToUnitRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return [0.62, 0.82, 0.98];
+  const n = Number.parseInt(clean, 16);
+  if (!Number.isFinite(n)) return [0.62, 0.82, 0.98];
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+function unitRgbToHex(r: number, g: number, b: number): string {
+  const toByte = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
+  return (
+    '#' +
+    toByte(r).toString(16).padStart(2, '0') +
+    toByte(g).toString(16).padStart(2, '0') +
+    toByte(b).toString(16).padStart(2, '0')
+  );
+}
+
+/**
+ * Frame-rate-independent exponential smoother for cloud-entry fog density, cloud-mist color,
+ * subtle interior scatter light (preventing blackout during cloud penetration), and visibility-scaled far clip.
+ */
+export function stepSmoothWeatherTransition(
+  prev: SmoothWeatherVisualState,
+  target: {
+    dt: number;
+    baseFogDensity: number;
+    baseHazeColorHex: string;
+    cloudLitColorHex: string;
+    cloudFogDensityBoost: number;
+    targetInCloudFactor: number;
+    precipFogFactor: number;
+    stormDarkness: number;
+    visibilityMeters: number;
+    altitudeMeters: number;
+  }
+): { state: SmoothWeatherVisualState; fogColorHex: string } {
+  const dt = Math.max(0, Math.min(0.25, Number.isFinite(target.dt) ? target.dt : 0.016));
+  const alphaFast = dt <= 0 ? 0 : 1 - Math.exp(-dt * 2.8);
+  const alphaColor = dt <= 0 ? 0 : 1 - Math.exp(-dt * 2.1);
+
+  // Smoothly blend fog density and cap maximum optical density so cockpit/aircraft never black out
+  const mistBoost = target.altitudeMeters < 14000 ? clamp01(target.precipFogFactor) * 0.00024 : 0;
+  const targetFogDensity = Math.min(
+    0.00095,
+    Math.max(0.000001, target.baseFogDensity + target.cloudFogDensityBoost + mistBoost)
+  );
+  const nextFogDensity = prev.fogDensity + (targetFogDensity - prev.fogDensity) * alphaFast;
+  const nextInCloud =
+    prev.inCloudFactor + (clamp01(target.targetInCloudFactor) - prev.inCloudFactor) * alphaFast;
+
+  // Blend haze toward lit sunlit/storm cloud mist color (maintaining legible brightness floor)
+  const [hr, hg, hb] = hexToUnitRgb(target.baseHazeColorHex);
+  const [cr, cg, cb] = hexToUnitRgb(target.cloudLitColorHex);
+  const cloudColorMix = clamp01(nextInCloud * 0.72 + clamp01(target.precipFogFactor) * 0.25);
+  const stormAtten = 1 - clamp01(target.stormDarkness) * 0.28;
+  const targetR = Math.max(0.26, hr + (cr * stormAtten - hr) * cloudColorMix);
+  const targetG = Math.max(0.30, hg + (cg * stormAtten - hg) * cloudColorMix);
+  const targetB = Math.max(0.35, hb + (cb * stormAtten - hb) * cloudColorMix);
+  const nextR = prev.fogR + (targetR - prev.fogR) * alphaColor;
+  const nextG = prev.fogG + (targetG - prev.fogG) * alphaColor;
+  const nextB = prev.fogB + (targetB - prev.fogB) * alphaColor;
+
+  // Subtle internal scattering bounce inside clouds keeps fuselage & HUD legible
+  const targetScatter = clamp01(nextInCloud * (1 - clamp01(target.stormDarkness) * 0.45)) * 0.34;
+  const nextScatter = prev.ambientScatterBoost + (targetScatter - prev.ambientScatterBoost) * alphaFast;
+
+  // Gently pull far-plane horizon ratio in thick fog without clipping orbital curvature at high altitude
+  const targetFarScale =
+    target.altitudeMeters > 16000
+      ? 1.0
+      : Math.max(0.45, Math.min(1.0, 0.45 + clamp01(target.visibilityMeters / 30000) * 0.55));
+  const nextFarScale = prev.farClipScale + (targetFarScale - prev.farClipScale) * alphaColor;
+
+  const state: SmoothWeatherVisualState = {
+    fogDensity: nextFogDensity,
+    fogR: nextR,
+    fogG: nextG,
+    fogB: nextB,
+    inCloudFactor: nextInCloud,
+    ambientScatterBoost: nextScatter,
+    farClipScale: nextFarScale,
+  };
+  return {
+    state,
+    fogColorHex: unitRgbToHex(nextR, nextG, nextB),
   };
 }

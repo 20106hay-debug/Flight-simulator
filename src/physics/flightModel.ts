@@ -20,18 +20,25 @@ import {
 } from '../data/aircraftConfigs';
 import { computePlasmaHeatIntensity } from '../models/sr72Darkstar';
 import {
+  computeAeroBuffet,
   computeAeroLiftCurve,
   computeAeroMomentsAndStability,
   computeAirflowAngles,
   computeBrakeThermalStep,
   computeDragPolar,
   computeDynamicPressure,
+  computeEffectiveAspectRatio,
+  computeEffectiveWingspanMeters,
+  computeGroundEffect,
   computeHypersonicStagnationHeat,
+  computeMachTrimTuckRadS,
   computePropulsionThrustFactor,
   computeRcsControlBlend,
   createComponentAeroScratch,
   evaluateComponentAerodynamics,
   getAircraftAeroPolar,
+  getAircraftBrakeSpec,
+  getAircraftStructuralGLimits,
   stepAeroThermalState,
   stepRigidBodyAngularRates,
 } from './aerodynamics';
@@ -58,59 +65,80 @@ export interface AtmosphereSample {
   speedOfSoundMs: number;
 }
 
-// International Standard Atmosphere (ISA) model extending smoothly to 100 km Kármán line
+const ISA_G0 = 9.80665;
+const ISA_R = 287.05287;
+const ISA_GAMMA = 1.4;
+
+interface IsaLayerDef {
+  hBase: number; // Geopotential base altitude (m)
+  tBase: number; // Base temperature (K)
+  lapse: number; // dT/dH (K/m)
+  pBase: number; // Precomputed continuous base pressure (Pa)
+}
+
+// US Standard Atmosphere / ISA 1976 multi-layer definitions (0..84.852 km geopotential + lower thermosphere to 100 km)
+const ISA_LAYERS: IsaLayerDef[] = (() => {
+  const specs = [
+    { hBase: 0, hTop: 11000, lapse: -0.0065 },       // Troposphere
+    { hBase: 11000, hTop: 20000, lapse: 0.0 },       // Tropopause / Lower Stratosphere
+    { hBase: 20000, hTop: 32000, lapse: 0.001 },     // Mid Stratosphere
+    { hBase: 32000, hTop: 47000, lapse: 0.0028 },    // Upper Stratosphere
+    { hBase: 47000, hTop: 51000, lapse: 0.0 },       // Stratopause
+    { hBase: 51000, hTop: 71000, lapse: -0.0028 },   // Lower Mesosphere
+    { hBase: 71000, hTop: 84852, lapse: -0.002 },    // Upper Mesosphere
+    { hBase: 84852, hTop: 100000, lapse: 0.0018 },   // Lower Thermosphere taper to Kármán line
+  ];
+  const layers: IsaLayerDef[] = [];
+  let curT = 288.15;
+  let curP = 101325;
+  for (const s of specs) {
+    layers.push({ hBase: s.hBase, tBase: curT, lapse: s.lapse, pBase: curP });
+    const dh = s.hTop - s.hBase;
+    if (s.lapse === 0) {
+      curP *= Math.exp((-ISA_G0 * dh) / (ISA_R * curT));
+    } else {
+      const nextT = curT + s.lapse * dh;
+      curP *= Math.pow(nextT / curT, -ISA_G0 / (ISA_R * s.lapse));
+      curT = nextT;
+    }
+  }
+  return layers;
+})();
+
+// International Standard Atmosphere (ISA 1976) model with geopotential altitude extending continuously to 100 km Kármán line
 export function computeAtmosphere(altitudeMeters: number): AtmosphereSample {
-  const h = Math.max(0, Math.min(ATMOSPHERE_ALTITUDE_METERS, altitudeMeters));
-  const g0 = 9.80665;
-  const R = 287.058;
-  const gamma = 1.4;
+  const safeAlt = Number.isFinite(altitudeMeters) ? altitudeMeters : 0;
+  const hGeom = Math.max(0, Math.min(ATMOSPHERE_ALTITUDE_METERS, safeAlt));
+  // Convert geometric altitude to geopotential altitude H = (R_E * h) / (R_E + h)
+  const hGeopot = (EARTH_RADIUS * hGeom) / (EARTH_RADIUS + hGeom);
 
-  let tempK = 288.15;
-  let pressurePa = 101325;
-
-  if (h <= 11000) {
-    // Troposphere: -6.5 K / km lapse rate
-    const lapse = -0.0065;
-    tempK = 288.15 + lapse * h;
-    pressurePa = 101325 * Math.pow(tempK / 288.15, -g0 / (lapse * R));
-  } else if (h <= 20000) {
-    // Lower Stratosphere (Isothermal 216.65 K)
-    const p11 = 22632.1;
-    tempK = 216.65;
-    pressurePa = p11 * Math.exp((-g0 * (h - 11000)) / (R * tempK));
-  } else if (h <= 32000) {
-    // Mid Stratosphere: +1.0 K / km
-    const p20 = 5474.89;
-    const lapse = 0.001;
-    tempK = 216.65 + lapse * (h - 20000);
-    pressurePa = p20 * Math.pow(tempK / 216.65, -g0 / (lapse * R));
-  } else if (h <= 50000) {
-    // Upper Stratosphere -> Stratopause (~270 K at 50 km)
-    const p32 = 868.02;
-    tempK = 228.65 + 0.0023 * (h - 32000);
-    pressurePa = p32 * Math.exp(-(h - 32000) / 6900);
-  } else if (h <= 85000) {
-    // Mesosphere cooling from 270 K -> 187 K at 85 km
-    const p50 = 63.9;
-    tempK = 270.0 - 0.00237 * (h - 50000);
-    pressurePa = p50 * Math.exp(-(h - 50000) / 6200);
-  } else {
-    // Lower Thermosphere (85 km .. 100 km Kármán boundary)
-    const p85 = 0.226;
-    tempK = 187.0 + 0.0018 * (h - 85000);
-    pressurePa = p85 * Math.exp(-(h - 85000) / 5600);
+  let layer = ISA_LAYERS[ISA_LAYERS.length - 1];
+  for (let i = ISA_LAYERS.length - 1; i >= 0; i--) {
+    if (hGeopot >= ISA_LAYERS[i].hBase) {
+      layer = ISA_LAYERS[i];
+      break;
+    }
   }
 
-  // Beyond 100 km Kármán line, atmospheric density tapers to near-vacuum floor
-  const karmanFade = altitudeMeters > ATMOSPHERE_ALTITUDE_METERS
-    ? Math.exp(-(altitudeMeters - ATMOSPHERE_ALTITUDE_METERS) / 5000)
-    : 1.0;
-  const densityKgM3 = Math.max(1e-6, (pressurePa / (R * tempK)) * karmanFade);
-  const speedOfSoundMs = Math.sqrt(gamma * R * tempK);
+  const dh = hGeopot - layer.hBase;
+  const tempK = layer.tBase + layer.lapse * dh;
+  const pressureBasePa =
+    layer.lapse === 0
+      ? layer.pBase * Math.exp((-ISA_G0 * dh) / (ISA_R * layer.tBase))
+      : layer.pBase * Math.pow(tempK / layer.tBase, -ISA_G0 / (ISA_R * layer.lapse));
+
+  // Beyond 100 km Kármán line, atmospheric density tapers smoothly to near-vacuum floor
+  const karmanFade =
+    safeAlt > ATMOSPHERE_ALTITUDE_METERS
+      ? Math.exp(-(safeAlt - ATMOSPHERE_ALTITUDE_METERS) / 5000)
+      : 1.0;
+  const pressurePa = pressureBasePa * karmanFade;
+  const densityKgM3 = Math.max(1e-6, (pressureBasePa / (ISA_R * tempK)) * karmanFade);
+  const speedOfSoundMs = Math.sqrt(ISA_GAMMA * ISA_R * tempK);
 
   return {
     temperatureK: tempK,
-    pressurePa: pressurePa * karmanFade,
+    pressurePa,
     densityKgM3,
     densityRatio: densityKgM3 / SEA_LEVEL_DENSITY,
     speedOfSoundMs,
@@ -643,9 +671,9 @@ export function resolveGroundContactImpact(params: {
 
   // 1. Upright landing gear deployed
   if (gearReady && uprightAttitude) {
-    // Hard impact when airborne (> 6.4 m/s ~ 1,260 fpm) compresses & rebounds oleo struts
+    // Hard impact when airborne (> 6.4 m/s ~ 1,260 fpm) compresses & rebounds damped oleo struts
     if (!params.wasOnGround && sinkSpeed >= 6.4) {
-      const rebound = Math.min(4.8, (sinkSpeed - 4.2) * 0.42);
+      const rebound = Math.min(4.6, (sinkSpeed - 4.4) * 0.38);
       return {
         outcome: 'bounce',
         isGrounded: false,
@@ -731,19 +759,37 @@ export function applyGroundFrictionAndBrakes(params: {
   extraScrapeDecelMs2?: number;
   reverseDecelMs2?: number;
   spoilersDeployed?: boolean;
+  liftRelief?: number;
+  brakeTempRatio?: number;
+  brakeDecelMaxMs2?: number;
+  brakeFadeStartRatio?: number;
+  brakeMaxFadeLoss?: number;
 }): { vLong: number; vLat: number } {
   const safeDt = Math.max(0.001, Math.min(params.dt, 0.05));
   const friction = THREE.MathUtils.clamp(params.frictionMult, 0.4, 1.0);
+  // Aerodynamic lift unloading reduces effective tire normal force (weight-on-wheels)
+  const relief = THREE.MathUtils.clamp(params.liftRelief ?? 0, 0, 0.94);
+  const normalLoadMult = THREE.MathUtils.clamp(1.0 - relief * 0.28, 0.72, 1.0);
+  // Mild high-temperature brake fade only near thermal saturation (> fadeStartRatio)
+  const brakeTemp = THREE.MathUtils.clamp(params.brakeTempRatio ?? 0, 0, 1);
+  const fadeStart = THREE.MathUtils.clamp(params.brakeFadeStartRatio ?? 0.78, 0.5, 0.98);
+  const maxFadeLoss = THREE.MathUtils.clamp(params.brakeMaxFadeLoss ?? 0.22, 0, 0.45);
+  const fadeProgress =
+    brakeTemp > fadeStart
+      ? THREE.MathUtils.clamp((brakeTemp - fadeStart) / Math.max(0.05, 1.0 - fadeStart), 0, 1)
+      : 0;
+  const brakeHeatMult = 1.0 - fadeProgress * maxFadeLoss;
+  const maxBrakeDecel = Math.max(2.0, params.brakeDecelMaxMs2 ?? 5.5);
 
-  // Lateral tire cornering grip decays sideslip exponentially per dt
-  const latGripRate = (params.gearReady ? (params.wheelBrakes ? 18.0 : 11.0) : 4.8) * friction;
+  // Lateral tire cornering grip decays sideslip exponentially per dt (scaled by weight-on-wheels)
+  const latGripRate = (params.gearReady ? (params.wheelBrakes ? 18.0 : 11.0) : 4.8) * friction * (0.55 + 0.45 * normalLoadMult);
   let nextLat = params.vLat * Math.exp(-latGripRate * safeDt);
 
   // Longitudinal viscous damping + dt-scaled linear rolling/brake/reverse/scrape deceleration
   const viscousRate =
     (params.gearReady ? (params.isOnPavedRunway ? 0.006 : 0.014) : 0.045) +
-    (params.wheelBrakes && params.gearReady ? 0.014 * friction : 0) +
-    (params.spoilersDeployed && params.gearReady ? 0.012 : 0);
+    (params.wheelBrakes && params.gearReady ? 0.014 * friction * normalLoadMult * brakeHeatMult : 0) +
+    (params.spoilersDeployed && params.gearReady ? 0.014 : 0);
 
   const dampedLong = params.vLong * Math.exp(-viscousRate * safeDt);
   const absLong = Math.abs(dampedLong);
@@ -751,8 +797,8 @@ export function applyGroundFrictionAndBrakes(params: {
     return { vLong: 0, vLat: Math.abs(nextLat) < 0.001 ? 0 : nextLat };
   }
 
-  const baseRollingDecel = params.gearReady ? (params.isOnPavedRunway ? 0.16 : 0.28) : 3.8;
-  const brakeDecel = params.wheelBrakes && params.gearReady ? 5.1 * friction : 0;
+  const baseRollingDecel = (params.gearReady ? (params.isOnPavedRunway ? 0.16 : 0.28) : 3.8) * (0.65 + 0.35 * normalLoadMult);
+  const brakeDecel = params.wheelBrakes && params.gearReady ? maxBrakeDecel * friction * normalLoadMult * brakeHeatMult : 0;
   const reverseDecel = Math.max(0, params.reverseDecelMs2 ?? 0);
   const scrapeDecel = params.extraScrapeDecelMs2 ?? 0;
   const totalLinearDecel = (baseRollingDecel + brakeDecel + reverseDecel + scrapeDecel) * safeDt;
@@ -774,6 +820,7 @@ export interface AtmosphericTurbulenceSample {
   verticalAccelMs2: number;
   rollRateRadS: number;
   pitchRateRadS: number;
+  yawRateRadS?: number;
 }
 
 /**
@@ -792,7 +839,7 @@ export function computeAtmosphericTurbulence(params: {
   isOnGround: boolean;
 }): AtmosphericTurbulenceSample {
   if (params.isOnGround || params.airSpeedMs < 24 || params.altitudeMeters > 22000) {
-    return { intensity: 0, verticalAccelMs2: 0, rollRateRadS: 0, pitchRateRadS: 0 };
+    return { intensity: 0, verticalAccelMs2: 0, rollRateRadS: 0, pitchRateRadS: 0, yawRateRadS: 0 };
   }
 
   const cloud = THREE.MathUtils.clamp(params.cloudDensity, 0, 1);
@@ -821,19 +868,21 @@ export function computeAtmosphericTurbulence(params: {
     speedScale;
   const intensity = THREE.MathUtils.clamp(rawIntensity, 0, 1);
   if (intensity < 0.015) {
-    return { intensity: 0, verticalAccelMs2: 0, rollRateRadS: 0, pitchRateRadS: 0 };
+    return { intensity: 0, verticalAccelMs2: 0, rollRateRadS: 0, pitchRateRadS: 0, yawRateRadS: 0 };
   }
 
   const t = params.timeSec;
   const w1 = Math.sin(t * 3.7) * 0.55 + Math.sin(t * 8.3 + 1.1) * 0.45;
   const w2 = Math.cos(t * 4.9 + 0.7) * 0.6 + Math.sin(t * 10.7) * 0.4;
   const w3 = Math.sin(t * 2.9 + 2.3) * 0.65 + Math.cos(t * 7.1) * 0.35;
+  const w4 = Math.sin(t * 2.1 + 1.4) * 0.58 + Math.cos(t * 6.3 + 0.5) * 0.42;
 
   return {
     intensity: Number(intensity.toFixed(4)),
     verticalAccelMs2: w1 * intensity * 3.8,
     rollRateRadS: w2 * intensity * 0.085,
     pitchRateRadS: w3 * intensity * 0.038,
+    yawRateRadS: w4 * intensity * 0.042,
   };
 }
 
@@ -898,6 +947,10 @@ export class FlightPhysics {
   private lastLiftMag: number = 9.80665;
   private simTimeSec: number = 0;
   private skinTempCelsius: number = 14;
+  private faultThrustMult: number = 1.0;
+  private faultControlMult: number = 1.0;
+  private faultFlapsLocked: boolean = false;
+  private faultGearLocked: boolean = false;
   private brakeTempRatio: number = 0;
   public icingLevel: number = 0;
   public antiIceEnabled: boolean = false;
@@ -1523,12 +1576,50 @@ export class FlightPhysics {
     this.icingLevel = 0;
   }
 
+  public setFaultConstraints(constraints: {
+    thrustMult?: number;
+    controlMult?: number;
+    flapsLocked?: boolean;
+    gearLocked?: boolean;
+  }) {
+    if (constraints.thrustMult !== undefined && Number.isFinite(constraints.thrustMult)) {
+      this.faultThrustMult = THREE.MathUtils.clamp(constraints.thrustMult, 0.35, 1.0);
+    }
+    if (constraints.controlMult !== undefined && Number.isFinite(constraints.controlMult)) {
+      this.faultControlMult = THREE.MathUtils.clamp(constraints.controlMult, 0.35, 1.0);
+    }
+    if (constraints.flapsLocked !== undefined) {
+      this.faultFlapsLocked = Boolean(constraints.flapsLocked);
+    }
+    if (constraints.gearLocked !== undefined) {
+      this.faultGearLocked = Boolean(constraints.gearLocked);
+    }
+  }
+
+  public resetFaultConstraints() {
+    this.faultThrustMult = 1.0;
+    this.faultControlMult = 1.0;
+    this.faultFlapsLocked = false;
+    this.faultGearLocked = false;
+    this.brakeTempRatio = 0;
+    this.icingLevel = 0;
+    this.skinTempCelsius = Number(
+      (computeAtmosphere(Math.max(0, this.altitude)).temperatureK - 273.15).toFixed(1)
+    );
+  }
+
   public toggleGear(): boolean {
+    if (this.faultGearLocked && !this.gearDown) {
+      return this.gearDown;
+    }
     this.gearDown = !this.gearDown;
     return this.gearDown;
   }
 
   public setFlaps(level: number) {
+    if (this.faultFlapsLocked) {
+      return;
+    }
     this.flapsLevel = Math.max(0, Math.min(3, level));
   }
 
@@ -2058,6 +2149,7 @@ export class FlightPhysics {
             const reverseDecelMs2 = canReverseNow
               ? (rawInputs.reverseThrust ? 6.8 : 4.5) * (0.58 + 0.42 * THREE.MathUtils.clamp(this.velocity.length() / 70, 0, 1))
               : 0;
+            const brakeSpec = getAircraftBrakeSpec(this.aircraft.id);
             const dampedGround = applyGroundFrictionAndBrakes({
               vLong: this.velocity.dot(_tSlopeFwd) * impact.tangentialRetention,
               vLat: this.velocity.dot(_tSlopeRight) * impact.tangentialRetention,
@@ -2070,6 +2162,11 @@ export class FlightPhysics {
               extraScrapeDecelMs2,
               reverseDecelMs2,
               spoilersDeployed: spoilersNow,
+              liftRelief: Math.min(0.94, Math.max(0, this.lastLiftMag / gravityAccel)),
+              brakeTempRatio: this.brakeTempRatio,
+              brakeDecelMaxMs2: brakeSpec.maxDecelMs2,
+              brakeFadeStartRatio: brakeSpec.fadeStartRatio,
+              brakeMaxFadeLoss: brakeSpec.maxFadeLoss,
             });
             this.velocity
               .copy(_tSlopeFwd)
@@ -2188,7 +2285,7 @@ export class FlightPhysics {
         : 0;
 
     // 6. Turbine / High-Bypass Turbofan / TBCC Scramjet / XLR99 Liquid Rocket Thrust
-    const maxThrustAccel = this.aircraft.baseStats.acceleration * engineMult * 0.72;
+    const maxThrustAccel = this.aircraft.baseStats.acceleration * engineMult * 0.72 * this.faultThrustMult;
     const isAfterburner = hasAfterburner && this.smoothedThrottle > 0.85;
     const supercruiseActive =
       capabilities.supercruiseMach > 1.0 && !isAfterburner && mach >= 1.2 && !this.isOnGround;
@@ -2240,9 +2337,12 @@ export class FlightPhysics {
     }
     _vThrust.copy(_vForward).multiplyScalar(thrustMag);
 
-    // 7. Aerodynamic Lift Curve: CL(alpha, Mach, flaps) -> L/m = q * (S / m_ref) * CL * GroundEffect
-    const geRatio = aglMeters < 18 ? Math.exp(-aglMeters / 5.8) : 0;
-    const groundEffectBoost = 1.0 + geRatio * 0.22;
+    // 7. Aerodynamic Lift Curve: CL(alpha, Mach, flaps) -> L/m = q * (S / m_ref) * CL * GroundEffect(h/b, AR)
+    const effectiveAr = computeEffectiveAspectRatio(aeroPolar, mach);
+    const effectiveSpanM = computeEffectiveWingspanMeters(aeroPolar, mach);
+    const groundEffect = computeGroundEffect(aglMeters, effectiveSpanM, effectiveAr);
+    const geRatio = groundEffect.geRatio;
+    const groundEffectBoost = groundEffect.liftBoost;
 
     const liftCurve = computeAeroLiftCurve({
       polar: aeroPolar,
@@ -2255,11 +2355,26 @@ export class FlightPhysics {
       hasTvc2D: tvcActive,
       wasStalled,
     });
+    const structuralLimits = getAircraftStructuralGLimits(this.aircraft.id, sasEnabled, aeroMult);
+    const maxStructuralG = structuralLimits.maxG;
+    const minStructuralG = structuralLimits.minG;
+
     const stallDepth = ballisticVacuumExempt ? 0 : Math.max(iasStallDepth, liftCurve.stallDepth);
-    const stallBuffet =
-      !this.isOnGround && !tvcActive && !ballisticVacuumExempt
-        ? Math.max(liftCurve.stallBuffetIntensity, iasStallDepth)
-        : 0;
+    const buffet = computeAeroBuffet({
+      stallBuffetIntensity: liftCurve.stallBuffetIntensity,
+      iasStallDepth,
+      mach,
+      qPa: qBar,
+      aoaDeg: this.aoaDeg,
+      criticalAoaDeg,
+      absGForce: Math.abs(this.gForce),
+      maxStructuralG,
+      isOnGround: this.isOnGround,
+      isVacuumExempt: ballisticVacuumExempt,
+      tvcActive,
+      isWaverider: capabilities.isScramjetHypersonic,
+    });
+    const stallBuffet = buffet.totalBuffet;
 
     const spoilerLiftDump = this.isOnGround && spoilersNow ? 0.52 : 1.0;
     let liftMag =
@@ -2276,9 +2391,7 @@ export class FlightPhysics {
       }
     }
 
-    // Structural FLCS fly-by-wire load-factor limiter (+2.5G/-1.0G Airbus Normal Law vs +9.0G/-3.0G Fighters)
-    const maxStructuralG = isCivilian ? (sasEnabled ? 2.5 : 2.8) : sasEnabled ? 9.0 : 9.0 * aeroMult;
-    const minStructuralG = isCivilian ? (sasEnabled ? -1.0 : -1.2) : sasEnabled ? -3.0 : -3.5;
+    // Per-aircraft structural FLCS fly-by-wire load-factor limiter (+2.5G/-1.0G A350 vs +6.5G F-14 vs +7.33G A-10 vs +9.0G F-16/F-22/Su-57)
     liftMag = THREE.MathUtils.clamp(liftMag, minStructuralG * gravityAccel, maxStructuralG * gravityAccel);
 
     // Smoothly blend nosewheel lift relief during takeoff roll instead of hard threshold cutoff
@@ -2332,6 +2445,7 @@ export class FlightPhysics {
       flapsLevel: this.flapsLevel,
       spoilersDeployed: spoilersNow,
       groundEffectRatio: geRatio,
+      groundEffectInducedMult: groundEffect.inducedDragMult,
       boundaryRatio: liftCurve.boundaryRatio,
       stallDepth,
       aeroUpgradeMult: aeroMult,
@@ -2694,14 +2808,15 @@ export class FlightPhysics {
           minStructuralG
         )
       : 1.0;
-    let desiredPitchRate = rawPitchInput * maxPitchRate * flcsFactor;
+    let desiredPitchRate = rawPitchInput * maxPitchRate * flcsFactor * this.faultControlMult;
     if (sasEnabled && !this.isOnGround && this.aoaDeg > effectiveMaxAoa) {
       // C1-smooth FLCS alpha unloader (zero derivative discontinuity at effectiveMaxAoa prevents chatter)
       const excessAoa = this.aoaDeg - effectiveMaxAoa;
       const unloadWeight = smoothstep01(excessAoa / 3.0);
       desiredPitchRate -= Math.min(0.32, excessAoa * 0.048) * unloadWeight;
     }
-    let desiredRollRate = -this.smoothedRoll * maxRollRate + aeroMoments.dihedralRollRateRadS;
+    let desiredRollRate =
+      -this.smoothedRoll * maxRollRate * this.faultControlMult + aeroMoments.dihedralRollRateRadS;
     // Coordinated-turn yaw + natural weathercock stability (C_n_beta) + adverse yaw
     const coordYaw = sasEnabled && !this.isOnGround ? bankSin * 0.075 * qAuthority : 0;
     let desiredYawRate =
@@ -2801,17 +2916,31 @@ export class FlightPhysics {
       }
     }
 
-    if (!this.isOnGround && !tvcActive && stallBuffet > 0.01) {
-      // Pre-stall & deep-stall aerodynamic separation buffet (nose drop + wing rock in deep stall)
-      const buffetWave = Math.sin(this.simTimeSec * 24.0) * 0.055 * stallBuffet;
-      desiredPitchRate -= 0.24 * stallDepth + buffetWave;
-      desiredRollRate += Math.sin(this.simTimeSec * 4.2) * 0.28 * stallDepth + buffetWave * 0.85;
+    if (!this.isOnGround) {
+      // Subtle transonic nose-down Mach tuck pitch tendency (strongly damped by FBW SAS)
+      const machTuckRate = computeMachTrimTuckRadS(mach, qBar, isCivilian, sasEnabled, tvcActive);
+      if (machTuckRate !== 0) {
+        desiredPitchRate += machTuckRate;
+      }
+
+      if (stallBuffet > 0.01) {
+        // Combined stall separation + mild transonic/high-G maneuver aerodynamic buffet
+        const stallWave = Math.sin(this.simTimeSec * 24.0) * 0.055 * buffet.stallBuffet;
+        const speedWave =
+          Math.sin(this.simTimeSec * 31.0) * 0.022 * (buffet.transonicBuffet + buffet.maneuverBuffet * 0.8);
+        desiredPitchRate -= 0.24 * stallDepth + stallWave + speedWave;
+        desiredRollRate +=
+          Math.sin(this.simTimeSec * 4.2) * 0.28 * stallDepth +
+          stallWave * 0.85 +
+          Math.cos(this.simTimeSec * 27.0) * 0.018 * (buffet.transonicBuffet + buffet.maneuverBuffet);
+      }
     }
 
-    // Subtle atmospheric turbulence roll/pitch buffeting when airborne
+    // Subtle atmospheric turbulence roll/pitch/yaw buffeting when airborne
     if (!this.isOnGround && turb.intensity > 0.015) {
       desiredRollRate += turb.rollRateRadS;
       desiredPitchRate += turb.pitchRateRadS;
+      desiredYawRate += turb.yawRateRadS ?? 0;
     }
 
     // Cold-gas RCS thrusters yield crisp, predictable rotational tracking in near-vacuum
@@ -2944,8 +3073,8 @@ export class FlightPhysics {
 
     const normalG = liftMag / gravityAccel;
     const netAccelG = _vTotalAccel.dot(_vUp) / gravityAccel;
-    const maxGDisp = isCivilian ? (sasEnabled ? 2.5 : 3.0) : sasEnabled ? 9.0 : 9.5;
-    const minGDisp = isCivilian ? (sasEnabled ? -1.0 : -1.5) : sasEnabled ? -3.0 : -3.5;
+    const maxGDisp = sasEnabled ? maxStructuralG : maxStructuralG + 0.5;
+    const minGDisp = sasEnabled ? minStructuralG : minStructuralG - 0.5;
     const displayedG = this.isOnGround
       ? 1.0
       : Math.max(minGDisp, Math.min(maxGDisp, normalG * 0.8 + (netAccelG + _vUp.dot(finalEarthUp)) * 0.2));

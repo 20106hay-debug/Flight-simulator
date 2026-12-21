@@ -7,6 +7,11 @@ import { AchievementHudWidget, AchievementNotificationBadge } from './Achievemen
 import { getAircraftProfile, getHudThemeForAircraft } from '../data/aircraftConfigs';
 import { CollimatedHudOpticsState, getAircraftCanopyOpticsSpec } from '../physics/cockpitOptics';
 import { computeCrosswindComponents, evaluateLowAltitudeSafetyCue } from '../physics/weatherSystem';
+import {
+  DestinationGuidanceTelemetry,
+  formatDestinationDistance,
+} from '../utils/destinationGuidance';
+import { FaultSystemSnapshot } from '../physics/faultSystem';
 
 export interface HudNotice {
   text: string;
@@ -50,6 +55,8 @@ interface AviationHUDProps {
   cockpitOptics?: CollimatedHudOpticsState | null;
   onReturnToBase?: () => void;
   miniMapSlot?: React.ReactNode;
+  destinationGuidance?: DestinationGuidanceTelemetry | null;
+  faultSnapshot?: FaultSystemSnapshot | null;
 }
 
 type MfdPage = 'SYS' | 'PFD' | 'WPN' | 'NAV';
@@ -76,6 +83,8 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
   cockpitOptics,
   onReturnToBase,
   miniMapSlot,
+  destinationGuidance = null,
+  faultSnapshot = null,
 }) => {
   const [mfdPage, setMfdPage] = useState<MfdPage>('SYS');
   const [mfdExpanded, setMfdExpanded] = useState(true);
@@ -101,6 +110,32 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
     else if (deg % 10 === 0) label = deg.toString().padStart(3, '0');
     compassTicks.push({ deg: offset, label });
   }
+
+  // Rolling vertical tape tick offsets aligned to live IAS (KT) and ALT (FT)
+  const iasTickBase = Math.floor(flight.iasKnots / 20) * 20;
+  const iasTicks = [-40, -20, 0, 20, 40].map((step) => {
+    const val = iasTickBase + step;
+    return { val, offsetPx: (flight.iasKnots - val) * 0.85, major: val % 40 === 0 };
+  });
+  const altTickBase = Math.floor(flight.altitudeFeet / 100) * 100;
+  const altTicks = [-200, -100, 0, 100, 200].map((step) => {
+    const val = altTickBase + step;
+    return { val, offsetPx: (flight.altitudeFeet - val) * 0.17, major: val % 200 === 0 };
+  });
+
+  // Destination bearing diamond caret on top Compass Tape (clamped inside tape edges when off-axis)
+  const destCaret = destinationGuidance
+    ? (() => {
+        const rel = destinationGuidance.relativeBearingDeg;
+        const clampedDeg = Math.max(-38, Math.min(38, rel));
+        return {
+          xPx: clampedDeg * 4.2,
+          offAxis: Math.abs(rel) > 38,
+          arrived: destinationGuidance.arrived,
+          approaching: destinationGuidance.approaching,
+        };
+      })()
+    : null;
 
   const formatDist = (meters: number) =>
     meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${Math.round(meters)} m`;
@@ -289,7 +324,7 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
         data-testid="hud-compass"
         className="absolute top-[162px] sm:top-2 [@media(max-height:520px)]:top-1 left-0 right-0 flex flex-col items-center"
       >
-        <div className="relative w-40 sm:w-64 md:w-80 lg:w-96 [@media(max-height:520px)]:w-52 h-7 sm:h-10 [@media(max-height:520px)]:h-7 border-b border-[var(--hud-border)] bg-black/60 flex items-center justify-center overflow-hidden">
+        <div className="relative w-40 sm:w-64 md:w-80 lg:w-96 [@media(max-height:520px)]:w-52 h-7 sm:h-10 [@media(max-height:520px)]:h-7 border-b border-[var(--hud-border)] bg-black/72 shadow-[0_2px_10px_rgba(0,0,0,0.45)] flex items-center justify-center overflow-hidden">
           <div className="absolute top-0 bottom-0 w-0.5 bg-[var(--hud)] z-10" />
           <div className="absolute top-0 w-2 h-1.5 bg-[var(--hud)] z-10" />
 
@@ -300,24 +335,61 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
                 className="absolute flex flex-col items-center"
                 style={{ transform: `translateX(${tick.deg * 4.2}px)` }}
               >
-                <div className={`w-0.5 bg-[var(--hud)] opacity-80 ${tick.label ? 'h-2.5 sm:h-3 [@media(max-height:520px)]:h-2' : 'h-1.5'}`} />
+                <div className={`w-0.5 bg-[var(--hud)] opacity-85 ${tick.label ? 'h-2.5 sm:h-3 [@media(max-height:520px)]:h-2' : 'h-1.5'}`} />
                 {tick.label && (
-                  <span className="text-[9px] sm:text-[10px] [@media(max-height:520px)]:text-[8px] font-bold text-[var(--hud)] mt-0.5 drop-shadow-[0_0_4px_var(--hud-glow)]">
+                  <span className="text-[9px] sm:text-[10px] [@media(max-height:520px)]:text-[8px] font-bold text-[var(--hud)] mt-0.5 [text-shadow:0_1px_2px_rgba(0,0,0,0.95)]">
                     {tick.label}
                   </span>
                 )}
               </div>
             ))}
+            {destCaret && (
+              <div
+                data-testid="hud-compass-dest-bug"
+                className="absolute top-0.5 z-20 flex flex-col items-center transition-transform duration-75"
+                style={{ transform: `translateX(${destCaret.xPx}px)` }}
+              >
+                <div
+                  className={`w-2 h-2 rotate-45 border ${
+                    destCaret.arrived
+                      ? 'bg-emerald-400 border-emerald-200'
+                      : destCaret.approaching
+                      ? 'bg-amber-400 border-amber-100'
+                      : destCaret.offAxis
+                      ? 'bg-cyan-400/80 border-cyan-100'
+                      : 'bg-sky-300 border-white'
+                  } shadow-[0_0_6px_rgba(56,189,248,0.85)]`}
+                />
+              </div>
+            )}
           </div>
         </div>
 
         <div className="mt-0.5 sm:mt-1 flex items-center gap-1.5 sm:gap-2 flex-wrap justify-center max-w-[92vw]">
-          <div className="px-2 sm:px-2.5 [@media(max-height:520px)]:px-1.5 py-0.5 bg-black/65 border border-[var(--hud-border)] rounded text-[10px] sm:text-xs [@media(max-height:520px)]:text-[10px] font-bold tracking-widest drop-shadow-[0_0_4px_var(--hud-glow)]">
+          <div className="px-2 sm:px-2.5 [@media(max-height:520px)]:px-1.5 py-0.5 bg-black/75 border border-[var(--hud-border)] rounded text-[10px] sm:text-xs [@media(max-height:520px)]:text-[10px] font-bold tracking-widest [text-shadow:0_1px_2px_rgba(0,0,0,0.95)]">
             HDG {String(flight.headingDeg).padStart(3, '0')}°
           </div>
 
+          {destinationGuidance && (
+            <div
+              data-testid="hud-dest-readout"
+              className={`px-2 sm:px-2.5 [@media(max-height:520px)]:px-1.5 py-0.5 bg-black/75 border rounded text-[10px] sm:text-xs [@media(max-height:520px)]:text-[10px] font-bold flex items-center gap-1 sm:gap-1.5 ${
+                destinationGuidance.arrived
+                  ? 'border-emerald-400/75 text-emerald-300'
+                  : destinationGuidance.approaching
+                  ? 'border-amber-400/75 text-amber-300'
+                  : 'border-sky-400/70 text-sky-200'
+              }`}
+            >
+              <span>◆ {destinationGuidance.target.icao || destinationGuidance.target.name.slice(0, 8)}</span>
+              <span className="opacity-90">
+                {String(destinationGuidance.bearingDeg).padStart(3, '0')}° · {formatDestinationDistance(destinationGuidance.distanceMeters)}
+              </span>
+            </div>
+          )}
+
           {navAirport && navData && (
-            <div className="px-2 sm:px-2.5 [@media(max-height:520px)]:px-1.5 py-0.5 bg-black/65 border border-[var(--hud-border)] rounded text-[10px] sm:text-xs [@media(max-height:520px)]:text-[10px] font-bold text-[var(--hud)] flex items-center gap-1 sm:gap-1.5">
+            <div className="px-2 sm:px-2.5 [@media(max-height:520px)]:px-1.5 py-0.5 bg-black/72 border border-[var(--hud-border)] rounded text-[10px] sm:text-xs [@media(max-height:520px)]:text-[10px] font-bold text-[var(--hud)] flex items-center gap-1 sm:gap-1.5">
               <span>NAV: {navAirport.icao} ({navAirport.runwayDesignator})</span>
               <span className="text-[var(--hud-sub)]">
                 {String(navData.bearingDeg).padStart(3, '0')}° · {formatDist(navData.distanceMeters)}
@@ -645,8 +717,24 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
                   </div>
                   <div className="flex justify-between">
                     <span className="text-zinc-400">AIRFRAME</span>
-                    <span className="text-emerald-300 font-bold">
-                      INTACT · 100%
+                    <span
+                      className={
+                        !faultSnapshot?.hasActiveIssue
+                          ? 'text-emerald-300 font-bold'
+                          : faultSnapshot.alertLevel === 'critical'
+                          ? 'text-red-300 font-bold animate-pulse'
+                          : 'text-amber-300 font-bold'
+                      }
+                    >
+                      {!faultSnapshot?.hasActiveIssue
+                        ? 'INTACT · 100%'
+                        : `${faultSnapshot.alertLevel === 'critical' ? 'CRIT' : 'FAULT'} · ${Math.round(
+                            Math.min(
+                              faultSnapshot.thrustMult,
+                              faultSnapshot.controlMult,
+                              1 - faultSnapshot.fatigueRatio * 0.5
+                            ) * 100
+                          )}%`}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -809,16 +897,16 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
         const centerSymbology = (
           <>
             {/* Aircraft Boresight / Gun Cross Symbol */}
-            <div className="relative w-8 h-8 flex items-center justify-center">
+            <div className="relative w-8 h-8 flex items-center justify-center [filter:drop-shadow(0_0_2px_rgba(0,0,0,0.92))]">
               <div className="w-2.5 h-2.5 border border-[var(--hud)] rounded-full shadow-[0_0_4px_var(--hud-glow)]" />
-              <div className="absolute w-4 h-0.5 bg-[var(--hud)] opacity-85 -left-4" />
-              <div className="absolute w-4 h-0.5 bg-[var(--hud)] opacity-85 -right-4" />
+              <div className="absolute w-4 h-0.5 bg-[var(--hud)] opacity-90 -left-4" />
+              <div className="absolute w-4 h-0.5 bg-[var(--hud)] opacity-90 -right-4" />
             </div>
 
             {/* True Flight Path Marker (Velocity Vector) */}
             <div
               data-testid="hud-fpm"
-              className="absolute w-6 h-6 flex items-center justify-center transition-transform duration-75"
+              className="absolute w-6 h-6 flex items-center justify-center transition-transform duration-75 [filter:drop-shadow(0_0_2px_rgba(0,0,0,0.92))]"
               style={{ transform: `translate(${fpmOffsetX}px, ${fpmOffsetY}px)` }}
             >
               <div className="w-3.5 h-3.5 border-2 border-[var(--hud)] rounded-full shadow-[0_0_6px_var(--hud-glow)]" />
@@ -895,9 +983,10 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
               </div>
             )}
 
-            {/* Roll & Pitch Linked Pitch Ladder */}
+            {/* Roll & Pitch Linked Pitch Ladder (exact 3.5 px/deg matching pitchOffset) */}
             <div
-              className="absolute w-72 h-72 flex items-center justify-center transition-transform duration-75 [text-shadow:0_1px_2px_rgba(0,12,4,0.92)]"
+              data-testid="hud-pitch-ladder"
+              className="absolute w-72 h-72 flex items-center justify-center transition-transform duration-75 [text-shadow:0_1px_2px_rgba(0,0,0,0.96)] [filter:drop-shadow(0_0_2px_rgba(0,0,0,0.88))]"
               style={{
                 transform: `rotate(${rollRotation}deg) translateY(${pitchOffset}px)`,
               }}
@@ -908,41 +997,31 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
                 <div className="w-20 h-0.5 bg-[var(--hud)] shadow-[0_0_6px_var(--hud-glow)]" />
               </div>
 
-              <div
-                className="absolute w-40 flex items-center justify-between"
-                style={{ transform: 'translateY(-44px)' }}
-              >
-                <div className="w-12 h-0.5 border-t border-l border-[var(--hud)] opacity-90" />
-                <span className="text-[9px] font-semibold text-[var(--hud)]">+10</span>
-                <div className="w-12 h-0.5 border-t border-r border-[var(--hud)] opacity-90" />
-              </div>
-
-              <div
-                className="absolute w-32 flex items-center justify-between"
-                style={{ transform: 'translateY(-88px)' }}
-              >
-                <div className="w-10 h-0.5 border-t border-l border-[var(--hud)] opacity-85" />
-                <span className="text-[9px] font-semibold text-[var(--hud)] opacity-95">+20</span>
-                <div className="w-10 h-0.5 border-t border-r border-[var(--hud)] opacity-85" />
-              </div>
-
-              <div
-                className="absolute w-40 flex items-center justify-between"
-                style={{ transform: 'translateY(44px)' }}
-              >
-                <div className="w-12 border-t border-dashed border-[var(--hud)] opacity-90" />
-                <span className="text-[9px] font-semibold text-[var(--hud)]">-10</span>
-                <div className="w-12 border-t border-dashed border-[var(--hud)] opacity-90" />
-              </div>
-
-              <div
-                className="absolute w-32 flex items-center justify-between"
-                style={{ transform: 'translateY(88px)' }}
-              >
-                <div className="w-10 border-t border-dashed border-[var(--hud)] opacity-85" />
-                <span className="text-[9px] font-semibold text-[var(--hud)] opacity-95">-20</span>
-                <div className="w-10 border-t border-dashed border-[var(--hud)] opacity-85" />
-              </div>
+              {[10, 20, 30].map((deg) => {
+                const rungW = deg === 10 ? 'w-40' : deg === 20 ? 'w-32' : 'w-28';
+                const barW = deg === 10 ? 'w-12' : deg === 20 ? 'w-10' : 'w-8';
+                const yPx = deg * 3.5;
+                return (
+                  <React.Fragment key={deg}>
+                    <div
+                      className={`absolute ${rungW} flex items-center justify-between`}
+                      style={{ transform: `translateY(${-yPx}px)` }}
+                    >
+                      <div className={`${barW} h-1.5 border-t border-l border-[var(--hud)] opacity-95`} />
+                      <span className="text-[9px] font-semibold text-[var(--hud)]">+{deg}</span>
+                      <div className={`${barW} h-1.5 border-t border-r border-[var(--hud)] opacity-95`} />
+                    </div>
+                    <div
+                      className={`absolute ${rungW} flex items-center justify-between`}
+                      style={{ transform: `translateY(${yPx}px)` }}
+                    >
+                      <div className={`${barW} h-1.5 border-t border-l border-dashed border-[var(--hud)] opacity-90`} />
+                      <span className="text-[9px] font-semibold text-[var(--hud)]">-{deg}</span>
+                      <div className={`${barW} h-1.5 border-t border-r border-dashed border-[var(--hud)] opacity-90`} />
+                    </div>
+                  </React.Fragment>
+                );
+              })}
             </div>
           </>
         );
@@ -1035,34 +1114,62 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
         )
       )}
 
-      {/* Left Airspeed Tape (IAS Knots) */}
+      {/* Left Airspeed Tape (IAS Knots) with Rolling Vertical Reference Ticks */}
       <div
         data-testid="hud-airspeed-tape"
-        className="absolute left-1.5 sm:left-3 top-[43%] sm:top-[38%] min-[1200px]:top-[52%] [@media(max-height:640px)]:top-[126px] [@media(max-height:500px)]:top-[114px] [@media(max-height:640px)]:translate-y-0 -translate-y-1/2 flex flex-col items-start bg-black/60 border-l-2 border-y border-[var(--hud-border)] p-1 md:p-1.5 [@media(max-height:640px)]:p-1 rounded-r w-[64px] sm:w-[74px] md:w-[88px] [@media(max-height:640px)]:w-[70px] z-10 tabular-nums drop-shadow-[0_0_4px_var(--hud-glow)]"
+        className="absolute left-1.5 sm:left-3 top-[44%] sm:top-[48%] lg:top-[50%] xl:top-[52%] [@media(max-height:640px)]:top-[126px] [@media(max-height:500px)]:top-[114px] [@media(max-height:640px)]:translate-y-0 -translate-y-1/2 flex flex-col items-start bg-black/72 border-l-2 border-y border-[var(--hud-border)] shadow-[0_2px_10px_rgba(0,0,0,0.45)] p-1 md:p-1.5 [@media(max-height:640px)]:p-1 rounded-r w-[64px] sm:w-[74px] md:w-[88px] [@media(max-height:640px)]:w-[70px] z-10 tabular-nums [text-shadow:0_1px_2px_rgba(0,0,0,0.95)]"
       >
-        <span className="text-[8px] md:text-[9px] text-[var(--hud)] opacity-80 font-bold">IAS / KT</span>
+        <div
+          aria-hidden="true"
+          className="hidden sm:block absolute -right-2.5 top-2 bottom-2 w-2 overflow-hidden opacity-85 pointer-events-none"
+        >
+          {iasTicks.map((t) => (
+            <div
+              key={t.val}
+              className="absolute left-0 flex items-center"
+              style={{ top: '50%', transform: `translateY(${t.offsetPx}px)` }}
+            >
+              <div className={`${t.major ? 'w-2 h-[1.5px]' : 'w-1 h-px'} bg-[var(--hud)]`} />
+            </div>
+          ))}
+        </div>
+        <span className="text-[8px] md:text-[9px] text-[var(--hud)] opacity-85 font-bold">IAS / KT</span>
         <div className="text-sm sm:text-base md:text-lg [@media(max-height:640px)]:text-sm font-black text-[var(--hud)] tracking-normal sm:tracking-wider leading-tight">
           {flight.iasKnots}
         </div>
-        <div className="text-[7px] md:text-[8px] text-[var(--hud)] opacity-85 leading-tight whitespace-nowrap">
+        <div className="text-[7px] md:text-[8px] text-[var(--hud)] opacity-90 leading-tight whitespace-nowrap">
           TAS {flight.tasKnots ?? flight.speedKnots}
         </div>
-        <div className="text-[7px] md:text-[8px] text-[var(--hud)] opacity-70 leading-tight whitespace-nowrap">
+        <div className="text-[7px] md:text-[8px] text-[var(--hud)] opacity-75 leading-tight whitespace-nowrap">
           GS {flight.speedKnots}
         </div>
         <div className="text-[9px] md:text-[10px] [@media(max-height:640px)]:text-[8px] text-[var(--hud)]">
           α {flight.aoaDeg}°
         </div>
-        <div className="mt-0.5 px-1 py-0.5 bg-black/80 border border-[var(--hud-border)] rounded text-[9px] md:text-[10px] [@media(max-height:640px)]:text-[8px] font-bold text-[var(--hud)] whitespace-nowrap">
+        <div className="mt-0.5 px-1 py-0.5 bg-black/85 border border-[var(--hud-border)] rounded text-[9px] md:text-[10px] [@media(max-height:640px)]:text-[8px] font-bold text-[var(--hud)] whitespace-nowrap">
           M {flight.mach}
         </div>
       </div>
 
-      {/* Right Altitude Tape (ALT Feet) */}
+      {/* Right Altitude Tape (ALT Feet) with Rolling Vertical Reference Ticks */}
       <div
         data-testid="hud-altitude-tape"
-        className="absolute right-1.5 sm:right-3 top-[43%] sm:top-[38%] min-[1200px]:top-[52%] [@media(max-height:640px)]:top-[126px] [@media(max-height:500px)]:top-[114px] [@media(max-height:640px)]:translate-y-0 -translate-y-1/2 flex flex-col items-end bg-black/60 border-r-2 border-y border-[var(--hud-border)] p-1 md:p-1.5 [@media(max-height:640px)]:p-1 rounded-l w-[66px] sm:w-[78px] md:w-[92px] [@media(max-height:640px)]:w-[72px] text-right z-10 tabular-nums drop-shadow-[0_0_4px_var(--hud-glow)]"
+        className="absolute right-1.5 sm:right-3 top-[44%] sm:top-[48%] lg:top-[50%] xl:top-[52%] [@media(max-height:640px)]:top-[126px] [@media(max-height:500px)]:top-[114px] [@media(max-height:640px)]:translate-y-0 -translate-y-1/2 flex flex-col items-end bg-black/72 border-r-2 border-y border-[var(--hud-border)] shadow-[0_2px_10px_rgba(0,0,0,0.45)] p-1 md:p-1.5 [@media(max-height:640px)]:p-1 rounded-l w-[66px] sm:w-[78px] md:w-[92px] [@media(max-height:640px)]:w-[72px] text-right z-10 tabular-nums [text-shadow:0_1px_2px_rgba(0,0,0,0.95)]"
       >
+        <div
+          aria-hidden="true"
+          className="hidden sm:block absolute -left-2.5 top-2 bottom-2 w-2 overflow-hidden opacity-85 pointer-events-none"
+        >
+          {altTicks.map((t) => (
+            <div
+              key={t.val}
+              className="absolute right-0 flex items-center"
+              style={{ top: '50%', transform: `translateY(${t.offsetPx}px)` }}
+            >
+              <div className={`${t.major ? 'w-2 h-[1.5px]' : 'w-1 h-px'} bg-[var(--hud)]`} />
+            </div>
+          ))}
+        </div>
         <span className="text-[8px] md:text-[9px] text-[var(--hud)] opacity-80 font-bold">ALT / FT</span>
         <div className="text-sm sm:text-base md:text-lg [@media(max-height:640px)]:text-sm font-black text-[var(--hud)] tracking-normal sm:tracking-wider leading-tight whitespace-nowrap">
           {flight.altitudeFeet.toLocaleString()}
@@ -1180,7 +1287,11 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
       {/* Event / Combat / Landing Toast Notice */}
       {hudNotice && (
         <div
-          className={`absolute top-[224px] sm:top-20 [@media(max-height:520px)]:top-[54px] left-1/2 -translate-x-1/2 px-3 sm:px-4 py-1 sm:py-1.5 [@media(max-height:520px)]:px-2.5 [@media(max-height:520px)]:py-0.5 rounded border font-black text-[10px] sm:text-xs [@media(max-height:520px)]:text-[10px] tracking-wider shadow-lg whitespace-nowrap ${
+          className={`absolute ${
+            faultSnapshot?.hasActiveIssue
+              ? 'top-[258px] sm:top-[114px] [@media(max-height:520px)]:top-[84px]'
+              : 'top-[224px] sm:top-20 [@media(max-height:520px)]:top-[54px]'
+          } left-1/2 -translate-x-1/2 z-20 px-3 sm:px-4 py-1 sm:py-1.5 [@media(max-height:520px)]:px-2.5 [@media(max-height:520px)]:py-0.5 rounded border font-black text-[10px] sm:text-xs [@media(max-height:520px)]:text-[10px] tracking-wider shadow-lg whitespace-nowrap ${
             hudNotice.tone === 'amber'
               ? 'bg-amber-950/95 border-amber-400 text-amber-200'
               : hudNotice.tone === 'sky'
@@ -1191,6 +1302,39 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
           }`}
         >
           {hudNotice.text}
+        </div>
+      )}
+
+      {/* System Fault / Structural Fatigue / Aero-Thermal Damage Banner (hidden during nominal casual flight) */}
+      {faultSnapshot && faultSnapshot.hasActiveIssue && (
+        <div
+          data-testid="hud-fault-banner"
+          className={`absolute top-[116px] sm:top-[76px] left-1/2 -translate-x-1/2 z-10 px-2.5 py-1 rounded-lg border text-[9px] sm:text-[10px] font-bold shadow-lg max-w-[92vw] flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 pointer-events-none ${
+            faultSnapshot.alertLevel === 'critical'
+              ? 'bg-red-950/92 border-red-400 text-red-100 animate-pulse'
+              : faultSnapshot.alertLevel === 'warning'
+              ? 'bg-amber-950/92 border-amber-400 text-amber-100'
+              : 'bg-sky-950/90 border-sky-400/80 text-sky-100'
+          }`}
+        >
+          <span className="uppercase tracking-wider font-black">
+            {faultSnapshot.alertLevel === 'critical'
+              ? 'CRITICAL'
+              : faultSnapshot.alertLevel === 'warning'
+              ? 'WARNING'
+              : 'CAUTION'}
+          </span>
+          {faultSnapshot.damagedParts.map((part) => (
+            <span key={part.id} className="whitespace-nowrap">
+              {part.label}
+              {part.id === 'flaps' || part.id === 'gear' ? '' : ` -${part.lossPct}%`}
+            </span>
+          ))}
+          {faultSnapshot.landingAdvice && (
+            <span className="text-zinc-200 font-semibold hidden md:inline">
+              · {faultSnapshot.landingAdvice}
+            </span>
+          )}
         </div>
       )}
 

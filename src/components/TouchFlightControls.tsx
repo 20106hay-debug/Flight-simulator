@@ -27,6 +27,7 @@ import {
   SlidersHorizontal,
   Activity,
   BookOpen,
+  AlertTriangle,
 } from 'lucide-react';
 import { QualitySettingMode, EffectiveQualityLevel } from '../utils/performanceSystems';
 import {
@@ -38,6 +39,8 @@ import {
 import { MapPerformanceDiagnostics } from '../models/geoTerrainSystem';
 import { DestinationGuidanceBar } from './DestinationGuidanceBar';
 import { DestinationGuidanceTelemetry } from '../utils/destinationGuidance';
+import { ApproachGuidanceResult } from '../utils/airspaceApproach';
+import { FaultSystemSnapshot, FaultToggles } from '../physics/faultSystem';
 
 interface TouchFlightControlsProps {
   qualityMode?: QualitySettingMode;
@@ -50,6 +53,11 @@ interface TouchFlightControlsProps {
   destinationGuidance?: DestinationGuidanceTelemetry | null;
   onSetDestination?: (query: string) => { ok: boolean; error?: string };
   onClearDestination?: () => void;
+  onNextWaypoint?: () => void;
+  approachGuidance?: ApproachGuidanceResult | null;
+  faultSnapshot?: FaultSystemSnapshot | null;
+  onToggleFault?: (key: keyof FaultToggles) => void;
+  onRepairAll?: () => void;
   thermalTelemetry?: {
     mach: number;
     skinTempCelsius: number;
@@ -203,6 +211,11 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   destinationGuidance = null,
   onSetDestination,
   onClearDestination,
+  onNextWaypoint,
+  approachGuidance = null,
+  faultSnapshot = null,
+  onToggleFault,
+  onRepairAll,
   thermalTelemetry = null,
 }) => {
   const abSnapshot: SatelliteAbBenchmarkSnapshot = useMemo(() => {
@@ -271,6 +284,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [desktopPreviewMenuOpen, setDesktopPreviewMenuOpen] = useState(false);
   const [desktopQualityMenuOpen, setDesktopQualityMenuOpen] = useState(false);
+  const [desktopFaultMenuOpen, setDesktopFaultMenuOpen] = useState(false);
   const [devicePreviewPreset, setDevicePreviewPreset] = useState<TouchDevicePresetId>('auto');
   const [viewportMetrics, setViewportMetrics] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -1075,6 +1089,55 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                     </span>
                   </div>
                 )}
+                {faultSnapshot && onToggleFault && onRepairAll && (
+                  <div
+                    data-testid="mobile-fault-controls"
+                    className="p-1.5 rounded bg-black/75 border border-amber-500/35 space-y-1 text-[9px] font-mono"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-amber-300 flex items-center gap-1">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>故障模擬與維修</span>
+                      </span>
+                      <button
+                        data-testid="btn-repair-all-mobile"
+                        onPointerDown={(e) => fireButtonAction(e, onRepairAll)}
+                        className="px-2 py-0.5 rounded bg-emerald-600 text-black font-black"
+                      >
+                        全面維修
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {([
+                        { k: 'engineLimited', label: '單發受限' },
+                        { k: 'flapsJammed', label: '襟翼卡滯' },
+                        { k: 'gearStuck', label: '起落架鎖死' },
+                        { k: 'hydraulicLag', label: '液壓遲緩' },
+                      ] as const).map((item) => {
+                        const active = faultSnapshot.toggles[item.k];
+                        return (
+                          <button
+                            key={item.k}
+                            data-testid={`fault-toggle-${item.k}-mobile`}
+                            onPointerDown={(e) => fireButtonAction(e, () => onToggleFault(item.k))}
+                            className={`py-1 rounded font-bold border ${
+                              active
+                                ? 'bg-red-600 text-white border-red-300'
+                                : 'bg-zinc-900 text-zinc-300 border-zinc-700'
+                            }`}
+                          >
+                            {item.label} {active ? 'ON' : 'OFF'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {faultSnapshot.landingAdvice && (
+                      <div className="text-[8px] text-amber-200 leading-snug">
+                        進場建議：{faultSnapshot.landingAdvice}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between gap-1.5 flex-wrap">
@@ -1311,6 +1374,8 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 guidance={destinationGuidance}
                 onSetDestination={onSetDestination}
                 onClearDestination={onClearDestination}
+                onNextWaypoint={onNextWaypoint}
+                approachGuidance={approachGuidance}
               />
             </div>
           )}
@@ -1393,6 +1458,62 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             isDesktop ? 'flex' : 'hidden'
           } absolute bottom-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+1rem))] left-1/2 -translate-x-1/2 w-max flex-col items-center gap-1.5 pointer-events-none z-30 max-w-[calc(100vw-360px)]`}
         >
+          {desktopFaultMenuOpen && faultSnapshot && onToggleFault && onRepairAll && (
+            <div
+              data-testid="desktop-fault-popover"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto mb-1 p-2.5 rounded-xl bg-slate-950/95 border border-amber-400/60 shadow-2xl space-y-2 min-w-[330px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>故障模擬與結構／熱負荷狀態</span>
+                </span>
+                <button
+                  data-testid="btn-repair-all-desktop"
+                  onClick={() => onRepairAll()}
+                  className="px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10px] font-black"
+                >
+                  一鍵全面維修
+                </button>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {([
+                  { k: 'engineLimited', label: '單發受限' },
+                  { k: 'flapsJammed', label: '襟翼卡滯' },
+                  { k: 'gearStuck', label: '起落架故障' },
+                  { k: 'hydraulicLag', label: '液壓遲緩' },
+                ] as const).map((item) => {
+                  const active = faultSnapshot.toggles[item.k];
+                  return (
+                    <button
+                      key={item.k}
+                      data-testid={`fault-toggle-${item.k}-desktop`}
+                      onClick={() => onToggleFault(item.k)}
+                      className={`px-2 py-1 rounded text-[10px] font-bold border transition-colors ${
+                        active
+                          ? 'bg-red-600 text-white border-red-300'
+                          : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-amber-400/60'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-between text-[9px] text-zinc-300 font-mono tabular-nums">
+                <span>機體疲勞 {Math.round(faultSnapshot.fatigueRatio * 100)}%</span>
+                <span>熱負荷累積 {Math.round(faultSnapshot.thermalAccumRatio * 100)}%</span>
+                <span>推力 {Math.round(faultSnapshot.thrustMult * 100)}% · 舵面 {Math.round(faultSnapshot.controlMult * 100)}%</span>
+              </div>
+              {faultSnapshot.landingAdvice && (
+                <div className="px-2 py-1 rounded bg-amber-950/75 border border-amber-500/40 text-[9px] text-amber-200">
+                  進場建議：{faultSnapshot.landingAdvice}
+                </div>
+              )}
+            </div>
+          )}
+
           {desktopPreviewMenuOpen && (
             <div
               data-testid="device-preview-switcher-desktop"
@@ -1601,6 +1722,8 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               guidance={destinationGuidance}
               onSetDestination={onSetDestination}
               onClearDestination={onClearDestination}
+              onNextWaypoint={onNextWaypoint}
+              approachGuidance={approachGuidance}
             />
           )}
 
@@ -1920,6 +2043,29 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               <Smartphone className="w-3.5 h-3.5" />
               <span className="hidden xl:inline">預覽</span>
             </button>
+
+            {faultSnapshot && onToggleFault && onRepairAll && (
+              <button
+                data-testid="desktop-fault-toggle-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setDesktopPreviewMenuOpen(false);
+                  setDesktopQualityMenuOpen(false);
+                  setDesktopFaultMenuOpen((v) => !v);
+                }}
+                title="故障模擬、疲勞／氣動熱狀態與一鍵維修"
+                className={`flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 rounded-lg text-[11px] font-semibold border active:scale-95 transition-all whitespace-nowrap ${
+                  faultSnapshot.hasActiveIssue
+                    ? 'bg-red-700 text-white border-red-300 animate-pulse'
+                    : desktopFaultMenuOpen
+                    ? 'bg-amber-400 text-slate-950 border-amber-200'
+                    : 'bg-amber-950/85 border-amber-500/60 text-amber-300 hover:bg-amber-900'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">故障</span>
+              </button>
+            )}
 
             {onReopenTutorial && (
               <button

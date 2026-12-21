@@ -14,6 +14,7 @@ import {
 import { OpenMapSourceControl } from './OpenMapSourceControl';
 import { DestinationGuidanceBar } from './DestinationGuidanceBar';
 import { DestinationGuidanceTelemetry } from '../utils/destinationGuidance';
+import { ApproachGuidanceResult } from '../utils/airspaceApproach';
 
 interface AutopilotPanelProps {
   aircraftId?: string;
@@ -57,6 +58,8 @@ interface AutopilotPanelProps {
   destinationGuidance?: DestinationGuidanceTelemetry | null;
   onSetDestination?: (query: string) => { ok: boolean; error?: string };
   onClearDestination?: () => void;
+  onNextWaypoint?: () => void;
+  approachGuidance?: ApproachGuidanceResult | null;
   onClose: () => void;
 }
 
@@ -108,6 +111,8 @@ export const AutopilotPanel: React.FC<AutopilotPanelProps> = ({
   destinationGuidance = null,
   onSetDestination,
   onClearDestination,
+  onNextWaypoint,
+  approachGuidance = null,
   onClose,
 }) => {
   const [useCurrentOrigin, setUseCurrentOrigin] = useState(true);
@@ -243,10 +248,9 @@ export const AutopilotPanel: React.FC<AutopilotPanelProps> = ({
 
       {onSetDestination && onClearDestination && (
         <DestinationGuidanceBar
-          variant="autopilot_panel"
-          guidance={destinationGuidance}
-          onSetDestination={onSetDestination}
-          onClearDestination={onClearDestination}
+          onNextWaypoint={onNextWaypoint} approachGuidance={approachGuidance}
+          variant="autopilot_panel" guidance={destinationGuidance}
+          onSetDestination={onSetDestination} onClearDestination={onClearDestination}
         />
       )}
 

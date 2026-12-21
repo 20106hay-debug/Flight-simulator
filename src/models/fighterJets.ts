@@ -13,6 +13,7 @@ import {
   computeLeadingEdgeFlapAngle,
   computeStabilatorPitchAngle,
   computeNozzlePetalPitch,
+  computeControlSurfaceBlowbackScale,
   computeGearDoorOpenFraction,
   computeSequentialGearDoorFraction,
   computeHeatDistortionIntensity,
@@ -1043,20 +1044,24 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
     _firingCannon: boolean = false,
     _mach: number = 0.65,
     _cobraActive: boolean = false,
-    dt: number = 1 / 60
+    dt: number = 1 / 60,
+    _reverseThrustActive: boolean = false,
+    _isOnGround: boolean = false,
+    airDensityRatio: number = 1.0
   ) => {
     const safeDt = Math.max(0.001, Math.min(dt, 0.05));
     const surfAlpha = 1 - Math.exp(-safeDt * 17.5);
     const slowAlpha = 1 - Math.exp(-safeDt * 15.0);
+    const blowback = computeControlSurfaceBlowbackScale(_mach, airDensityRatio);
 
-    const stabTarget = computeStabilatorPitchAngle(pitch);
+    const stabTarget = computeStabilatorPitchAngle(pitch) * blowback;
     for (const sp of stabPivots) {
       sp.rotation.x = THREE.MathUtils.lerp(sp.rotation.x, stabTarget, surfAlpha);
     }
 
     const flapBase = flapsLevel * 0.14;
     for (const fp of flaperonPivots) {
-      const target = flapBase - fp.side * roll * 0.38;
+      const target = flapBase - fp.side * roll * 0.38 * blowback;
       fp.pivot.rotation.x = THREE.MathUtils.lerp(fp.pivot.rotation.x, target, surfAlpha);
     }
 
@@ -1065,9 +1070,13 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
       lp.rotation.x = THREE.MathUtils.lerp(lp.rotation.x, lefTarget, slowAlpha);
     }
 
-    rudderPivot.rotation.y = THREE.MathUtils.lerp(rudderPivot.rotation.y, -yaw * 0.42, surfAlpha);
+    rudderPivot.rotation.y = THREE.MathUtils.lerp(
+      rudderPivot.rotation.y,
+      -yaw * 0.42 * blowback,
+      surfAlpha
+    );
 
-    const sbTarget = airbrake ? 0.68 : 0;
+    const sbTarget = airbrake ? 0.68 * Math.max(0.75, blowback) : 0;
     for (const sb of speedbrakePivots) {
       sb.pivot.rotation.y = THREE.MathUtils.lerp(sb.pivot.rotation.y, sb.side * sbTarget, slowAlpha);
     }
@@ -1772,14 +1781,18 @@ function buildF22RaptorMesh(paintSchemeIndex: number): AircraftMeshBundle {
     _firingCannon: boolean = false,
     _mach: number = 0.65,
     _cobraActive: boolean = false,
-    dt: number = 1 / 60
+    dt: number = 1 / 60,
+    _reverseThrustActive: boolean = false,
+    _isOnGround: boolean = false,
+    airDensityRatio: number = 1.0
   ) => {
     const safeDt = Math.max(0.001, Math.min(dt, 0.05));
     const surfAlpha = 1 - Math.exp(-safeDt * 17.5);
     const slowAlpha = 1 - Math.exp(-safeDt * 15.0);
     const tvcAlpha = 1 - Math.exp(-safeDt * 20.0);
+    const blowback = computeControlSurfaceBlowbackScale(_mach, airDensityRatio);
 
-    const stabTarget = computeStabilatorPitchAngle(pitch);
+    const stabTarget = computeStabilatorPitchAngle(pitch) * blowback;
     for (const sp of stabPivots) {
       sp.rotation.x = THREE.MathUtils.lerp(sp.rotation.x, stabTarget, surfAlpha);
     }
@@ -1787,11 +1800,11 @@ function buildF22RaptorMesh(paintSchemeIndex: number): AircraftMeshBundle {
     // Airbrake mode splits inboard flaperons symmetrically upward/downward slightly + deflects rudders inward
     const flapBase = flapsLevel * 0.14;
     for (const fp of flaperonPivots) {
-      const target = airbrake ? -0.32 : flapBase - fp.side * roll * 0.26;
+      const target = airbrake ? -0.32 * Math.max(0.75, blowback) : flapBase - fp.side * roll * 0.26 * blowback;
       fp.pivot.rotation.x = THREE.MathUtils.lerp(fp.pivot.rotation.x, target, surfAlpha);
     }
     for (const ap of aileronPivots) {
-      const target = -ap.side * roll * 0.38;
+      const target = -ap.side * roll * 0.38 * blowback;
       ap.pivot.rotation.x = THREE.MathUtils.lerp(ap.pivot.rotation.x, target, surfAlpha);
     }
 
@@ -1802,7 +1815,7 @@ function buildF22RaptorMesh(paintSchemeIndex: number): AircraftMeshBundle {
 
     rudderPivots.forEach((rp, idx) => {
       const side = idx === 0 ? -1 : 1;
-      const rudderTarget = airbrake ? side * 0.34 : -yaw * 0.42;
+      const rudderTarget = airbrake ? side * 0.34 * Math.max(0.75, blowback) : -yaw * 0.42 * blowback;
       rp.rotation.y = THREE.MathUtils.lerp(rp.rotation.y, rudderTarget, surfAlpha);
     });
 
