@@ -2101,6 +2101,10 @@ export async function loadCustomGlbAircraft(
     targetLengthMeters?: number;
     dualExhaust?: boolean;
     forwardAxis?: AircraftForwardAxis;
+    autoDetectForwardAxis?: boolean;
+    qualityLevel?: 'LOW' | 'MED' | 'HIGH';
+    isMobile?: boolean;
+    gpuMaxAnisotropy?: number;
     dracoDecoderPath?: string;
     ktx2TranscoderPath?: string;
     renderer?: THREE.WebGLRenderer;
@@ -2110,6 +2114,10 @@ export async function loadCustomGlbAircraft(
     targetLengthMeters: options?.targetLengthMeters,
     dualExhaust: options?.dualExhaust,
     forwardAxis: options?.forwardAxis,
+    autoDetectForwardAxis: options?.autoDetectForwardAxis,
+    qualityLevel: options?.qualityLevel,
+    isMobile: options?.isMobile,
+    gpuMaxAnisotropy: options?.gpuMaxAnisotropy,
     dracoDecoderPath: options?.dracoDecoderPath,
     ktx2TranscoderPath: options?.ktx2TranscoderPath,
     renderer: options?.renderer,

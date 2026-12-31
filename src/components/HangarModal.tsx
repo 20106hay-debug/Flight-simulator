@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
 import { AircraftConfig, AircraftUpgradeLevel } from '../types/flight';
 import { AIRCRAFT_REGISTRY } from '../models/fighterJets';
+import {
+  TRIPO_F16C_GLB_FILENAME,
+  TRIPO_F16C_GLB_PUBLIC_PATH,
+} from '../models/aircraftModelLoader';
 import { getAircraftProfile } from '../data/aircraftConfigs';
 import {
   X,
@@ -56,6 +60,7 @@ export const HangarModal: React.FC<HangarModalProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<string>(currentAircraftId);
   const [glbUrlInput, setGlbUrlInput] = useState('');
+  const [isDraggingGlb, setIsDraggingGlb] = useState(false);
 
   const selectedAircraft: AircraftConfig =
     AIRCRAFT_REGISTRY.find((a) => a.id === selectedId) || AIRCRAFT_REGISTRY[0];
@@ -390,23 +395,63 @@ export const HangarModal: React.FC<HangarModalProps> = ({
               </div>
             </div>
 
-            {/* Custom Meshy .GLB Model Import */}
+            {/* Custom Meshy / Tripo3D .GLB Model Import (supports Drag & Drop + public/models/) */}
             {onUploadCustomGlb && (
-              <div className="p-3 bg-sky-950/25 border border-sky-500/35 rounded-lg flex flex-col gap-2.5">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingGlb(true);
+                }}
+                onDragLeave={() => setIsDraggingGlb(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDraggingGlb(false);
+                  const file = Array.from(e.dataTransfer.files).find((f) =>
+                    /\.(glb|gltf)$/i.test(f.name)
+                  );
+                  if (!file) return;
+                  const blobUrl = URL.createObjectURL(file);
+                  onUploadCustomGlb(blobUrl, file.name, selectedId);
+                }}
+                className={`p-3 rounded-lg flex flex-col gap-2.5 border transition-colors ${
+                  isDraggingGlb
+                    ? 'bg-sky-900/45 border-sky-300 ring-2 ring-sky-400/50'
+                    : 'bg-sky-950/25 border-sky-500/35'
+                }`}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-col min-w-0">
                     <span className="text-xs font-bold text-sky-300">
-                      自訂 3D 機體匯入 (Meshy .GLB / GLTF Loader)
+                      自訂 3D 機體匯入（支援拖放 .GLB / Tripo3D / Meshy）
                     </span>
                     <span className="text-[10px] text-zinc-400">
-                      {customGlbName
+                      {isDraggingGlb
+                        ? '放開滑鼠即可直接掛載此 .GLB / .GLTF 模型'
+                        : customGlbName
                         ? `目前掛載自訂模型：${customGlbName}`
+                        : selectedId === 'f16'
+                        ? `可將 ${TRIPO_F16C_GLB_FILENAME} 放入 public/models/ 後點按鈕載入，或直接拖放本機 .glb 至此區塊。`
                         : selectedId === 'darkstar'
-                        ? '已升級內建 SR-72 暗星高超音速波乘機體；可開啟下方 Meshy 模型 (RqfSko / 3CmLrA) 匯出 .glb 後直接掛載！'
-                        : '已內建真實比例機體；可開啟 Meshy 連結匯出 .glb 或貼上模型檔直連即時替換。'}
+                        ? '已升級內建 SR-72 暗星高超音速波乘機體；可開啟下方 Meshy 模型 (RqfSko / 3CmLrA) 匯出 .glb 後直接拖放掛載！'
+                        : '已內建真實比例機體；可拖放本機 .glb、從 public/models/ 載入，或貼上模型檔直連即時替換。'}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {selectedId === 'f16' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUploadCustomGlb(
+                            TRIPO_F16C_GLB_PUBLIC_PATH,
+                            TRIPO_F16C_GLB_FILENAME,
+                            'f16'
+                          )
+                        }
+                        className="flex items-center gap-1 px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] rounded transition-colors"
+                      >
+                        <span>載入 Tripo3D F-16C</span>
+                      </button>
+                    )}
                     <a
                       href={selectedAircraft.externalModelUrl || 'https://www.meshy.ai/s/RqfSko'}
                       target="_blank"

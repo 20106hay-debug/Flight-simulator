@@ -25,6 +25,21 @@ import {
 export type AircraftForwardAxis = '-Z' | '+Z' | '+X' | '-X';
 export type AircraftPbrLayer = 'fuselage' | 'coating' | 'canopy_glass' | 'nozzle_heat';
 
+export const TRIPO_F16C_GLB_FILENAME = 'ec702600-e1fd-45cf-8a3e-04d926471735.glb';
+export const TRIPO_F16C_GLB_PUBLIC_PATH = `./models/${TRIPO_F16C_GLB_FILENAME}`;
+
+export interface GlbPerformanceBudget {
+  level: EffectiveQualityLevel;
+  isMobile: boolean;
+  triangleCount: number;
+  isHighPoly: boolean;
+  maxTextureSize: number;
+  maxAnisotropy: number;
+  castShadow: boolean;
+  receiveShadow: boolean;
+  shadowRangeScale: number;
+}
+
 export interface ExternalAircraftModelSpec {
   aircraftId: string;
   /** Relative GLB path under base './' (optional: undefined = built-in only, zero 404 requests). */
@@ -74,6 +89,14 @@ export interface AircraftQualityTierConfig {
 }
 
 export interface BoundAircraftRigNodes {
+  fuselageFront: THREE.Object3D | null;
+  fuselageMid: THREE.Object3D | null;
+  fuselageRear: THREE.Object3D | null;
+  wingLeft: THREE.Object3D | null;
+  wingRight: THREE.Object3D | null;
+  ejectionSeat: THREE.Object3D | null;
+  nozzlePetals: THREE.Object3D[];
+  intakeFan: THREE.Object3D | null;
   gearRoot: THREE.Object3D | null;
   gearNose: THREE.Object3D | null;
   gearLeft: THREE.Object3D | null;
@@ -97,6 +120,10 @@ export interface BoundAircraftRigNodes {
   cockpitInteriorMeshes: THREE.Object3D[];
   nozzleHeatMaterials: THREE.MeshStandardMaterial[];
   hasAuthoredGear: boolean;
+  matchedFractureSlots: string[];
+  meshCount: number;
+  isMergedMesh: boolean;
+  breakupFallbackMode: 'per-part' | 'whole-or-sliced';
 }
 
 export interface AircraftDisposalStats {
@@ -359,7 +386,7 @@ export function getAircraftQualityConfig(
       return {
         level: 'HIGH',
         maxAnisotropy: 16,
-        maxTextureSize: 1024,
+        maxTextureSize: 2048,
         castShadow: true,
         receiveShadow: true,
         exhaustDiamondCap: 5,
@@ -368,6 +395,144 @@ export function getAircraftQualityConfig(
         dynamicPartUpdateStride: 1,
         envMapIntensityScale: 1.0,
       };
+  }
+}
+
+/**
+ * Detects mobile/tablet browsers safely (works in headless Node tests).
+ */
+export function isMobileLikeDevice(
+  userAgent?: string,
+  maxTouchPoints?: number
+): boolean {
+  const ua =
+    userAgent ??
+    (typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
+  const touch =
+    maxTouchPoints ??
+    (typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0);
+  if (/android|iphone|ipad|ipod|mobile|blackberry|iemobile|opera mini/i.test(ua)) {
+    return true;
+  }
+  return touch > 1 && /macintosh/i.test(ua);
+}
+
+/**
+ * Counts total rendered triangles across an Object3D subtree.
+ */
+export function computeGlbTriangleCount(root: THREE.Object3D): number {
+  let tris = 0;
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    const g = obj.geometry;
+    const count = g.index
+      ? g.index.count
+      : g.getAttribute('position')?.count ?? 0;
+    const instances = obj instanceof THREE.InstancedMesh ? Math.max(1, obj.count) : 1;
+    if (count >= 3) {
+      tris += Math.floor(count / 3) * instances;
+    }
+  });
+  return tris;
+}
+
+/**
+ * Computes safe texture, anisotropy, and shadow budgets for external (e.g. 4K 560k-tri Tripo3D) GLB models.
+ */
+export function computeGlbPerformanceBudget(
+  effectiveLevel: EffectiveQualityLevel,
+  isMobile: boolean,
+  triangleCount: number
+): GlbPerformanceBudget {
+  const safeTris = Number.isFinite(triangleCount) && triangleCount > 0 ? Math.floor(triangleCount) : 0;
+  const isHighPoly = safeTris >= 180_000;
+  const isExtremePoly = safeTris >= 350_000;
+
+  if (effectiveLevel === 'LOW' || (isMobile && isHighPoly)) {
+    return {
+      level: effectiveLevel,
+      isMobile,
+      triangleCount: safeTris,
+      isHighPoly,
+      maxTextureSize: 512,
+      maxAnisotropy: 2,
+      castShadow: false,
+      receiveShadow: false,
+      shadowRangeScale: 0.55,
+    };
+  }
+  if (effectiveLevel === 'MED' || isMobile) {
+    return {
+      level: effectiveLevel,
+      isMobile,
+      triangleCount: safeTris,
+      isHighPoly,
+      maxTextureSize: isHighPoly ? 1024 : 1024,
+      maxAnisotropy: 4,
+      castShadow: !isExtremePoly || !isMobile,
+      receiveShadow: true,
+      shadowRangeScale: isExtremePoly ? 0.65 : isHighPoly ? 0.72 : 0.85,
+    };
+  }
+  return {
+    level: effectiveLevel,
+    isMobile,
+    triangleCount: safeTris,
+    isHighPoly,
+    maxTextureSize: isHighPoly ? 2048 : 2048,
+    maxAnisotropy: isExtremePoly ? 6 : isHighPoly ? 8 : 16,
+    castShadow: true,
+    receiveShadow: true,
+    shadowRangeScale: isExtremePoly ? 0.72 : isHighPoly ? 0.82 : 1.0,
+  };
+}
+
+/**
+ * Downscales an oversized GLB texture (e.g. 4096×4096) in-place using an offscreen 2D canvas
+ * to prevent GPU VRAM exhaustion on mobile devices and LOW/MED tiers.
+ * Safe no-op in headless Node environments or for CORS-tainted images.
+ */
+export function downscaleGlbTextureIfNeeded(
+  tex: THREE.Texture | null | undefined,
+  maxSize: number
+): boolean {
+  if (!tex || isSharedAircraftTexture(tex) || maxSize <= 0) return false;
+  if (typeof document === 'undefined') return false;
+  const img = tex.image as
+    | { width?: number; height?: number; naturalWidth?: number; naturalHeight?: number }
+    | null
+    | undefined;
+  if (!img) return false;
+  const w = Number(img.naturalWidth || img.width || 0);
+  const h = Number(img.naturalHeight || img.height || 0);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return false;
+  if (w <= maxSize && h <= maxSize) return false;
+
+  const scale = maxSize / Math.max(w, h);
+  const targetW = Math.max(64, Math.round(w * scale));
+  const targetH = Math.max(64, Math.round(h * scale));
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+    ctx.drawImage(tex.image as CanvasImageSource, 0, 0, targetW, targetH);
+    const prev = tex.image as { close?: () => void } | null;
+    if (prev && typeof prev.close === 'function') {
+      try {
+        prev.close();
+      } catch {
+        // Ignore ImageBitmap close errors
+      }
+    }
+    tex.image = canvas;
+    tex.generateMipmaps = true;
+    tex.needsUpdate = true;
+    return true;
+  } catch {
+    // CORS-tainted image or unsupported canvas source: leave untouched safely
+    return false;
   }
 }
 
@@ -570,17 +735,22 @@ export function applyUnifiedAircraftPbrPass(
     isExternalGlb: boolean;
     castShadow?: boolean;
     receiveShadow?: boolean;
+    maxTextureSize?: number;
+    maxAnisotropy?: number;
   }
 ): {
   canopyGlassMeshes: THREE.Mesh[];
   nozzleHeatMaterials: THREE.MeshStandardMaterial[];
   layeredCount: number;
+  downscaledTextures: number;
 } {
   const canopyGlassMeshes: THREE.Mesh[] = [];
   const nozzleHeatMaterials: THREE.MeshStandardMaterial[] = [];
   const sharedMaps = getAircraftSurfacePbrMaps(options.archetype);
   const nozzleMaps = getAircraftSurfacePbrMaps('titanium-nozzle');
+  const upgradedDisposed = new Set<THREE.Material>();
   let layeredCount = 0;
+  let downscaledTextures = 0;
 
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
@@ -608,12 +778,26 @@ export function applyUnifiedAircraftPbrPass(
           mat.flatShading = false;
           mat.needsUpdate = true;
         }
-        // Apply crisp anisotropic filtering across every external GLB texture map
+        // Apply capped anisotropic filtering & downscale oversized 4K textures on external GLB maps
         if (options.isExternalGlb) {
-          const aniso = Math.max(4, Math.min(16, (THREE.Texture as unknown as { DEFAULT_ANISOTROPY?: number }).DEFAULT_ANISOTROPY ?? 8));
-          for (const tex of [mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.emissiveMap]) {
-            if (tex && tex.anisotropy < aniso) {
-              tex.anisotropy = aniso;
+          const targetAniso = options.maxAnisotropy
+            ? Math.max(1, Math.min(16, options.maxAnisotropy))
+            : Math.max(4, Math.min(16, (THREE.Texture as unknown as { DEFAULT_ANISOTROPY?: number }).DEFAULT_ANISOTROPY ?? 8));
+          const maxTex = options.maxTextureSize ?? 2048;
+          for (const tex of [
+            mat.map,
+            mat.normalMap,
+            mat.roughnessMap,
+            mat.metalnessMap,
+            mat.emissiveMap,
+            mat.aoMap,
+          ]) {
+            if (!tex) continue;
+            if (!isSharedAircraftTexture(tex) && downscaleGlbTextureIfNeeded(tex, maxTex)) {
+              downscaledTextures++;
+            }
+            if (tex.anisotropy !== targetAniso) {
+              tex.anisotropy = Math.min(targetAniso, options.maxAnisotropy ? targetAniso : Math.max(tex.anisotropy, targetAniso));
               tex.needsUpdate = true;
             }
           }
@@ -649,6 +833,10 @@ export function applyUnifiedAircraftPbrPass(
             });
             phys.userData.aircraftPbrLayer = 'canopy_glass';
             phys.userData.baseEnvMapIntensity = 1.95;
+            if (!isSharedAircraftMaterial(mat) && !upgradedDisposed.has(mat)) {
+              upgradedDisposed.add(mat);
+              mat.dispose();
+            }
             mat = phys;
           } else {
             mat.transparent = true;
@@ -711,15 +899,32 @@ export function applyUnifiedAircraftPbrPass(
     obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0];
   });
 
-  return { canopyGlassMeshes, nozzleHeatMaterials, layeredCount };
+  return { canopyGlassMeshes, nozzleHeatMaterials, layeredCount, downscaledTextures };
+}
+
+function normalizeNodeToken(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[\s.\-/]+/g, '_')
+    .replace(/__+/g, '_')
+    .replace(/^_|_$/g, '');
 }
 
 /**
- * Binds GLTF nodes by standard naming conventions for gear, control surfaces, TVC nozzles,
- * afterburner mount sockets, and cockpit occlusion meshes.
+ * Binds GLTF nodes by standard naming conventions & fuzzy Tripo3D/Blender aliases
+ * across all 19 standardized F-16 fracture/animation slots, plus fallback detection
+ * for merged single-mesh GLB models.
  */
 export function bindAircraftRigNodes(root: THREE.Object3D): BoundAircraftRigNodes {
   const nodes: BoundAircraftRigNodes = {
+    fuselageFront: null,
+    fuselageMid: null,
+    fuselageRear: null,
+    wingLeft: null,
+    wingRight: null,
+    ejectionSeat: null,
+    nozzlePetals: [],
+    intakeFan: null,
     gearRoot: null,
     gearNose: null,
     gearLeft: null,
@@ -743,61 +948,164 @@ export function bindAircraftRigNodes(root: THREE.Object3D): BoundAircraftRigNode
     cockpitInteriorMeshes: [],
     nozzleHeatMaterials: [],
     hasAuthoredGear: false,
+    matchedFractureSlots: [],
+    meshCount: 0,
+    isMergedMesh: false,
+    breakupFallbackMode: 'whole-or-sliced',
+  };
+
+  const matched = new Set<string>();
+  const markSlot = (obj: THREE.Object3D, slot: string) => {
+    matched.add(slot);
+    obj.userData.fractureSlot = slot;
+    if (!obj.userData.originalGlbName) {
+      obj.userData.originalGlbName = obj.name;
+    }
   };
 
   root.traverse((obj) => {
-    const name = obj.name.toLowerCase();
-    if (!name) return;
+    if (obj instanceof THREE.Mesh) {
+      nodes.meshCount += 1;
+    }
+    const raw = obj.name;
+    if (!raw) return;
+    const name = normalizeNodeToken(raw);
 
+    // 1. Fuselage sections
+    if (!nodes.fuselageFront && /(fuselage_front|front_fuselage|nose_fuselage|forward_fuselage|fuselage_fwd)/.test(name)) {
+      nodes.fuselageFront = obj;
+      markSlot(obj, 'fuselage_front');
+    } else if (!nodes.fuselageMid && /(fuselage_mid|mid_fuselage|center_fuselage|fuselage_center|main_fuselage)/.test(name)) {
+      nodes.fuselageMid = obj;
+      markSlot(obj, 'fuselage_mid');
+    } else if (!nodes.fuselageRear && /(fuselage_rear|rear_fuselage|fuselage_aft|aft_fuselage|tail_boom|tail_section)/.test(name)) {
+      nodes.fuselageRear = obj;
+      markSlot(obj, 'fuselage_rear');
+    }
+
+    // 2. Main wings
+    if (!nodes.wingLeft && /(^|_)(wing_l|wing_left|l_wing|left_wing)($|_)/.test(name)) {
+      nodes.wingLeft = obj;
+      markSlot(obj, 'wing_l');
+    } else if (!nodes.wingRight && /(^|_)(wing_r|wing_right|r_wing|right_wing)($|_)/.test(name)) {
+      nodes.wingRight = obj;
+      markSlot(obj, 'wing_r');
+    }
+
+    // 3. Landing gear
     if (!nodes.gearRoot && /^(gear_root|landing_gear|gear_group)$/.test(name)) {
       nodes.gearRoot = obj;
-    } else if (!nodes.gearNose && /(gear_nose|nose_gear|front_gear)/.test(name)) {
+    } else if (!nodes.gearNose && /(landing_gear_nose|gear_nose|nose_gear|front_gear)/.test(name)) {
       nodes.gearNose = obj;
-    } else if (!nodes.gearLeft && /(gear_l|gear_left|main_gear_l|left_gear)/.test(name)) {
+      markSlot(obj, 'landing_gear_nose');
+    } else if (!nodes.gearLeft && /(landing_gear_l|landing_gear_left|gear_l|gear_left|main_gear_l|left_gear)/.test(name)) {
       nodes.gearLeft = obj;
-    } else if (!nodes.gearRight && /(gear_r|gear_right|main_gear_r|right_gear)/.test(name)) {
+      markSlot(obj, 'landing_gear_l');
+    } else if (!nodes.gearRight && /(landing_gear_r|landing_gear_right|gear_r|gear_right|main_gear_r|right_gear)/.test(name)) {
       nodes.gearRight = obj;
+      markSlot(obj, 'landing_gear_r');
     } else if (/(gear_door|wheel_door|bay_door)/.test(name)) {
       nodes.gearDoors.push(obj);
     } else if (/^wheel/.test(name) || /_wheel/.test(name)) {
       nodes.wheels.push(obj);
     }
 
-    if (!nodes.aileronLeft && /(aileron_l|aileron_left|l_aileron)/.test(name)) {
+    // 4. Control surfaces
+    if (!nodes.aileronLeft && /(aileron_l|aileron_left|l_aileron|left_aileron)/.test(name)) {
       nodes.aileronLeft = obj;
-    } else if (!nodes.aileronRight && /(aileron_r|aileron_right|r_aileron)/.test(name)) {
+      markSlot(obj, 'aileron_l');
+    } else if (!nodes.aileronRight && /(aileron_r|aileron_right|r_aileron|right_aileron)/.test(name)) {
       nodes.aileronRight = obj;
-    } else if (!nodes.flapLeft && /(flap_l|flap_left|l_flap)/.test(name)) {
+      markSlot(obj, 'aileron_r');
+    } else if (!nodes.flapLeft && !/le_flap/.test(name) && /(flap_l|flap_left|l_flap|left_flap)/.test(name)) {
       nodes.flapLeft = obj;
-    } else if (!nodes.flapRight && /(flap_r|flap_right|r_flap)/.test(name)) {
+      markSlot(obj, 'flap_l');
+    } else if (!nodes.flapRight && !/le_flap/.test(name) && /(flap_r|flap_right|r_flap|right_flap)/.test(name)) {
       nodes.flapRight = obj;
-    } else if (!nodes.slatLeft && /(slat_l|slat_left|le_flap_l)/.test(name)) {
+      markSlot(obj, 'flap_r');
+    } else if (!nodes.slatLeft && /(slat_l|slat_left|le_flap_l|leading_edge_flap_l)/.test(name)) {
       nodes.slatLeft = obj;
-    } else if (!nodes.slatRight && /(slat_r|slat_right|le_flap_r)/.test(name)) {
+    } else if (!nodes.slatRight && /(slat_r|slat_right|le_flap_r|leading_edge_flap_r)/.test(name)) {
       nodes.slatRight = obj;
-    } else if (!nodes.elevatorLeft && /(elevator_l|stabilator_l|tailplane_l)/.test(name)) {
+    } else if (!nodes.elevatorLeft && /(elevator_l|elevator_left|stabilator_l|stabilator_left|tailplane_l|tailplane_left|hstab_l)/.test(name)) {
       nodes.elevatorLeft = obj;
-    } else if (!nodes.elevatorRight && /(elevator_r|stabilator_r|tailplane_r)/.test(name)) {
+      markSlot(obj, 'stabilator_l');
+    } else if (!nodes.elevatorRight && /(elevator_r|elevator_right|stabilator_r|stabilator_right|tailplane_r|tailplane_right|hstab_r)/.test(name)) {
       nodes.elevatorRight = obj;
-    } else if (/(rudder|fin_rudder)/.test(name)) {
+      markSlot(obj, 'stabilator_r');
+    } else if (/(rudder|fin_rudder|vtail_rudder)/.test(name)) {
       nodes.rudders.push(obj);
+      markSlot(obj, 'rudder');
     } else if (/canard/.test(name)) {
       nodes.canards.push(obj);
     } else if (/(airbrake|speedbrake|dive_brake)/.test(name)) {
       nodes.airbrakes.push(obj);
+    }
+
+    // 5. Cockpit & propulsion
+    if (!nodes.ejectionSeat && /(ejection_seat|eject_seat|aces_ii|aces2|pilot_seat)/.test(name)) {
+      nodes.ejectionSeat = obj;
+      markSlot(obj, 'ejection_seat');
+      nodes.cockpitInteriorMeshes.push(obj);
+    } else if (/(cockpit_interior|cockpit_tub|hud_glass)/.test(name)) {
+      nodes.cockpitInteriorMeshes.push(obj);
+    }
+
+    if (/(canopy_glass|cockpit_glass|windshield|bubble_canopy)/.test(name)) {
+      markSlot(obj, 'canopy_glass');
+    }
+
+    if (/(nozzle_petal|f110_petal|exhaust_petal|iris_petal|turkey_feather)/.test(name)) {
+      nodes.nozzlePetals.push(obj);
+      markSlot(obj, 'nozzle_petals');
     } else if (/^(nozzle|tvc_nozzle|vector_nozzle)/.test(name)) {
       nodes.nozzles.push(obj);
-    } else if (/(exhaust_socket|exhaust_l|exhaust_r|exhaust_center|afterburner_mount|engine_exit)/.test(name)) {
+    }
+
+    if (!nodes.intakeFan && /(intake_fan|compressor_fan|fan_blade|engine_fan|turbine_fan)/.test(name)) {
+      nodes.intakeFan = obj;
+      markSlot(obj, 'intake_fan');
+    }
+
+    if (/(exhaust_socket|exhaust_l|exhaust_r|exhaust_center|afterburner_mount|engine_exit)/.test(name)) {
       nodes.exhaustSockets.push(obj);
-    } else if (/(cockpit_interior|cockpit_tub|hud_glass|eject_seat)/.test(name)) {
-      nodes.cockpitInteriorMeshes.push(obj);
     }
   });
 
   nodes.hasAuthoredGear = Boolean(
     nodes.gearRoot || nodes.gearNose || nodes.gearLeft || nodes.gearRight
   );
+  nodes.matchedFractureSlots = Array.from(matched);
+  const detachableMatches = [
+    nodes.fuselageRear,
+    nodes.wingLeft,
+    nodes.wingRight,
+    nodes.elevatorLeft,
+    nodes.elevatorRight,
+  ].filter(Boolean).length;
+  nodes.isMergedMesh = nodes.meshCount <= 1 || detachableMatches === 0;
+  nodes.breakupFallbackMode = nodes.isMergedMesh ? 'whole-or-sliced' : 'per-part';
   return nodes;
+}
+
+/**
+ * Detects whether a Tripo3D/external GLB export is rotated 90° horizontally (fuselage along X instead of Z).
+ * Honors explicit axis overrides when provided.
+ */
+export function detectGlbForwardAxis(
+  root: THREE.Object3D,
+  fallbackAxis: AircraftForwardAxis = '-Z'
+): AircraftForwardAxis {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  if (box.isEmpty()) return fallbackAxis;
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  // Typical jet fighter length/wingspan ratio is ~1.35..1.9; if X dominates Z strongly, model is sideways.
+  if (size.x > size.z * 1.25 && size.x > size.y * 1.5) {
+    return fallbackAxis === '-X' ? '-X' : '+X';
+  }
+  return fallbackAxis;
 }
 
 /**
@@ -809,13 +1117,24 @@ export function normalizeGlbTransform(
   spec: ExternalAircraftModelSpec,
   wheelBottomOffsetM: number,
   bellyBottomOffsetM: number,
-  hasAuthoredGear: boolean
-): { scaleFactor: number; normalizedSize: THREE.Vector3; wrapper: THREE.Group; modelPivot: THREE.Group } {
+  hasAuthoredGear: boolean,
+  autoDetectAxis: boolean = false
+): {
+  scaleFactor: number;
+  normalizedSize: THREE.Vector3;
+  wrapper: THREE.Group;
+  modelPivot: THREE.Group;
+  effectiveForwardAxis: AircraftForwardAxis;
+} {
+  const effectiveForwardAxis = autoDetectAxis
+    ? detectGlbForwardAxis(root, spec.forwardAxis)
+    : spec.forwardAxis;
+
   const wrapper = new THREE.Group();
   wrapper.name = `external_glb_${spec.aircraftId}`;
 
   const axisGroup = new THREE.Group();
-  axisGroup.rotation.y = getForwardAxisCorrectionRad(spec.forwardAxis);
+  axisGroup.rotation.y = getForwardAxisCorrectionRad(effectiveForwardAxis);
   axisGroup.add(root);
   axisGroup.updateMatrixWorld(true);
 
@@ -842,7 +1161,7 @@ export function normalizeGlbTransform(
   wrapper.updateMatrixWorld(true);
 
   const normalizedSize = rawSize.clone().multiplyScalar(scaleFactor);
-  return { scaleFactor, normalizedSize, wrapper, modelPivot };
+  return { scaleFactor, normalizedSize, wrapper, modelPivot, effectiveForwardAxis };
 }
 
 /**
@@ -857,6 +1176,26 @@ export function applyAircraftBundleQuality(
   const cfg = getAircraftQualityConfig(effectiveLevel);
   applyAircraftTextureQualityTier(effectiveLevel, gpuMaxAnisotropy);
   if (!bundle) return cfg;
+
+  const isGlb = bundle.modelSource === 'external-glb';
+  const glbTris =
+    typeof bundle.group.userData.triangleCount === 'number'
+      ? bundle.group.userData.triangleCount
+      : isGlb
+        ? computeGlbTriangleCount(bundle.group)
+        : 0;
+  const glbBudget = isGlb
+    ? computeGlbPerformanceBudget(effectiveLevel, isMobileLikeDevice(), glbTris)
+    : null;
+  if (glbBudget) {
+    bundle.group.userData.glbPerformanceBudget = glbBudget;
+  }
+
+  const effectiveCastShadow = glbBudget ? glbBudget.castShadow : cfg.castShadow;
+  const effectiveReceiveShadow = glbBudget ? glbBudget.receiveShadow : cfg.receiveShadow;
+  const effectiveAniso = glbBudget
+    ? Math.min(glbBudget.maxAnisotropy, gpuMaxAnisotropy)
+    : Math.min(cfg.maxAnisotropy, gpuMaxAnisotropy);
 
   bundle.group.userData.setExhaustDiamondCap?.(cfg.exhaustDiamondCap);
   bundle.group.userData.setExhaustBounceLightEnabled?.(effectiveLevel !== 'LOW');
@@ -876,17 +1215,26 @@ export function applyAircraftBundleQuality(
       obj.castShadow = false;
       obj.receiveShadow = false;
     } else if (obj.userData.disableSelfShadow) {
-      obj.castShadow = cfg.castShadow;
+      obj.castShadow = effectiveCastShadow;
       obj.receiveShadow = false;
     } else {
-      obj.castShadow = cfg.castShadow;
-      obj.receiveShadow = cfg.receiveShadow;
+      obj.castShadow = effectiveCastShadow;
+      obj.receiveShadow = effectiveReceiveShadow;
     }
 
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
     for (const mat of mats) {
       if (!(mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshPhysicalMaterial)) {
         continue;
+      }
+      if (isGlb && glbBudget) {
+        for (const tex of [mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.emissiveMap, mat.aoMap]) {
+          if (!tex || isSharedAircraftTexture(tex)) continue;
+          if (tex.anisotropy > effectiveAniso) {
+            tex.anisotropy = Math.max(1, effectiveAniso);
+            tex.needsUpdate = true;
+          }
+        }
       }
       const baseEnv =
         typeof mat.userData.baseEnvMapIntensity === 'number'
@@ -916,6 +1264,10 @@ export async function loadExternalGlbAircraft(
     targetLengthMeters?: number;
     dualExhaust?: boolean;
     forwardAxis?: AircraftForwardAxis;
+    autoDetectForwardAxis?: boolean;
+    qualityLevel?: EffectiveQualityLevel;
+    isMobile?: boolean;
+    gpuMaxAnisotropy?: number;
   }
 ): Promise<AircraftMeshBundle> {
   const baseSpec = getAircraftGlbModelSpec(aircraftId);
@@ -938,22 +1290,30 @@ export async function loadExternalGlbAircraft(
 
   const root = gltf.scene;
   const rig = bindAircraftRigNodes(root);
+  const triangleCount = computeGlbTriangleCount(root);
+  const effectiveLevel: EffectiveQualityLevel = options?.qualityLevel ?? 'HIGH';
+  const isMobile = options?.isMobile ?? isMobileLikeDevice();
+  const glbBudget = computeGlbPerformanceBudget(effectiveLevel, isMobile, triangleCount);
+  const cappedAniso = Math.min(glbBudget.maxAnisotropy, options?.gpuMaxAnisotropy ?? 16);
   const gearFootprint = getAircraftProfile(aircraftId).gearGeometry;
 
-  const { wrapper } = normalizeGlbTransform(
+  const { wrapper, effectiveForwardAxis } = normalizeGlbTransform(
     root,
     spec,
     gearFootprint.wheelBottomOffsetM,
     gearFootprint.bellyBottomOffsetM,
-    rig.hasAuthoredGear
+    rig.hasAuthoredGear,
+    Boolean(options?.autoDetectForwardAxis)
   );
 
-  // Smooth normals & apply unified shared PBR material layering
+  // Smooth normals, downscale 4K maps safely on mobile/LOW/MED, & apply unified PBR material layering
   const pbrResult = applyUnifiedAircraftPbrPass(root, {
     archetype: spec.surfaceArchetype,
     isExternalGlb: true,
-    castShadow: true,
-    receiveShadow: true,
+    castShadow: glbBudget.castShadow,
+    receiveShadow: glbBudget.receiveShadow,
+    maxTextureSize: glbBudget.maxTextureSize,
+    maxAnisotropy: cappedAniso,
   });
   rig.canopyGlassMeshes = pbrResult.canopyGlassMeshes;
   rig.nozzleHeatMaterials = pbrResult.nozzleHeatMaterials;
@@ -1124,6 +1484,10 @@ export async function loadExternalGlbAircraft(
     }
   };
 
+  const initNozzleScale = rig.nozzlePetals.map((n) => n.scale.clone());
+  let intakeFanAngle = 0;
+  let lastFanTimeSec = 0;
+
   const updateExhaust: AircraftMeshBundle['updateExhaust'] = (
     throttle,
     mach,
@@ -1140,14 +1504,39 @@ export async function loadExternalGlbAircraft(
         rig.nozzleHeatMaterials[i].emissiveIntensity = thermal.intensity;
       }
     }
+    if (rig.nozzlePetals.length > 0) {
+      const abOpen = Math.max(0, Math.min(1, (throttle - 0.5) / 0.5));
+      const radial = 0.88 + abOpen * 0.24;
+      for (let i = 0; i < rig.nozzlePetals.length; i++) {
+        const s = initNozzleScale[i];
+        rig.nozzlePetals[i].scale.set(s.x * radial, s.y * radial, s.z);
+      }
+    }
+    if (rig.intakeFan) {
+      const dtFan = Math.max(0, Math.min(0.1, timeSec - lastFanTimeSec));
+      lastFanTimeSec = timeSec;
+      intakeFanAngle = (intakeFanAngle + (10 + throttle * 55) * dtFan) % (Math.PI * 2);
+      rig.intakeFan.rotation.z = intakeFanAngle;
+    }
   };
 
+  wrapper.userData.triangleCount = triangleCount;
+  wrapper.userData.glbPerformanceBudget = glbBudget;
+  wrapper.userData.isMergedMesh = rig.isMergedMesh;
+  wrapper.userData.breakupFallbackMode = rig.breakupFallbackMode;
+  wrapper.userData.effectiveForwardAxis = effectiveForwardAxis;
+  wrapper.userData.matchedFractureSlots = rig.matchedFractureSlots;
+  wrapper.userData.downscaledTextures = pbrResult.downscaledTextures;
   wrapper.userData.boundRigNodeCount = {
     exhaustSockets: rig.exhaustSockets.length,
     nozzles: rig.nozzles.length,
+    nozzlePetals: rig.nozzlePetals.length,
     wheels: rig.wheels.length,
     hasAuthoredGear: rig.hasAuthoredGear,
     layeredPbrMeshes: pbrResult.layeredCount,
+    matchedFractureSlots: rig.matchedFractureSlots.length,
+    isMergedMesh: rig.isMergedMesh,
+    breakupFallbackMode: rig.breakupFallbackMode,
   };
 
   return {

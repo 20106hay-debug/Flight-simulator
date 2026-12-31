@@ -7,16 +7,23 @@ import {
   applyUnifiedAircraftPbrPass,
   bindAircraftRigNodes,
   classifyAircraftPbrLayer,
+  computeGlbPerformanceBudget,
+  computeGlbTriangleCount,
+  detectGlbForwardAxis,
   disposeAircraftBundle,
+  downscaleGlbTextureIfNeeded,
   getAircraftDisposalStats,
   getAircraftGlbModelSpec,
   getAircraftQualityConfig,
+  isMobileLikeDevice,
   loadAircraftModelWithFallback,
   loadExternalGlbAircraft,
   normalizeGlbTransform,
   registerAircraftGlbUrl,
   resetAircraftLoaderWarnings,
   resolveAircraftModelUrl,
+  TRIPO_F16C_GLB_FILENAME,
+  TRIPO_F16C_GLB_PUBLIC_PATH,
 } from './aircraftModelLoader';
 import {
   getAircraftSurfacePbrMaps,
@@ -468,3 +475,99 @@ test('landing gear shadows exclude duplicate floating discs, light cones, and th
   }
 });
 
+test('Tripo3D F-16C GLB constants stay relative under base ./ and bind all 19 fuzzy slots', () => {
+  assert.equal(TRIPO_F16C_GLB_FILENAME, 'ec702600-e1fd-45cf-8a3e-04d926471735.glb');
+  assert.equal(TRIPO_F16C_GLB_PUBLIC_PATH, './models/ec702600-e1fd-45cf-8a3e-04d926471735.glb');
+
+  const root = new THREE.Group();
+  const names = [
+    'Fuselage_Front',
+    'mid-fuselage',
+    'Rear_Fuselage',
+    'Wing.L',
+    'Right_Wing',
+    'Aileron.Left',
+    'Aileron_Right',
+    'Flap_L',
+    'Flap_Right',
+    'Stabilator.L',
+    'HStab_R',
+    'Fin_Rudder',
+    'Canopy_Glass',
+    'ACES_II_Seat',
+    'Landing.Gear.Nose',
+    'Main_Gear_L',
+    'Main_Gear_R',
+    'F110_Nozzle_Petals',
+    'Compressor_Fan',
+  ];
+  for (const n of names) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    m.name = n;
+    root.add(m);
+  }
+
+  const rig = bindAircraftRigNodes(root);
+  assert.equal(rig.isMergedMesh, false);
+  assert.equal(rig.breakupFallbackMode, 'per-part');
+  assert.equal(rig.matchedFractureSlots.length, 19, `Expected 19 matched slots, got: ${rig.matchedFractureSlots.join(', ')}`);
+  assert.ok(rig.fuselageFront && rig.fuselageMid && rig.fuselageRear);
+  assert.ok(rig.wingLeft && rig.wingRight);
+  assert.ok(rig.ejectionSeat && rig.intakeFan);
+  assert.ok(rig.nozzlePetals.length >= 1);
+  assert.equal(rig.hasAuthoredGear, true);
+  disposeAircraftBundle({ group: root } as Parameters<typeof disposeAircraftBundle>[0]);
+});
+
+test('Tripo3D merged single-mesh GLB safely falls back to whole-or-sliced breakup and auto-detects sideways X axis', async () => {
+  const root = new THREE.Group();
+  const merged = new THREE.Mesh(
+    new THREE.BoxGeometry(30, 6, 18), // Length along X (sideways Tripo3D export)
+    new THREE.MeshStandardMaterial({ color: '#94a3b8' })
+  );
+  merged.name = 'tripo_mesh_0';
+  root.add(merged);
+
+  assert.equal(detectGlbForwardAxis(root, '-Z'), '+X');
+  assert.equal(computeGlbTriangleCount(root), 12);
+
+  const bundle = await loadExternalGlbAircraft(TRIPO_F16C_GLB_PUBLIC_PATH, 'f16', {
+    autoDetectForwardAxis: true,
+    qualityLevel: 'MED',
+    isMobile: false,
+    loadGltf: async () => makeMockGltf(root),
+  });
+
+  assert.equal(bundle.group.userData.isMergedMesh, true);
+  assert.equal(bundle.group.userData.breakupFallbackMode, 'whole-or-sliced');
+  assert.equal(bundle.group.userData.effectiveForwardAxis, '+X');
+  const box = new THREE.Box3().setFromObject(bundle.group.getObjectByName('glb_normalized_pivot')!);
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  assert.ok(Math.abs(size.z - 15.06) < 0.05, `Expected Z length ~15.06m after axis rotation, got ${size.z.toFixed(2)}`);
+  disposeAircraftBundle(bundle);
+});
+
+test('4K 560k-tri GLB performance budget protects mobile and LOW/MED tiers without crashing headless texture downscale', () => {
+  assert.equal(isMobileLikeDevice('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)', 5), true);
+  assert.equal(isMobileLikeDevice('Mozilla/5.0 (X11; Linux x86_64)', 0), false);
+
+  const mobileHigh = computeGlbPerformanceBudget('HIGH', true, 560_000);
+  const desktopLow = computeGlbPerformanceBudget('LOW', false, 560_000);
+  const desktopMed = computeGlbPerformanceBudget('MED', false, 560_000);
+  const desktopHigh = computeGlbPerformanceBudget('HIGH', false, 560_000);
+
+  assert.equal(mobileHigh.maxTextureSize, 512);
+  assert.equal(mobileHigh.castShadow, false);
+  assert.equal(desktopLow.maxTextureSize, 512);
+  assert.equal(desktopLow.castShadow, false);
+  assert.equal(desktopMed.maxTextureSize, 1024);
+  assert.ok(desktopMed.shadowRangeScale < 1.0);
+  assert.equal(desktopHigh.maxTextureSize, 2048);
+  assert.ok(desktopHigh.maxAnisotropy <= 8);
+  assert.ok(desktopHigh.shadowRangeScale < 1.0);
+
+  const dummyTex = new THREE.Texture();
+  assert.equal(downscaleGlbTextureIfNeeded(dummyTex, 512), false);
+  dummyTex.dispose();
+});

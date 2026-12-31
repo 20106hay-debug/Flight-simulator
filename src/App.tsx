@@ -807,6 +807,7 @@ export default function App() {
   const elevTrackerRef = useRef<GoogleElevationTerrainTracker | null>(null);
   const jetBundleRef = useRef<AircraftMeshBundle | null>(null);
   const aircraftLoadTokenRef = useRef<number>(0);
+  const activeCustomGlbBlobUrlRef = useRef<string | null>(null);
   const aircraftMaxAnisotropyRef = useRef<number>(8);
   const aircraftAnimFrameCounterRef = useRef<number>(0);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -1146,7 +1147,13 @@ export default function App() {
     const currentJet = AIRCRAFT_REGISTRY.find((a) => a.id === jetId) || AIRCRAFT_REGISTRY[0];
     const upgrades = upgradesMap[jetId] || { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 };
 
+    if (activeCustomGlbBlobUrlRef.current) {
+      URL.revokeObjectURL(activeCustomGlbBlobUrlRef.current);
+      activeCustomGlbBlobUrlRef.current = null;
+    }
+
     physicsRef.current.setAircraft(currentJet, upgrades);
+    physicsRef.current.resetFaultConstraints(true);
 
     if (jetBundleRef.current) {
       sceneRef.current.remove(jetBundleRef.current.group);
@@ -1170,6 +1177,11 @@ export default function App() {
     sceneRef.current.add(newBundle.group);
     jetBundleRef.current = newBundle;
     softbodyRef.current?.attachAircraft(newBundle.group);
+    softbodyShakeRef.current = 0;
+    lastSoftbodySigRef.current = '';
+    if (softbodyRef.current) {
+      setSoftbodyStatus(softbodyRef.current.getStatusSnapshot());
+    }
     setCustomGlbName(null);
 
     // Optional external GLB hot-swap (only triggers when a modelUrl is configured for this aircraft)
@@ -1251,7 +1263,10 @@ export default function App() {
 
   const handleUploadCustomGlb = useCallback(
     async (url: string, fileName: string, targetJetId?: string) => {
-      if (!sceneRef.current || !physicsRef.current) return;
+      if (!sceneRef.current || !physicsRef.current) {
+        if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+        return;
+      }
       const loadToken = ++aircraftLoadTokenRef.current;
       const effectiveJetId = targetJetId || currentAircraftId;
       const spec = getAircraftGlbModelSpec(effectiveJetId);
@@ -1268,6 +1283,9 @@ export default function App() {
           aircraftId: effectiveJetId,
           targetLengthMeters: spec.targetLengthMeters,
           dualExhaust: spec.dualExhaust,
+          autoDetectForwardAxis: true,
+          qualityLevel: effectiveQualityLevelRef.current,
+          gpuMaxAnisotropy: aircraftMaxAnisotropyRef.current,
         });
         if (
           loadToken !== aircraftLoadTokenRef.current ||
@@ -1275,12 +1293,21 @@ export default function App() {
           !physicsRef.current
         ) {
           disposeAircraftBundle(customBundle);
+          if (url.startsWith('blob:') && url !== activeCustomGlbBlobUrlRef.current) {
+            URL.revokeObjectURL(url);
+          }
           return;
         }
+        if (activeCustomGlbBlobUrlRef.current && activeCustomGlbBlobUrlRef.current !== url) {
+          URL.revokeObjectURL(activeCustomGlbBlobUrlRef.current);
+        }
+        activeCustomGlbBlobUrlRef.current = url.startsWith('blob:') ? url : null;
+
         if (jetBundleRef.current) {
           sceneRef.current.remove(jetBundleRef.current.group);
           disposeAircraftBundle(jetBundleRef.current);
         }
+        physicsRef.current.resetFaultConstraints(true);
         customBundle.updateGear(
           physicsRef.current.gearDeployProgress,
           0,
@@ -1296,16 +1323,42 @@ export default function App() {
         sceneRef.current.add(customBundle.group);
         jetBundleRef.current = customBundle;
         softbodyRef.current?.attachAircraft(customBundle.group);
+        softbodyShakeRef.current = 0;
+        lastSoftbodySigRef.current = '';
+        if (softbodyRef.current) {
+          setSoftbodyStatus(softbodyRef.current.getStatusSnapshot());
+        }
         const customBounds = computeAircraftSolidBounds(customBundle.group);
         aircraftCamBoundsRef.current = customBounds;
         camOrbitRef.current.distance = customBounds.defaultDistanceM;
         snapCameraRef.current = true;
         setCustomGlbName(fileName);
+        const triCount = Number(customBundle.group.userData.triangleCount || 0);
+        const isMerged = Boolean(customBundle.group.userData.isMergedMesh);
+        const budget = customBundle.group.userData.glbPerformanceBudget as
+          | { maxTextureSize?: number; isHighPoly?: boolean }
+          | undefined;
+        const modeLabel = isMerged ? '整機／分段殘骸模式' : '分件斷裂模式';
+        const perfHint = budget?.isHighPoly
+          ? `（已限制貼圖 ≤ ${budget.maxTextureSize ?? 1024}px 防卡頓）`
+          : '';
+        showHudNotice(
+          `✅ 已載入 ${fileName}${triCount > 0 ? ` · ${Math.round(triCount / 1000)}k 面` : ''} · ${modeLabel}${perfHint}`,
+          'emerald',
+          4200
+        );
       } catch {
-        // Invalid GLB ignored safely
+        if (url.startsWith('blob:') && url !== activeCustomGlbBlobUrlRef.current) {
+          URL.revokeObjectURL(url);
+        }
+        showHudNotice(
+          `⚠️ 找不到或無法解析 ${fileName}；請確認已放入 public/models/ 或直接拖放本機 .glb 檔案`,
+          'amber',
+          4600
+        );
       }
     },
-    [currentAircraftId, upgradesMap]
+    [currentAircraftId, showHudNotice, upgradesMap]
   );
 
   const handleResetCamera = useCallback(() => {
@@ -1566,6 +1619,10 @@ export default function App() {
         camera.updateProjectionMatrix();
         cleanups.push(() => {
           aircraftLoadTokenRef.current += 1;
+          if (activeCustomGlbBlobUrlRef.current) {
+            URL.revokeObjectURL(activeCustomGlbBlobUrlRef.current);
+            activeCustomGlbBlobUrlRef.current = null;
+          }
           if (jetBundleRef.current) {
             scene.remove(jetBundleRef.current.group);
             disposeAircraftBundle(jetBundleRef.current);
@@ -3060,7 +3117,10 @@ export default function App() {
             : Math.max(0.75, atmo.environmentIntensity * 1.12);
       // Dynamically tighten sun self-shadow frustum snugly around the active aircraft bounding radius
       const activeBoundsRadius = aircraftCamBoundsRef.current?.radiusM || 9.0;
-      const tightShadowHalf = Math.max(10, Math.min(48, activeBoundsRadius * 1.65));
+      const glbShadowScale =
+        (jetBundleRef.current?.group.userData.glbPerformanceBudget as { shadowRangeScale?: number } | undefined)
+          ?.shadowRangeScale ?? 1.0;
+      const tightShadowHalf = Math.max(8, Math.min(48, activeBoundsRadius * 1.65 * glbShadowScale));
       if (Math.abs(sunLight.shadow.camera.right - tightShadowHalf) > 0.75) {
         sunLight.shadow.camera.left = -tightShadowHalf;
         sunLight.shadow.camera.right = tightShadowHalf;
