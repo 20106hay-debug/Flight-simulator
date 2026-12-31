@@ -476,8 +476,13 @@ test('landing gear shadows exclude duplicate floating discs, light cones, and th
 });
 
 test('Tripo3D F-16C GLB constants stay relative under base ./ and bind all 19 fuzzy slots', () => {
-  assert.equal(TRIPO_F16C_GLB_FILENAME, 'ec702600-e1fd-45cf-8a3e-04d926471735.glb');
-  assert.equal(TRIPO_F16C_GLB_PUBLIC_PATH, './models/ec702600-e1fd-45cf-8a3e-04d926471735.glb');
+  assert.equal(TRIPO_F16C_GLB_FILENAME, 'f-16c block 50 3d model.glb');
+  assert.equal(TRIPO_F16C_GLB_PUBLIC_PATH, './models/f-16c block 50 3d model.glb');
+  assert.equal(getAircraftGlbModelSpec('f16').modelUrl, TRIPO_F16C_GLB_PUBLIC_PATH);
+  assert.equal(
+    resolveAircraftModelUrl(TRIPO_F16C_GLB_PUBLIC_PATH, 'https://user.github.io/repo/'),
+    'https://user.github.io/repo/models/f-16c%20block%2050%203d%20model.glb'
+  );
 
   const root = new THREE.Group();
   const names = [

@@ -21,10 +21,12 @@ import {
 } from './models/fighterJets';
 import {
   applyAircraftBundleQuality,
+  computeBundleGeometryStats,
   disposeAircraftBundle,
   disposeAircraftLoaders,
   getAircraftGlbModelSpec,
   loadAircraftModelWithFallback,
+  TRIPO_F16C_GLB_FALLBACK_PATHS,
 } from './models/aircraftModelLoader';
 import {
   SoftbodyBreakupController,
@@ -359,6 +361,12 @@ export default function App() {
   });
 
   const [customGlbName, setCustomGlbName] = useState<string | null>(null);
+  const [activeModelInfo, setActiveModelInfo] = useState<{
+    source: 'glb' | 'procedural';
+    label: string;
+    meshes: number;
+    vertices: number;
+  }>({ source: 'procedural', label: 'F-16C', meshes: 0, vertices: 0 });
   const [isBootComplete, setIsBootComplete] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHangarOpen, setIsHangarOpen] = useState(false);
@@ -1182,50 +1190,79 @@ export default function App() {
     if (softbodyRef.current) {
       setSoftbodyStatus(softbodyRef.current.getStatusSnapshot());
     }
+    const statsInit = computeBundleGeometryStats(newBundle.group);
+    setActiveModelInfo({
+      source: 'procedural',
+      label: jetId.toUpperCase(),
+      meshes: statsInit.meshCount,
+      vertices: statsInit.vertexCount,
+    });
     setCustomGlbName(null);
 
-    // Optional external GLB hot-swap (only triggers when a modelUrl is configured for this aircraft)
+    // Default / configured external GLB hot-swap (tries primary + fallback filenames for F-16C)
     const glbSpec = getAircraftGlbModelSpec(jetId);
-    if (glbSpec.modelUrl) {
-      void loadAircraftModelWithFallback(jetId, () => newBundle, {
-        explicitModelUrl: glbSpec.modelUrl,
-      }).then(({ bundle: loadedBundle, usedFallback, resolvedUrl }) => {
-        if (usedFallback) return;
-        if (
-          loadToken !== aircraftLoadTokenRef.current ||
-          !sceneRef.current ||
-          !physicsRef.current
-        ) {
-          disposeAircraftBundle(loadedBundle);
+    const candidateUrls =
+      jetId === 'f16' && (!glbSpec.modelUrl || glbSpec.modelUrl === TRIPO_F16C_GLB_FALLBACK_PATHS[0])
+        ? TRIPO_F16C_GLB_FALLBACK_PATHS
+        : glbSpec.modelUrl
+          ? [glbSpec.modelUrl]
+          : [];
+    if (candidateUrls.length > 0) {
+      void (async () => {
+        for (const candidateUrl of candidateUrls) {
+          const { bundle: loadedBundle, usedFallback, resolvedUrl } =
+            await loadAircraftModelWithFallback(jetId, () => newBundle, {
+              explicitModelUrl: candidateUrl,
+              autoDetectForwardAxis: true,
+              qualityLevel: effectiveQualityLevelRef.current,
+              gpuMaxAnisotropy: aircraftMaxAnisotropyRef.current,
+            });
+          if (usedFallback) continue;
+          if (
+            loadToken !== aircraftLoadTokenRef.current ||
+            !sceneRef.current ||
+            !physicsRef.current
+          ) {
+            disposeAircraftBundle(loadedBundle);
+            return;
+          }
+          if (jetBundleRef.current) {
+            sceneRef.current.remove(jetBundleRef.current.group);
+            disposeAircraftBundle(jetBundleRef.current);
+          }
+          loadedBundle.updateGear(
+            physicsRef.current.gearDeployProgress,
+            0,
+            physicsRef.current.gearCompression,
+            physicsRef.current.noseWheelSteerRad
+          );
+          loadedBundle.setCockpitMode(cameraModeRef.current === 'cockpit');
+          applyAircraftBundleQuality(
+            loadedBundle,
+            effectiveQualityLevelRef.current,
+            aircraftMaxAnisotropyRef.current
+          );
+          sceneRef.current.add(loadedBundle.group);
+          jetBundleRef.current = loadedBundle;
+          softbodyRef.current?.attachAircraft(loadedBundle.group);
+          const loadedBounds = computeAircraftSolidBounds(loadedBundle.group);
+          aircraftCamBoundsRef.current = loadedBounds;
+          camOrbitRef.current.distance = loadedBounds.defaultDistanceM;
+          snapCameraRef.current = true;
+          const glbStats = computeBundleGeometryStats(loadedBundle.group);
+          const labelName = resolvedUrl
+            ? decodeURIComponent(resolvedUrl.split('/').pop() || `${jetId}.glb`)
+            : `${jetId}.glb`;
+          setCustomGlbName(labelName);
+          setActiveModelInfo({
+            source: 'glb',
+            label: jetId.toUpperCase(),
+            meshes: glbStats.meshCount,
+            vertices: glbStats.vertexCount,
+          });
           return;
         }
-        if (jetBundleRef.current) {
-          sceneRef.current.remove(jetBundleRef.current.group);
-          disposeAircraftBundle(jetBundleRef.current);
-        }
-        loadedBundle.updateGear(
-          physicsRef.current.gearDeployProgress,
-          0,
-          physicsRef.current.gearCompression,
-          physicsRef.current.noseWheelSteerRad
-        );
-        loadedBundle.setCockpitMode(cameraModeRef.current === 'cockpit');
-        applyAircraftBundleQuality(
-          loadedBundle,
-          effectiveQualityLevelRef.current,
-          aircraftMaxAnisotropyRef.current
-        );
-        sceneRef.current.add(loadedBundle.group);
-        jetBundleRef.current = loadedBundle;
-        softbodyRef.current?.attachAircraft(loadedBundle.group);
-        const loadedBounds = computeAircraftSolidBounds(loadedBundle.group);
-        aircraftCamBoundsRef.current = loadedBounds;
-        camOrbitRef.current.distance = loadedBounds.defaultDistanceM;
-        snapCameraRef.current = true;
-        if (resolvedUrl) {
-          setCustomGlbName(resolvedUrl.split('/').pop() || `${jetId}.glb`);
-        }
-      });
+      })();
     }
 
     const jetProfile = getAircraftProfile(jetId);
@@ -1333,7 +1370,14 @@ export default function App() {
         camOrbitRef.current.distance = customBounds.defaultDistanceM;
         snapCameraRef.current = true;
         setCustomGlbName(fileName);
-        const triCount = Number(customBundle.group.userData.triangleCount || 0);
+        const glbStats = computeBundleGeometryStats(customBundle.group);
+        setActiveModelInfo({
+          source: 'glb',
+          label: effectiveJetId.toUpperCase(),
+          meshes: glbStats.meshCount,
+          vertices: glbStats.vertexCount,
+        });
+        const triCount = glbStats.triangleCount;
         const isMerged = Boolean(customBundle.group.userData.isMergedMesh);
         const budget = customBundle.group.userData.glbPerformanceBudget as
           | { maxTextureSize?: number; isHighPoly?: boolean }
@@ -1608,6 +1652,13 @@ export default function App() {
         jetBundle.setCockpitMode(cameraModeRef.current === 'cockpit');
         jetBundleRef.current = jetBundle;
         scene.add(jetBundle.group);
+        const bootStats = computeBundleGeometryStats(jetBundle.group);
+        setActiveModelInfo({
+          source: 'procedural',
+          label: initId.toUpperCase(),
+          meshes: bootStats.meshCount,
+          vertices: bootStats.vertexCount,
+        });
         const initCamBounds = computeAircraftSolidBounds(jetBundle.group);
         aircraftCamBoundsRef.current = initCamBounds;
         camOrbitRef.current.distance = initCamBounds.defaultDistanceM;
@@ -1617,6 +1668,69 @@ export default function App() {
           initCamBounds.minDistanceM
         );
         camera.updateProjectionMatrix();
+
+        // Force-attempt default external GLB on boot (removes & disposes procedural mesh so zero overlap)
+        const bootLoadToken = aircraftLoadTokenRef.current;
+        const bootGlbSpec = getAircraftGlbModelSpec(initId);
+        const bootCandidates =
+          initId === 'f16' && (!bootGlbSpec.modelUrl || bootGlbSpec.modelUrl === TRIPO_F16C_GLB_FALLBACK_PATHS[0])
+            ? TRIPO_F16C_GLB_FALLBACK_PATHS
+            : bootGlbSpec.modelUrl
+              ? [bootGlbSpec.modelUrl]
+              : [];
+        if (bootCandidates.length > 0) {
+          void (async () => {
+            for (const candidateUrl of bootCandidates) {
+              const { bundle: loadedBundle, usedFallback, resolvedUrl } =
+                await loadAircraftModelWithFallback(initId, () => jetBundle, {
+                  explicitModelUrl: candidateUrl,
+                  autoDetectForwardAxis: true,
+                  qualityLevel: isSoftwareGl ? 'LOW' : effectiveQualityLevelRef.current,
+                  gpuMaxAnisotropy: aircraftMaxAnisotropyRef.current,
+                });
+              if (usedFallback) continue;
+              if (disposed || bootLoadToken !== aircraftLoadTokenRef.current) {
+                disposeAircraftBundle(loadedBundle);
+                return;
+              }
+              if (jetBundleRef.current) {
+                scene.remove(jetBundleRef.current.group);
+                disposeAircraftBundle(jetBundleRef.current);
+              }
+              loadedBundle.updateGear(
+                physics.gearDeployProgress,
+                0,
+                physics.gearCompression,
+                physics.noseWheelSteerRad
+              );
+              loadedBundle.setCockpitMode(cameraModeRef.current === 'cockpit');
+              applyAircraftBundleQuality(
+                loadedBundle,
+                isSoftwareGl ? 'LOW' : effectiveQualityLevelRef.current,
+                aircraftMaxAnisotropyRef.current
+              );
+              scene.add(loadedBundle.group);
+              jetBundleRef.current = loadedBundle;
+              softbodyRef.current?.attachAircraft(loadedBundle.group);
+              const loadedBounds = computeAircraftSolidBounds(loadedBundle.group);
+              aircraftCamBoundsRef.current = loadedBounds;
+              camOrbitRef.current.distance = loadedBounds.defaultDistanceM;
+              snapCameraRef.current = true;
+              const glbStats = computeBundleGeometryStats(loadedBundle.group);
+              const decodedName = resolvedUrl
+                ? decodeURIComponent(resolvedUrl.split('/').pop() || `${initId}.glb`)
+                : `${initId}.glb`;
+              setCustomGlbName(decodedName);
+              setActiveModelInfo({
+                source: 'glb',
+                label: initId.toUpperCase(),
+                meshes: glbStats.meshCount,
+                vertices: glbStats.vertexCount,
+              });
+              return;
+            }
+          })();
+        }
         cleanups.push(() => {
           aircraftLoadTokenRef.current += 1;
           if (activeCustomGlbBlobUrlRef.current) {
@@ -6361,6 +6475,17 @@ export default function App() {
         <Settings className="w-3.5 h-3.5" />
         <span>設定</span>
       </button>
+
+      <div
+        data-testid="active-model-badge"
+        className={`pointer-events-none fixed top-[calc(max(0.5rem,env(safe-area-inset-top,0px))+2.4rem)] right-[max(0.5rem,env(safe-area-inset-right,0px))] z-40 px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold tracking-tight shadow backdrop-blur-sm ${
+          activeModelInfo.source === 'glb'
+            ? 'bg-emerald-950/85 border-emerald-400/60 text-emerald-200'
+            : 'bg-amber-950/85 border-amber-400/50 text-amber-200'
+        }`}
+      >
+        {`MODEL: ${activeModelInfo.source === 'glb' ? `GLB (${activeModelInfo.label})` : `PROCEDURAL (${activeModelInfo.label})`} · ${activeModelInfo.meshes}M / ${activeModelInfo.vertices >= 1000 ? `${(activeModelInfo.vertices / 1000).toFixed(1)}k` : activeModelInfo.vertices}V`}
+      </div>
 
       <SettingsPanel
         isOpen={isSettingsOpen}

@@ -25,8 +25,12 @@ import {
 export type AircraftForwardAxis = '-Z' | '+Z' | '+X' | '-X';
 export type AircraftPbrLayer = 'fuselage' | 'coating' | 'canopy_glass' | 'nozzle_heat';
 
-export const TRIPO_F16C_GLB_FILENAME = 'ec702600-e1fd-45cf-8a3e-04d926471735.glb';
+export const TRIPO_F16C_GLB_FILENAME = 'f-16c block 50 3d model.glb';
 export const TRIPO_F16C_GLB_PUBLIC_PATH = `./models/${TRIPO_F16C_GLB_FILENAME}`;
+export const TRIPO_F16C_GLB_FALLBACK_PATHS: readonly string[] = [
+  TRIPO_F16C_GLB_PUBLIC_PATH,
+  './models/ec702600-e1fd-45cf-8a3e-04d926471735.glb',
+];
 
 export interface GlbPerformanceBudget {
   level: EffectiveQualityLevel;
@@ -136,6 +140,7 @@ export interface AircraftDisposalStats {
 const DEFAULT_AIRCRAFT_GLB_SPECS: Record<string, ExternalAircraftModelSpec> = {
   f16: {
     aircraftId: 'f16',
+    modelUrl: TRIPO_F16C_GLB_PUBLIC_PATH,
     targetLengthMeters: 15.06,
     forwardAxis: '-Z',
     dualExhaust: false,
@@ -323,21 +328,30 @@ export function resolveAircraftModelUrl(rawUrl: string, baseUrlOverride?: string
       base = undefined;
     }
   }
+  const encodeRelPath = (path: string): string => {
+    try {
+      return encodeURI(decodeURI(path));
+    } catch {
+      return encodeURI(path);
+    }
+  };
+
   if (!base || base === './') {
     if (typeof document !== 'undefined' && document.baseURI) {
       base = document.baseURI;
     } else {
-      return trimmed.startsWith('./')
-        ? trimmed
-        : trimmed.startsWith('/')
-          ? `.${trimmed}`
-          : `./${trimmed}`;
+      const encoded = encodeRelPath(trimmed);
+      return encoded.startsWith('./')
+        ? encoded
+        : encoded.startsWith('/')
+          ? `.${encoded}`
+          : `./${encoded}`;
     }
   }
 
   // Absolute base URL (http(s)://... or file://...)
   if (/^(https?:\/\/|file:\/\/)/i.test(base)) {
-    const rel = trimmed.replace(/^\/+/, '');
+    const rel = encodeRelPath(trimmed.replace(/^\/+/, ''));
     try {
       return new URL(rel, base.endsWith('/') ? base : `${base}/`).toString();
     } catch {
@@ -347,7 +361,7 @@ export function resolveAircraftModelUrl(rawUrl: string, baseUrlOverride?: string
 
   // Relative subpath base (e.g. '/my-flight-sim/')
   const normBase = base.endsWith('/') ? base : `${base}/`;
-  const rel = trimmed.replace(/^\.?\//, '');
+  const rel = encodeRelPath(trimmed.replace(/^\.?\//, ''));
   return `${normBase}${rel}`;
 }
 
@@ -434,6 +448,33 @@ export function computeGlbTriangleCount(root: THREE.Object3D): number {
     }
   });
   return tris;
+}
+
+/**
+ * Counts mesh, vertex, and triangle totals across an active aircraft Object3D for live HUD diagnostics.
+ */
+export function computeBundleGeometryStats(root: THREE.Object3D): {
+  meshCount: number;
+  vertexCount: number;
+  triangleCount: number;
+} {
+  let meshCount = 0;
+  let vertexCount = 0;
+  let triangleCount = 0;
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    if (obj.name === 'exhaust_heat_haze' || obj.name.startsWith('aircraft_landing_light_cone')) return;
+    const g = obj.geometry;
+    const posCount = g.getAttribute('position')?.count ?? 0;
+    const idxCount = g.index ? g.index.count : posCount;
+    const instances = obj instanceof THREE.InstancedMesh ? Math.max(1, obj.count) : 1;
+    meshCount += 1;
+    vertexCount += posCount * instances;
+    if (idxCount >= 3) {
+      triangleCount += Math.floor(idxCount / 3) * instances;
+    }
+  });
+  return { meshCount, vertexCount, triangleCount };
 }
 
 /**
@@ -1568,7 +1609,13 @@ export async function loadExternalGlbAircraft(
 export async function loadAircraftModelWithFallback(
   aircraftId: string,
   buildFallback: () => AircraftMeshBundle,
-  options?: AircraftModelLoaderOptions & { explicitModelUrl?: string }
+  options?: AircraftModelLoaderOptions & {
+    explicitModelUrl?: string;
+    autoDetectForwardAxis?: boolean;
+    qualityLevel?: EffectiveQualityLevel;
+    isMobile?: boolean;
+    gpuMaxAnisotropy?: number;
+  }
 ): Promise<{ bundle: AircraftMeshBundle; usedFallback: boolean; resolvedUrl?: string }> {
   const spec = getAircraftGlbModelSpec(aircraftId);
   const targetUrl = options?.explicitModelUrl?.trim() || spec.modelUrl;
