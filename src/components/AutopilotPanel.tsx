@@ -442,16 +442,6 @@ export const AutopilotPanel: React.FC<AutopilotPanelProps> = ({
           </button>
         </div>
 
-        {effectiveMapConfig && mapPrefs && onChangeMapPrefs && onResetMapPrefsToAuto && (
-          <OpenMapSourceControl
-            compact
-            effectiveConfig={effectiveMapConfig}
-            prefs={mapPrefs}
-            fallbackNotice={mapFallbackNotice}
-            onChangePrefs={onChangeMapPrefs}
-            onResetToAuto={onResetMapPrefsToAuto}
-          />
-        )}
 
         <input
           type="text"

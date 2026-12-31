@@ -44,6 +44,12 @@ import {
 } from './aerodynamics';
 import { getAutopilotEnvelope } from './aiAutopilot';
 import { DynamicWindSample, stepAirframeIcing } from './weatherSystem';
+import {
+  SAFE_FINITE_MAX_G,
+  SAFE_FINITE_MAX_RATE_RAD_S,
+  SAFE_FINITE_MAX_SPEED_MS,
+  finiteOr,
+} from '../utils/flightLimits';
 
 export type TerrainHeightFn = (latDeg: number, lonDeg: number) => number;
 export type ExternalSurfaceProvider = (
@@ -339,6 +345,9 @@ const _vDrag = new THREE.Vector3();
 const _vSideForce = new THREE.Vector3();
 const _vPos = new THREE.Vector3();
 const _vPostUp = new THREE.Vector3();
+const _vSweptPrevPos = new THREE.Vector3();
+const _vSweptSample = new THREE.Vector3();
+const _vSweptUp = new THREE.Vector3();
 const _vTotalAccel = new THREE.Vector3();
 const _qRot = new THREE.Quaternion();
 const _qGround = new THREE.Quaternion();
@@ -397,7 +406,6 @@ interface SubstepTelemetry {
   justSonicBoom: boolean;
   supercruiseActive: boolean;
   tvcActive: boolean;
-  cobraActive: boolean;
   scramjetActive: boolean;
   turbIntensity: number;
   isCivilian: boolean;
@@ -438,7 +446,6 @@ const _substepOut: SubstepTelemetry = {
   justSonicBoom: false,
   supercruiseActive: false,
   tvcActive: false,
-  cobraActive: false,
   scramjetActive: false,
   turbIntensity: 0,
   isCivilian: false,
@@ -951,6 +958,15 @@ export class FlightPhysics {
   private faultControlMult: number = 1.0;
   private faultFlapsLocked: boolean = false;
   private faultGearLocked: boolean = false;
+  private structuralLiftScale: number = 1.0;
+  private structuralExtraDrag: number = 0.0;
+  private structuralPitchStabScale: number = 1.0;
+  private structuralYawStabScale: number = 1.0;
+  private structuralRollBias: number = 0.0;
+  private structuralYawBias: number = 0.0;
+  private structuralPitchBias: number = 0.0;
+  private structuralForcedTumble: boolean = false;
+  private unlimitedLimits: boolean = false;
   private brakeTempRatio: number = 0;
   public icingLevel: number = 0;
   public antiIceEnabled: boolean = false;
@@ -1583,10 +1599,10 @@ export class FlightPhysics {
     gearLocked?: boolean;
   }) {
     if (constraints.thrustMult !== undefined && Number.isFinite(constraints.thrustMult)) {
-      this.faultThrustMult = THREE.MathUtils.clamp(constraints.thrustMult, 0.35, 1.0);
+      this.faultThrustMult = THREE.MathUtils.clamp(constraints.thrustMult, 0.0, 1.0);
     }
     if (constraints.controlMult !== undefined && Number.isFinite(constraints.controlMult)) {
-      this.faultControlMult = THREE.MathUtils.clamp(constraints.controlMult, 0.35, 1.0);
+      this.faultControlMult = THREE.MathUtils.clamp(constraints.controlMult, 0.0, 1.0);
     }
     if (constraints.flapsLocked !== undefined) {
       this.faultFlapsLocked = Boolean(constraints.flapsLocked);
@@ -1596,16 +1612,120 @@ export class FlightPhysics {
     }
   }
 
-  public resetFaultConstraints() {
+  public setStructuralDamageState(state: {
+    liftScale: number;
+    extraDragDelta: number;
+    pitchStabilityScale: number;
+    yawStabilityScale: number;
+    rollBias: number;
+    yawBias: number;
+    pitchBias: number;
+    forcedStallTumble: boolean;
+  }) {
+    this.structuralLiftScale = THREE.MathUtils.clamp(
+      Number.isFinite(state.liftScale) ? state.liftScale : 1.0,
+      0.0,
+      1.0
+    );
+    this.structuralExtraDrag = THREE.MathUtils.clamp(
+      Number.isFinite(state.extraDragDelta) ? state.extraDragDelta : 0.0,
+      0.0,
+      0.6
+    );
+    this.structuralPitchStabScale = THREE.MathUtils.clamp(
+      Number.isFinite(state.pitchStabilityScale) ? state.pitchStabilityScale : 1.0,
+      0.05,
+      1.0
+    );
+    this.structuralYawStabScale = THREE.MathUtils.clamp(
+      Number.isFinite(state.yawStabilityScale) ? state.yawStabilityScale : 1.0,
+      0.05,
+      1.0
+    );
+    this.structuralRollBias = THREE.MathUtils.clamp(
+      Number.isFinite(state.rollBias) ? state.rollBias : 0.0,
+      -1.5,
+      1.5
+    );
+    this.structuralYawBias = THREE.MathUtils.clamp(
+      Number.isFinite(state.yawBias) ? state.yawBias : 0.0,
+      -1.2,
+      1.2
+    );
+    this.structuralPitchBias = THREE.MathUtils.clamp(
+      Number.isFinite(state.pitchBias) ? state.pitchBias : 0.0,
+      -1.2,
+      1.2
+    );
+    this.structuralForcedTumble = Boolean(state.forcedStallTumble);
+    if (this.structuralForcedTumble || Math.abs(this.structuralRollBias) > 0.3) {
+      this.levelingActive = false;
+    }
+  }
+
+  public setUnlimitedLimits(enabled: boolean) {
+    this.unlimitedLimits = Boolean(enabled);
+  }
+
+  public isUnlimitedLimits(): boolean {
+    return this.unlimitedLimits;
+  }
+
+  public resetFaultConstraints(resetAngularMomentum: boolean = false) {
     this.faultThrustMult = 1.0;
     this.faultControlMult = 1.0;
     this.faultFlapsLocked = false;
     this.faultGearLocked = false;
+    this.structuralLiftScale = 1.0;
+    this.structuralExtraDrag = 0.0;
+    this.structuralPitchStabScale = 1.0;
+    this.structuralYawStabScale = 1.0;
+    this.structuralRollBias = 0.0;
+    this.structuralYawBias = 0.0;
+    this.structuralPitchBias = 0.0;
+    this.structuralForcedTumble = false;
+    if (resetAngularMomentum) {
+      this.angularPitchRate = 0;
+      this.angularRollRate = 0;
+      this.angularYawRate = 0;
+      this.isStalled = false;
+    }
     this.brakeTempRatio = 0;
     this.icingLevel = 0;
     this.skinTempCelsius = Number(
       (computeAtmosphere(Math.max(0, this.altitude)).temperatureK - 273.15).toFixed(1)
     );
+  }
+
+  public applyStructuralDamageBias(
+    rollBias: number,
+    yawBias: number,
+    pitchBias: number,
+    dt: number
+  ) {
+    if (this.isOnGround) return;
+    const safeDt = THREE.MathUtils.clamp(Number.isFinite(dt) ? dt : 0.016, 0.001, 0.05);
+    if (Number.isFinite(rollBias) && rollBias !== 0) {
+      this.angularRollRate = THREE.MathUtils.clamp(
+        this.angularRollRate + rollBias * 1.35 * safeDt,
+        -6.5,
+        6.5
+      );
+    }
+    if (Number.isFinite(yawBias) && yawBias !== 0) {
+      this.angularYawRate = THREE.MathUtils.clamp(
+        this.angularYawRate + yawBias * 1.05 * safeDt,
+        -4.5,
+        4.5
+      );
+    }
+    if (Number.isFinite(pitchBias) && pitchBias !== 0) {
+      this.angularPitchRate = THREE.MathUtils.clamp(
+        this.angularPitchRate + pitchBias * 0.95 * safeDt,
+        -5.0,
+        5.0
+      );
+    }
   }
 
   public toggleGear(): boolean {
@@ -1757,7 +1877,6 @@ export class FlightPhysics {
       touchdownEvent: this.lastTouchdownEvent,
       supercruiseActive: _substepOut.supercruiseActive,
       tvcActive: _substepOut.tvcActive,
-      cobraMode: _substepOut.cobraActive,
       scramjetActive: _substepOut.scramjetActive,
       plasmaHeatIntensity: _substepOut.capabilitiesIsScramjetHypersonic
         ? computePlasmaHeatIntensity(_substepOut.mach, undefined, _substepOut.densityRatio)
@@ -2223,9 +2342,8 @@ export class FlightPhysics {
     const capabilities = computeAircraftCapabilities(this.aircraft.id);
     const aeroPolar = getAircraftAeroPolar(this.aircraft.id);
     const tvcActive = capabilities.hasTvc2D && !this.isOnGround;
-    const cobraActive = capabilities.hasTvc3D && Boolean(rawInputs.cobraMode) && !this.isOnGround;
-    const maxAngleAoaDeg = cobraActive ? 115 : tvcActive ? 68 : 45;
-    const airflow = computeAirflowAngles(airFwd, airUp, airRight, airSpeed, maxAngleAoaDeg, cobraActive);
+    const maxAngleAoaDeg = tvcActive ? 68 : 45;
+    const airflow = computeAirflowAngles(airFwd, airUp, airRight, airSpeed, maxAngleAoaDeg, false);
     const rawAoaRad = airflow.aoaRad;
     const betaRad = airflow.betaRad;
     this.aoaDeg = airflow.aoaDeg;
@@ -2272,13 +2390,12 @@ export class FlightPhysics {
       !this.isOnGround;
     const effectiveAoaCrit = this.isStalled ? Math.max(10, criticalAoaDeg - 2.0) : criticalAoaDeg;
     const aoaStalled =
-      !cobraActive &&
       !ballisticVacuumExempt &&
       Math.abs(this.aoaDeg) > effectiveAoaCrit &&
       airSpeed > 25 &&
       !this.isOnGround;
     const wasStalled = this.isStalled;
-    this.isStalled = iasStalled || aoaStalled;
+    this.isStalled = iasStalled || aoaStalled || (this.structuralForcedTumble && !this.isOnGround);
     const iasStallDepth =
       !tvcActive && !ballisticVacuumExempt && aglMeters > 12 && !this.isOnGround
         ? smoothstep01((minFlightIasMs * iasHysteresisMult - iasMs) / Math.max(4, minFlightIasMs * 0.18))
@@ -2315,6 +2432,7 @@ export class FlightPhysics {
       scramjetMinMach: scramMinMach,
       maxMach: profile.maxMach,
       hasRocketEngine: capabilities.hasRocketEngine,
+      unlimitedLimits: this.unlimitedLimits,
     });
 
     const reverserCowlOpenOnGround =
@@ -2378,21 +2496,30 @@ export class FlightPhysics {
 
     const spoilerLiftDump = this.isOnGround && spoilersNow ? 0.52 : 1.0;
     let liftMag =
-      qBar * aeroPolar.wingLoadingFactor * liftCurve.cl * icingStep.liftMult * groundEffectBoost * spoilerLiftDump;
-    if (sasEnabled && !this.isOnGround) {
-      // C1-smooth Fly-by-Wire 1G trim blend (zero step discontinuity near center stick or stall edge)
+      qBar *
+      aeroPolar.wingLoadingFactor *
+      liftCurve.cl *
+      icingStep.liftMult *
+      groundEffectBoost *
+      spoilerLiftDump *
+      this.structuralLiftScale;
+    if (sasEnabled && !this.isOnGround && this.structuralLiftScale >= 0.72 && !this.structuralForcedTumble) {
+      // C1-smooth Fly-by-Wire 1G trim blend (disabled when structural wing/fuselage damage occurs)
       const stickCenterWeight = 1 - smoothstep01((Math.abs(this.smoothedPitch) - 0.015) / 0.095);
       const speedAuthWeight = smoothstep01((iasMs - minFlightIasMs * 1.02) / Math.max(4, minFlightIasMs * 0.28));
       const trimBlend = 0.42 * stickCenterWeight * speedAuthWeight * (1 - stallDepth);
       if (trimBlend > 0.001) {
         const upAlign = Math.max(0, _vUp.dot(earthUp));
-        const trimTargetLift = gravityAccel * upAlign;
+        const trimTargetLift = gravityAccel * upAlign * this.structuralLiftScale;
         liftMag = THREE.MathUtils.lerp(liftMag, trimTargetLift, trimBlend);
       }
     }
 
     // Per-aircraft structural FLCS fly-by-wire load-factor limiter (+2.5G/-1.0G A350 vs +6.5G F-14 vs +7.33G A-10 vs +9.0G F-16/F-22/Su-57)
     liftMag = THREE.MathUtils.clamp(liftMag, minStructuralG * gravityAccel, maxStructuralG * gravityAccel);
+    if (this.structuralLiftScale <= 0.01) {
+      liftMag = 0;
+    }
 
     // Smoothly blend nosewheel lift relief during takeoff roll instead of hard threshold cutoff
     if (this.isOnGround) {
@@ -2426,10 +2553,12 @@ export class FlightPhysics {
     // 8. Full Aerodynamic Drag Polar: CD0 + CD_config + CL^2/(pi*AR*e) Induced Drag + Wave Drag + Sideslip
     const targetMaxSpeedMs = (this.aircraft.baseStats.maxSpeed / 3.6) * engineMult;
     const maxPowerAccel = maxThrustAccel * (hasAfterburner ? 1.24 : 1.0);
-    const thrustMatchedCd0 = Math.max(
-      aeroPolar.cd0CleanFloor,
-      (2.0 * maxPowerAccel) / (SEA_LEVEL_DENSITY * targetMaxSpeedMs * targetMaxSpeedMs * aeroPolar.wingLoadingFactor)
-    );
+    const thrustMatchedCd0 = this.unlimitedLimits
+      ? aeroPolar.cd0CleanFloor
+      : Math.max(
+          aeroPolar.cd0CleanFloor,
+          (2.0 * maxPowerAccel) / (SEA_LEVEL_DENSITY * targetMaxSpeedMs * targetMaxSpeedMs * aeroPolar.wingLoadingFactor)
+        );
     // Use effective load-matched CL for induced drag so SAS 1G trim matches real induced energy bleed
     const effectiveCl = qBar * aeroPolar.wingLoadingFactor > 0.05
       ? liftMag / (qBar * aeroPolar.wingLoadingFactor * groundEffectBoost * spoilerLiftDump)
@@ -2482,8 +2611,11 @@ export class FlightPhysics {
     evaluateComponentAerodynamics(_componentAeroInput, _componentAeroOut);
 
     const compExtraDragAccel =
-      Math.max(0, qBar) * aeroPolar.wingLoadingFactor * (_componentAeroOut.totalComponentDeltaCd + icingStep.dragDeltaCd);
-    const totalEffectiveCd = dragPolar.totalCd + _componentAeroOut.totalComponentDeltaCd + icingStep.dragDeltaCd;
+      Math.max(0, qBar) *
+      aeroPolar.wingLoadingFactor *
+      (_componentAeroOut.totalComponentDeltaCd + icingStep.dragDeltaCd + this.structuralExtraDrag);
+    const totalEffectiveCd =
+      dragPolar.totalCd + _componentAeroOut.totalComponentDeltaCd + icingStep.dragDeltaCd + this.structuralExtraDrag;
     const combinedDragAccelMs2 = dragPolar.dragAccelMs2 + compExtraDragAccel;
 
     const diveSin = airSpeed > 1 && !this.isOnGround ? Math.max(0, -_vAirVel.dot(earthUp) / airSpeed) : 0;
@@ -2547,18 +2679,29 @@ export class FlightPhysics {
       }
     }
     this.velocity.addScaledVector(_vTotalAccel, clampedDt);
+    // Anti-NaN / anti-Infinity numerical guard (gameplay ceiling bypassed when unlimitedLimits is ON)
+    if (
+      !Number.isFinite(this.velocity.x) ||
+      !Number.isFinite(this.velocity.y) ||
+      !Number.isFinite(this.velocity.z)
+    ) {
+      this.velocity.set(0, 0, 0);
+    } else {
+      const velSq = this.velocity.lengthSq();
+      if (velSq > SAFE_FINITE_MAX_SPEED_MS * SAFE_FINITE_MAX_SPEED_MS) {
+        this.velocity.multiplyScalar(SAFE_FINITE_MAX_SPEED_MS / Math.sqrt(velSq));
+      }
+    }
 
     // Subtle pitch-plane airflow damping (kinetic energy preserved; sideslip/yaw aligned by aerodynamic Cn_beta)
     if (!this.isOnGround && airSpeed > 4.0) {
       _vAirVel.copy(this.velocity).addScaledVector(_vWind, -1);
       const fwdComp = _vAirVel.dot(_vForward);
       const upComp = _vAirVel.dot(_vUp);
-      if ((fwdComp > 0 || cobraActive) && Math.abs(upComp) > 0.01) {
+      if (fwdComp > 0 && Math.abs(upComp) > 0.01) {
         const preAirSpeed = _vAirVel.length();
         const pitchSteerBlend = smoothstep01((Math.abs(this.smoothedPitch) - 0.06) / 0.20);
-        const tvcPitchHold = cobraActive
-          ? 0.0
-          : tvcActive
+        const tvcPitchHold = tvcActive
           ? THREE.MathUtils.lerp(1.0, 0.03, pitchSteerBlend)
           : 1.0;
         const weathercockAlpha = (1 - Math.exp(-clampedDt * 0.95 * Math.min(1, qRatio))) * tvcPitchHold;
@@ -2571,12 +2714,39 @@ export class FlightPhysics {
       }
     }
 
+    _vSweptPrevPos.copy(this.position);
     this.position.addScaledVector(this.velocity, clampedDt);
+
+    // Swept sub-stepped terrain/ocean anti-tunneling guard for fast descents or narrow ridges
+    const postWheelDrop = this.getEffectiveSupportHeight();
+    const stepTravelSq = _vSweptSample.subVectors(this.position, _vSweptPrevPos).lengthSq();
+    let sweptClamped = false;
+    if (stepTravelSq > 36 && !this.isOnGround) {
+      const stepTravel = Math.sqrt(stepTravelSq);
+      const sweptSteps = Math.min(16, Math.max(2, Math.ceil(stepTravel / 6)));
+      const prevAltEst = _vSweptPrevPos.length() - EARTH_RADIUS;
+      if (prevAltEst < 2600 || this.position.length() - EARTH_RADIUS < 2600) {
+        for (let si = 1; si < sweptSteps; si++) {
+          const t = si / sweptSteps;
+          _vSweptSample.lerpVectors(_vSweptPrevPos, this.position, t);
+          const sDist = _vSweptSample.length();
+          _vSweptUp.copy(_vSweptSample).divideScalar(sDist || 1);
+          const sCoords = extractExactLatLon(_vSweptUp);
+          const sElev = Math.max(0, this.sampleRawElevationAt(sCoords.latDeg, sCoords.lonDeg));
+          if (Number.isFinite(sElev) && sDist <= EARTH_RADIUS + sElev + postWheelDrop) {
+            const maxStepFix = Math.max(240, EARTH_RADIUS + sElev + postWheelDrop - sDist);
+            const targetR = Math.min(sDist + maxStepFix, EARTH_RADIUS + sElev + postWheelDrop);
+            this.position.copy(_vSweptUp).multiplyScalar(targetR);
+            sweptClamped = true;
+            break;
+          }
+        }
+      }
+    }
 
     // Post-integration multi-point terrain & ocean normal clamp: airframe & wheels stay flush on slopes/water
     const postUp = _vPostUp.copy(this.position).normalize();
     const postCoords = extractExactLatLon(postUp);
-    const postWheelDrop = this.getEffectiveSupportHeight();
     const postSample = this.sampleFootprintSurface(
       this.position,
       postUp,
@@ -2584,6 +2754,7 @@ export class FlightPhysics {
       postWheelDrop,
       _tPostNormal
     );
+    void sweptClamped;
     const postWaterState = evaluateWaterSurfaceState(
       postCoords.latDeg,
       postCoords.lonDeg,
@@ -2777,53 +2948,72 @@ export class FlightPhysics {
     });
     const qAuthority = aeroMoments.qAuthority;
     const tvcAuthority = Math.max(aeroMoments.effectiveAuthority, rcsBlend.rcsAuthority);
-    const highSpeedStiffening = rcsBlend.rcsActive
+    const rawStiffening = rcsBlend.rcsActive
       ? THREE.MathUtils.lerp(aeroMoments.highSpeedStiffening, 0.92, rcsBlend.rcsBlend)
       : aeroMoments.highSpeedStiffening;
+    const highSpeedStiffening = this.unlimitedLimits ? Math.max(1.0, rawStiffening) : rawStiffening;
 
     // GeoFS-calibrated angular rates scaled by dynamic pressure, TVC, and transonic hinge stiffening
-    const tvcCobraBoost = cobraActive ? 2.15 : tvcActive && iasMs < 200 ? 1.48 : 1.0;
+    const tvcCobraBoost = tvcActive && iasMs < 200 ? 1.48 : 1.0;
+    const unlimitedRateBoost = this.unlimitedLimits ? 1.85 : 1.0;
     const maxPitchRate =
       this.aircraft.baseStats.turnRate *
       (tvcActive ? 0.92 * tvcCobraBoost : 0.72) *
       aeroMult *
       THREE.MathUtils.DEG2RAD *
       tvcAuthority *
-      highSpeedStiffening;
+      highSpeedStiffening *
+      unlimitedRateBoost;
     const maxRollRate =
-      this.aircraft.baseStats.rollRate * 0.62 * aeroMult * THREE.MathUtils.DEG2RAD * tvcAuthority * highSpeedStiffening;
+      this.aircraft.baseStats.rollRate *
+      0.62 *
+      aeroMult *
+      THREE.MathUtils.DEG2RAD *
+      tvcAuthority *
+      highSpeedStiffening *
+      unlimitedRateBoost;
     const maxYawRate =
-      this.aircraft.baseStats.turnRate * (tvcActive ? 0.56 : 0.42) * THREE.MathUtils.DEG2RAD * tvcAuthority;
+      this.aircraft.baseStats.turnRate *
+      (tvcActive ? 0.56 : 0.42) *
+      THREE.MathUtils.DEG2RAD *
+      tvcAuthority *
+      unlimitedRateBoost;
 
     const rawPitchInput = this.smoothedPitch + pitchTrim;
-    const effectiveMaxAoa = cobraActive ? capabilities.cobraMaxAoaDeg : capabilities.maxAoaDeg;
-    const flcsFactor = !this.isOnGround
-      ? computeFlcsPitchLimitFactor(
-          rawPitchInput,
-          this.aoaDeg,
-          this.gForce,
-          sasEnabled,
-          effectiveMaxAoa,
-          maxStructuralG,
-          minStructuralG
-        )
-      : 1.0;
-    let desiredPitchRate = rawPitchInput * maxPitchRate * flcsFactor * this.faultControlMult;
-    if (sasEnabled && !this.isOnGround && this.aoaDeg > effectiveMaxAoa) {
+    const effectiveMaxAoa = capabilities.maxAoaDeg;
+    const flcsFactor =
+      !this.unlimitedLimits && !this.isOnGround
+        ? computeFlcsPitchLimitFactor(
+            rawPitchInput,
+            this.aoaDeg,
+            this.gForce,
+            sasEnabled,
+            effectiveMaxAoa,
+            maxStructuralG,
+            minStructuralG
+          )
+        : 1.0;
+    let desiredPitchRate = rawPitchInput * maxPitchRate * flcsFactor * this.faultControlMult * this.structuralPitchStabScale;
+    if (!this.unlimitedLimits && sasEnabled && !this.isOnGround && !this.structuralForcedTumble && this.aoaDeg > effectiveMaxAoa) {
       // C1-smooth FLCS alpha unloader (zero derivative discontinuity at effectiveMaxAoa prevents chatter)
       const excessAoa = this.aoaDeg - effectiveMaxAoa;
       const unloadWeight = smoothstep01(excessAoa / 3.0);
       desiredPitchRate -= Math.min(0.32, excessAoa * 0.048) * unloadWeight;
     }
     let desiredRollRate =
-      -this.smoothedRoll * maxRollRate * this.faultControlMult + aeroMoments.dihedralRollRateRadS;
-    // Coordinated-turn yaw + natural weathercock stability (C_n_beta) + adverse yaw
-    const coordYaw = sasEnabled && !this.isOnGround ? bankSin * 0.075 * qAuthority : 0;
+      -this.smoothedRoll * maxRollRate * this.faultControlMult + aeroMoments.dihedralRollRateRadS * this.structuralLiftScale;
+    // Coordinated-turn yaw + natural weathercock stability (lost when vertical tail or fuselage fails)
+    const coordYaw = sasEnabled && !this.isOnGround && this.structuralYawStabScale >= 0.5 ? bankSin * 0.075 * qAuthority : 0;
     let desiredYawRate =
-      -this.smoothedYaw * maxYawRate +
+      -this.smoothedYaw * maxYawRate * this.faultControlMult * this.structuralYawStabScale +
       coordYaw +
-      aeroMoments.weathercockYawRateRadS +
+      aeroMoments.weathercockYawRateRadS * this.structuralYawStabScale +
       aeroMoments.adverseYawRateRadS;
+    if (!this.isOnGround && (this.structuralForcedTumble || this.structuralRollBias !== 0 || this.structuralPitchBias !== 0 || this.structuralYawBias !== 0)) {
+      desiredRollRate += this.structuralRollBias * 2.1;
+      desiredPitchRate += this.structuralPitchBias * 1.35;
+      desiredYawRate += this.structuralYawBias * 1.25;
+    }
 
     // Ground Nosewheel Steering (NWS): supports BOTH Q/E rudder AND A/D or touch joystick left/right while taxiing!
     if (this.isOnGround) {
@@ -2978,27 +3168,31 @@ export class FlightPhysics {
       simTimeSec: this.simTimeSec,
       rollCmd: this.smoothedRoll,
       yawCmd: this.smoothedYaw,
+      unlimitedLimits: this.unlimitedLimits,
     });
-    this.angularPitchRate = nextRates.pitchRate;
-    this.angularRollRate = nextRates.rollRate;
-    this.angularYawRate = nextRates.yawRate;
+    this.angularPitchRate = finiteOr(nextRates.pitchRate, 0);
+    this.angularRollRate = finiteOr(nextRates.rollRate, 0);
+    this.angularYawRate = finiteOr(nextRates.yawRate, 0);
 
     if (!this.isOnGround && !rcsBlend.rcsActive) {
       const compDampScale = sasEnabled ? 0.28 : 0.62;
+      const pCap = this.unlimitedLimits ? SAFE_FINITE_MAX_RATE_RAD_S : 6.5;
+      const rCap = this.unlimitedLimits ? SAFE_FINITE_MAX_RATE_RAD_S : 8.5;
+      const yCap = this.unlimitedLimits ? SAFE_FINITE_MAX_RATE_RAD_S : 5.0;
       this.angularPitchRate = THREE.MathUtils.clamp(
-        this.angularPitchRate + _componentAeroOut.pitchDampingAccelRadS2 * compDampScale * clampedDt,
-        -6.5,
-        6.5
+        finiteOr(this.angularPitchRate + _componentAeroOut.pitchDampingAccelRadS2 * compDampScale * clampedDt, 0),
+        -pCap,
+        pCap
       );
       this.angularRollRate = THREE.MathUtils.clamp(
-        this.angularRollRate + _componentAeroOut.rollDampingAccelRadS2 * compDampScale * clampedDt,
-        -8.5,
-        8.5
+        finiteOr(this.angularRollRate + _componentAeroOut.rollDampingAccelRadS2 * compDampScale * clampedDt, 0),
+        -rCap,
+        rCap
       );
       this.angularYawRate = THREE.MathUtils.clamp(
-        this.angularYawRate + _componentAeroOut.yawDampingAccelRadS2 * compDampScale * clampedDt,
-        -5.0,
-        5.0
+        finiteOr(this.angularYawRate + _componentAeroOut.yawDampingAccelRadS2 * compDampScale * clampedDt, 0),
+        -yCap,
+        yCap
       );
     }
 
@@ -3024,15 +3218,24 @@ export class FlightPhysics {
       this.velocity.applyAxisAngle(this.lastGroundNormal, yawDelta);
     }
 
-    // Gentle auto-level tendency only when SAS is on and bank is very small (< 8 deg) and stick is centered
-    if (sasEnabled && !this.isOnGround && !this.levelingActive && Math.abs(this.smoothedRoll) < 0.02 && Math.abs(bankSin) < 0.14) {
+    // Gentle auto-level tendency only when SAS is on, airframe is structurally intact, and bank is small
+    const structurallyIntactForLevel =
+      this.structuralLiftScale >= 0.75 && !this.structuralForcedTumble && Math.abs(this.structuralRollBias) < 0.1;
+    if (
+      sasEnabled &&
+      structurallyIntactForLevel &&
+      !this.isOnGround &&
+      !this.levelingActive &&
+      Math.abs(this.smoothedRoll) < 0.02 &&
+      Math.abs(bankSin) < 0.14
+    ) {
       this.rotation.multiply(_qRot.setFromAxisAngle(_axisLocalZ, bankSin * 0.35 * clampedDt));
       this.rotation.normalize();
     }
 
-    // Smooth gradual wings/horizon leveling triggered by Level Wings button (~46 deg/s calm recovery, Zero-GC)
+    // Smooth gradual wings/horizon leveling triggered by Level Wings button (suppressed when severely damaged)
     if (this.levelingActive) {
-      if (this.isOnGround || Math.abs(rawInputs.pitch) > 0.15 || Math.abs(rawInputs.roll) > 0.15) {
+      if (this.isOnGround || !structurallyIntactForLevel || Math.abs(rawInputs.pitch) > 0.15 || Math.abs(rawInputs.roll) > 0.15) {
         this.levelingActive = false;
       } else {
         _lvlFwd.set(0, 0, -1).applyQuaternion(this.rotation);
@@ -3071,14 +3274,25 @@ export class FlightPhysics {
     _vUp.set(0, 1, 0).applyQuaternion(this.rotation).normalize();
     _vRight.set(1, 0, 0).applyQuaternion(this.rotation).normalize();
 
-    const normalG = liftMag / gravityAccel;
-    const netAccelG = _vTotalAccel.dot(_vUp) / gravityAccel;
-    const maxGDisp = sasEnabled ? maxStructuralG : maxStructuralG + 0.5;
-    const minGDisp = sasEnabled ? minStructuralG : minStructuralG - 0.5;
-    const displayedG = this.isOnGround
+    const normalG = finiteOr(liftMag / gravityAccel, 1.0);
+    const netAccelG = finiteOr(_vTotalAccel.dot(_vUp) / gravityAccel, 0.0);
+    const maxGDisp = this.unlimitedLimits
+      ? SAFE_FINITE_MAX_G
+      : sasEnabled
+      ? maxStructuralG
+      : maxStructuralG + 0.5;
+    const minGDisp = this.unlimitedLimits
+      ? -SAFE_FINITE_MAX_G
+      : sasEnabled
+      ? minStructuralG
+      : minStructuralG - 0.5;
+    const rawDisplayedG = this.isOnGround
       ? 1.0
       : Math.max(minGDisp, Math.min(maxGDisp, normalG * 0.8 + (netAccelG + _vUp.dot(finalEarthUp)) * 0.2));
-    this.gForce = THREE.MathUtils.lerp(this.gForce, displayedG, 1 - Math.exp(-clampedDt / 0.08));
+    this.gForce = finiteOr(
+      THREE.MathUtils.lerp(this.gForce, finiteOr(rawDisplayedG, 1.0), 1 - Math.exp(-clampedDt / 0.08)),
+      1.0
+    );
 
     out.speedKnots = speedKnots;
     out.iasKnots = iasKnots;
@@ -3088,7 +3302,6 @@ export class FlightPhysics {
     out.justSonicBoom = justSonicBoom;
     out.supercruiseActive = supercruiseActive;
     out.tvcActive = tvcActive;
-    out.cobraActive = cobraActive;
     out.scramjetActive = scramjetActive;
     out.turbIntensity = turb.intensity;
     out.isCivilian = isCivilian;
@@ -3453,5 +3666,69 @@ export class FlightPhysics {
     this.skinTempCelsius = Number((computeAtmosphere(3800).temperatureK - 273.15).toFixed(1));
     this.brakeTempRatio = 0;
     this.icingLevel = 0;
+  }
+
+  /**
+   * Cleanly respawn the aircraft at a specified world position and forward direction
+   * (used by procedural terrain runway respawn & Seed regeneration).
+   */
+  public respawnAtWorldPose(
+    worldPos: THREE.Vector3,
+    forwardDir: THREE.Vector3,
+    speedMs: number = 145,
+    groundElevationM: number = 0
+  ) {
+    if (
+      !Number.isFinite(worldPos.x) ||
+      !Number.isFinite(worldPos.y) ||
+      !Number.isFinite(worldPos.z)
+    ) {
+      this.resetPositionAboveEquator();
+      return;
+    }
+    const safeGround = Number.isFinite(groundElevationM) ? groundElevationM : 0;
+    const up = worldPos.clone().normalize();
+    const fwd = forwardDir.clone().addScaledVector(up, -forwardDir.dot(up));
+    if (fwd.lengthSq() < 1e-6) {
+      fwd.set(1, 0, 0).addScaledVector(up, -up.x);
+    }
+    fwd.normalize();
+    const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
+    const negFwd = fwd.clone().negate();
+    const basis = new THREE.Matrix4().makeBasis(right, up, negFwd);
+
+    this.position.copy(worldPos);
+    this.rotation.setFromRotationMatrix(basis).normalize();
+    const safeSpeed = Number.isFinite(speedMs) ? Math.max(0, speedMs) : 145;
+    this.velocity.copy(fwd).multiplyScalar(safeSpeed);
+    this.speedKmh = Math.round(safeSpeed * 3.6);
+    this.altitude = Math.max(safeGround, worldPos.length() - EARTH_RADIUS);
+    this.lastGroundNormal.copy(up);
+    this.lastGroundElevation = safeGround;
+    this.health = this.maxHealth;
+    this.isOnGround = false;
+    this.isOnWater = false;
+    this.waterDepthRatio = 0;
+    this.gearDown = true;
+    this.gearDeployProgress = 1.0;
+    this.flapsLevel = 1;
+    this.wheelBrakes = false;
+    this.gearCompression = 0;
+    this.mainGearCompression = 0;
+    this.noseGearCompression = 0;
+    this.reverseThrustActive = false;
+    this.spoilersDeployed = false;
+    this.groundFlarePitchRad = 0;
+    this.smoothedApPitchDeg = 0;
+    this.apPitchInitialized = false;
+    this.apThrottleTrim = 0;
+    this.airborneSeconds = 2.0;
+    this.lastTouchdownEvent = null;
+    this.lastGroundScrape = null;
+    this.resetFaultConstraints(true);
+    this.levelingActive = false;
+    this.skinTempCelsius = Number(
+      (computeAtmosphere(Math.max(0, this.altitude)).temperatureK - 273.15).toFixed(1)
+    );
   }
 }

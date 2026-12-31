@@ -354,6 +354,18 @@ export function createProceduralEarthTexture(): THREE.CanvasTexture {
   // [BUILTIN-SATELLITE-ISOLATED] Asynchronously upgrade base canvas with global satellite imagery (z=2, 16 CORS tiles)
   // reprojected from Web Mercator to equirectangular coordinates. Respects active A/B mode so custom_api never leaks built-in tiles.
   if (typeof Image !== 'undefined') {
+    let textureDisposed = false;
+    const pendingImages: HTMLImageElement[] = [];
+    texture.addEventListener('dispose', () => {
+      textureDisposed = true;
+      for (const pending of pendingImages) {
+        pending.onload = null;
+        pending.onerror = null;
+        pending.src = '';
+      }
+      pendingImages.length = 0;
+    });
+
     const abMode = loadSatelliteAbMode();
     const zoom = 2;
     const gridCount = 4; // 2^2
@@ -376,7 +388,9 @@ export function createProceduralEarthTexture(): THREE.CanvasTexture {
         if (!route.url) continue;
         const img = new Image();
         img.crossOrigin = 'anonymous';
+        pendingImages.push(img);
         img.onload = () => {
+          if (textureDisposed) return;
           const imgW = img.naturalWidth || 256;
           const imgH = img.naturalHeight || 256;
           const scaleY = imgH / 256;
@@ -388,6 +402,12 @@ export function createProceduralEarthTexture(): THREE.CanvasTexture {
             ctx.drawImage(img, 0, sy, imgW, 1, destX, py, tileColsWidth, 1);
           }
           texture.needsUpdate = true;
+          const idx = pendingImages.indexOf(img);
+          if (idx !== -1) pendingImages.splice(idx, 1);
+        };
+        img.onerror = () => {
+          const idx = pendingImages.indexOf(img);
+          if (idx !== -1) pendingImages.splice(idx, 1);
         };
         img.src = route.url;
       }

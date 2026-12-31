@@ -708,7 +708,7 @@ export function computeLeadTurnDistanceMeters(
   options?: { anticipationMult?: number; maxLeadMeters?: number }
 ): number {
   const v = Math.max(45, groundSpeedMs);
-  const bankRad = Math.max(12, Math.min(50, maxBankDeg)) * DEG2RAD;
+  const bankRad = Math.max(12, Math.min(78, maxBankDeg)) * DEG2RAD;
   const turnRadiusM = (v * v) / (GRAVITY_MS2 * Math.tan(bankRad));
   const absDeltaRad = Math.abs(signedAngleDiffDeg(outgoingTrackDeg, incomingTrackDeg)) * DEG2RAD;
   if (absDeltaRad < 0.03) return 750;
@@ -1183,6 +1183,7 @@ export interface AutonomousGuidanceCommand {
 
 export interface AutonomousGuidanceOptions {
   aircraftId?: string;
+  unlimitedLimits?: boolean;
 }
 
 export interface AutopilotOverrideDecision {
@@ -1254,7 +1255,16 @@ export function computeAutonomousGuidance(
   plan: AiFlightPlan,
   options?: AutonomousGuidanceOptions
 ): AutonomousGuidanceCommand {
-  const env = getAutopilotEnvelope(options?.aircraftId);
+  const baseEnv = getAutopilotEnvelope(options?.aircraftId);
+  const unlimitedLimits = Boolean(options?.unlimitedLimits);
+  const env = unlimitedLimits
+    ? {
+        ...baseEnv,
+        maxBankDeg: Math.max(baseEnv.maxBankDeg, 75),
+        maxClimbPitchDeg: Math.max(baseEnv.maxClimbPitchDeg, 45),
+        maxDescentPitchDeg: Math.min(baseEnv.maxDescentPitchDeg, -35),
+      }
+    : baseEnv;
   const wps = plan.waypoints;
   if (!wps || wps.length === 0) {
     return {
@@ -1774,10 +1784,11 @@ export function computeAutonomousGuidance(
   targetAlt = Math.max(targetAlt, enrouteTerrainFloor);
 
   // High-altitude thin-air bank limit tapering (> 16 km) keeps stratospheric/suborbital turns smooth
-  const highAltBankCap =
-    state.altitudeMeters > 16000
-      ? Math.max(22, env.maxBankDeg - (state.altitudeMeters - 16000) / 2200)
-      : env.maxBankDeg;
+  const highAltBankCap = unlimitedLimits
+    ? env.maxBankDeg
+    : state.altitudeMeters > 16000
+    ? Math.max(22, env.maxBankDeg - (state.altitudeMeters - 16000) / 2200)
+    : env.maxBankDeg;
 
   const speedExcess = Math.max(iasKnots - targetSpd, tasKnots - targetSpd);
   const wantAirbrake =

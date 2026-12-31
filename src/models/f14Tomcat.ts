@@ -767,10 +767,15 @@ export function buildF14TomcatMesh(
 
   group.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
+      if (obj.userData.noShadow || obj.name.startsWith('aircraft_landing_light_cone')) {
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+        return;
+      }
       const mat = obj.material as THREE.Material;
       if (!(mat instanceof THREE.ShaderMaterial) && (!mat.transparent || mat === canopyMat)) {
         obj.castShadow = true;
-        obj.receiveShadow = true;
+        obj.receiveShadow = !obj.userData.disableSelfShadow && mat !== canopyMat;
       }
     }
   });

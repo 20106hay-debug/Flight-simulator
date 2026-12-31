@@ -55,6 +55,33 @@ export const BOOT_FLIGHT_TIPS: readonly string[] = [
   '背景串流：全球公開衛星圖磚、高程 DEM 與 3D 建築於背景非同步載入，免金鑰即可全球機場起降',
 ];
 
+/**
+ * 20 authentic Traditional Chinese aviation & aerospace trivia facts displayed
+ * on the boot/loading splash without numeric counters.
+ */
+export const BOOT_AVIATION_TRIVIA: readonly string[] = [
+  '穿過音障時的白色圓錐雲並不是「音爆本身」，而是局部氣流急劇降壓冷卻形成的普朗特－格勞厄脫凝結雲錐。',
+  '超音速巡航（Supercruise）指的是戰機不必開啟耗油的後燃器，就能長期維持超過音速的飛行速度，代表機型如 F-22 與協和號。',
+  'SR-71 黑鳥偵察機在地面時刻意保留鈦合金蒙皮伸縮縫，因此停在停機坪會輕微漏油，直到 3 馬赫氣動加熱膨脹後才會完全密封。',
+  '美國 X-15 火箭試驗機曾創下 6.72 馬赫（時速超過 7,200 公里）與 107.9 公里的飛行紀錄，其飛行員獲頒宇航員之翼勳章。',
+  '概念中的高超音速飛行器 SR-72 採用渦輪與超燃衝壓複合循環引擎，目標是在高空突破 6 馬赫並於一小時內飛越各大洲。',
+  '協和號超音速客機在 2 馬赫巡航時，機體受空氣摩擦高溫加熱，整架飛機的長度會比在地面上拉長約 15 至 25 公分。',
+  '飛機貼近跑道或海面（高度小於翼展）時會進入「地面效應」，翼尖渦流被地面抑制使阻力降低、升力增加，降落時容易飄浮滑行。',
+  '高空結冰不一定只發生在暴風雪裡，只要飛進 -15°C 至 0°C 的過冷水滴雲層，幾分鐘內機翼前緣就可能結出改變氣動外型的厚冰。',
+  '噴射尾焰中一格格發亮的「馬赫鑽石」，是超音速廢氣與外界氣壓不平衡，在噴口後方反覆產生膨脹波與斜激波所形成的駐波光環。',
+  'F-16 與 F/A-18 的機翼前緣「邊條（LEX）」能在大迎角飛行時拉出穩定渦流，延緩機翼氣流分離，讓戰機維持高機動性。',
+  '早期噴射機的機身在跨音速區阻力暴增，工程師發現把機身中段「收腰」成可樂瓶形狀（面積律），竟能大幅減少波阻。',
+  '戰機的「失速」與飛得慢沒有絕對關係，真正原因是機翼迎角過大導致氣流剝離；即使時速 800 公里，只要迎角超過臨界值同樣會失速。',
+  '向量推力（TVC）噴口能直接偏轉引擎廢氣方向，使戰機在速度極低、傳統尾翼幾乎失去效用的情況下，依然能靈活控制俯仰與偏航。',
+  '飛翼轟炸機（如 B-2）沒有垂直尾翼，只能靠翼尖兩側可開合的「阻力方向舵」與飛控電腦每秒數百次的微調，才能穩定直線飛行。',
+  '高空中越往平流層攀升空氣越稀薄，真實空速（TAS）可能已經很高，但儀表空速（IAS）仍偏低，這正是「棺材角」操作的挑戰所在。',
+  '民航客機降落後開啟的「反推力」其實只改變旁通冷氣流的噴射方向，並不會讓渦輪引擎本身倒轉。',
+  '後燃器（加力燃燒室）直接將燃油噴入高溫廢氣中二次燃燒，能瞬間提升約 40% 至 60% 的推力，但耗油量也會倍增數倍。',
+  'X-15 在超過 50 公里高的稀薄大氣邊緣幾乎沒有空氣舵效，必須仰賴機鼻與翼尖的冷氮氣反應控制推進器（RCS）維持姿態。',
+  '所謂航空「黑盒子」其實是鮮豔的國際橘紅色，外殼還附有反光條，目的是在墜毀現場或深海中能被搜救人員第一眼辨識出來。',
+  '對流層頂的高度隨緯度變化，赤道附近可達 17 公里而兩極僅約 8 公里；客機通常巡航於平流層底部，以避開多數雷雨對流雲。',
+];
+
 export function advanceBootMilestone(
   currentPercent: number,
   nextPercent: number
@@ -124,6 +151,36 @@ export function pickNextNonRepeatingTip(
   const clampedRand = Math.max(0, Math.min(0.999999999, randomValue));
   const offset = 1 + Math.floor(clampedRand * (totalTips - 1));
   return (safeCurrent + offset) % totalTips;
+}
+
+/**
+ * Generates a shuffled index cycle covering every tip once without repeating,
+ * and avoiding placing `avoidFirstIndex` at index 0 across cycle boundaries.
+ */
+export function createNonRepeatingTipDeck(
+  totalTips: number,
+  avoidFirstIndex: number = -1,
+  rng: () => number = Math.random
+): number[] {
+  const n = Math.max(0, Math.floor(totalTips));
+  if (n === 0) return [];
+  if (n === 1) return [0];
+
+  const deck = Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i--) {
+    const r = Math.max(0, Math.min(0.999999999, rng()));
+    const j = Math.floor(r * (i + 1));
+    const tmp = deck[i];
+    deck[i] = deck[j];
+    deck[j] = tmp;
+  }
+  if (deck[0] === avoidFirstIndex) {
+    const swapIdx = 1 + Math.floor(Math.max(0, Math.min(0.999999999, rng())) * (n - 1));
+    const tmp = deck[0];
+    deck[0] = deck[swapIdx];
+    deck[swapIdx] = tmp;
+  }
+  return deck;
 }
 
 export interface BootSmoothnessGateOptions {

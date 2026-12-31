@@ -946,6 +946,7 @@ export interface PropulsionThrustParams {
   scramjetMinMach: number;
   maxMach: number;
   hasRocketEngine?: boolean;
+  unlimitedLimits?: boolean;
 }
 
 /**
@@ -971,6 +972,7 @@ export function computePropulsionThrustFactor(params: PropulsionThrustParams): {
     scramjetMinMach,
     maxMach,
     hasRocketEngine = false,
+    unlimitedLimits = false,
   } = params;
 
   if (hasRocketEngine) {
@@ -984,11 +986,13 @@ export function computePropulsionThrustFactor(params: PropulsionThrustParams): {
     const vacuumExpansion = 1.0 + 0.14 * smoothstep01((1.0 - clamp(densityRatio, 0, 1)) / 0.92);
     const rocketMaxGov = Math.max(5.5, maxMach - 0.14);
     const machGovernor =
-      mach > rocketMaxGov ? Math.max(0.02, 1.0 - (mach - rocketMaxGov) * 3.8) : 1.0;
+      !unlimitedLimits && mach > rocketMaxGov
+        ? Math.max(0.02, 1.0 - (mach - rocketMaxGov) * 3.8)
+        : 1.0;
 
     return {
-      throttleFactor,
-      densityAndMachMult: vacuumExpansion * machGovernor,
+      throttleFactor: Number.isFinite(throttleFactor) ? throttleFactor : 0,
+      densityAndMachMult: Number.isFinite(vacuumExpansion * machGovernor) ? vacuumExpansion * machGovernor : 1.0,
       supercruiseMult: 1.0,
       scramjetMult: 1.0,
     };
@@ -1011,7 +1015,8 @@ export function computePropulsionThrustFactor(params: PropulsionThrustParams): {
   if (supercruiseMach > 1.0 && !isAfterburner && smoothedThrottle >= 0.72) {
     const dryBoost = 1.0 + 0.34 * clamp((mach - 0.75) / 0.55, 0, 1);
     const scFloor = supercruiseMach - 0.08;
-    const scGovernor = mach > scFloor ? Math.max(0.24, 1.0 - (mach - scFloor) * 3.8) : 1.0;
+    const scGovernor =
+      !unlimitedLimits && mach > scFloor ? Math.max(0.24, 1.0 - (mach - scFloor) * 3.8) : 1.0;
     supercruiseMult = dryBoost * scGovernor;
   }
 
@@ -1021,13 +1026,16 @@ export function computePropulsionThrustFactor(params: PropulsionThrustParams): {
     ? 1.0 + 1.45 * Math.min(1, (mach - scramjetMinMach) / 1.2)
     : 1.0;
   const scramjetGovernor =
-    scramjetActive && mach > scramMaxGov ? Math.max(0.02, 1.0 - (mach - scramMaxGov) * 4.5) : 1.0;
+    !unlimitedLimits && scramjetActive && mach > scramMaxGov
+      ? Math.max(0.02, 1.0 - (mach - scramMaxGov) * 4.5)
+      : 1.0;
 
+  const scMult = scramjetBoost * scramjetGovernor;
   return {
-    throttleFactor,
-    densityAndMachMult,
-    supercruiseMult,
-    scramjetMult: scramjetBoost * scramjetGovernor,
+    throttleFactor: Number.isFinite(throttleFactor) ? throttleFactor : 0,
+    densityAndMachMult: Number.isFinite(densityAndMachMult) ? densityAndMachMult : 1.0,
+    supercruiseMult: Number.isFinite(supercruiseMult) ? supercruiseMult : 1.0,
+    scramjetMult: Number.isFinite(scMult) ? scMult : 1.0,
   };
 }
 
@@ -1054,6 +1062,7 @@ export interface RigidBodyAngularStepParams {
   simTimeSec: number;
   rollCmd: number;
   yawCmd: number;
+  unlimitedLimits?: boolean;
 }
 
 /**
@@ -1090,6 +1099,7 @@ export function stepRigidBodyAngularRates(params: RigidBodyAngularStepParams): {
     simTimeSec,
     rollCmd,
     yawCmd,
+    unlimitedLimits = false,
   } = params;
 
   const Iyy = Math.max(0.4, polar.inertiaAxes.pitch);
@@ -1148,10 +1158,13 @@ export function stepRigidBodyAngularRates(params: RigidBodyAngularStepParams): {
     }
   }
 
+  const pCap = unlimitedLimits ? 18.0 : 6.5;
+  const rCap = unlimitedLimits ? 18.0 : 8.5;
+  const yCap = unlimitedLimits ? 18.0 : 5.0;
   return {
-    pitchRate: clamp(nextP, -6.5, 6.5),
-    rollRate: clamp(nextR, -8.5, 8.5),
-    yawRate: clamp(nextY, -5.0, 5.0),
+    pitchRate: Number.isFinite(nextP) ? clamp(nextP, -pCap, pCap) : 0,
+    rollRate: Number.isFinite(nextR) ? clamp(nextR, -rCap, rCap) : 0,
+    yawRate: Number.isFinite(nextY) ? clamp(nextY, -yCap, yCap) : 0,
   };
 }
 

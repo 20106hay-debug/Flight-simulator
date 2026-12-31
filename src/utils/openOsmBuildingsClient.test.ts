@@ -22,10 +22,10 @@ test('parseOverpassBuildingsPayload extracts building height/levels/bounds and f
             'building:colour': '#9fb8cc',
           },
         },
-        // Levels-only mid-rise building
+        // Levels-only mid-rise building on Taipei land (outside RCSS 0m flatten zone)
         {
           id: 102,
-          center: { lat: 25.04, lon: 121.55 },
+          center: { lat: 25.03, lon: 121.562 },
           tags: {
             'building:levels': '25',
           },
@@ -36,6 +36,14 @@ test('parseOverpassBuildingsPayload extracts building height/levels/bounds and f
           center: { lat: rctp.lat, lon: rctp.lon },
           tags: {
             height: '95',
+          },
+        },
+        // Ocean / Victoria Harbour shipping channel obstacle -> must be filtered out
+        {
+          id: 104,
+          center: { lat: 22.2902, lon: 114.170 },
+          tags: {
+            height: '120',
           },
         },
       ],

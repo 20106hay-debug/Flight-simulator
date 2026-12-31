@@ -172,3 +172,99 @@ test('FlightDataRecorder records and interpolates airDensityRatio, thermal glow,
   assert.ok(Math.abs(mid.rcsYaw - 0.30) < 1e-4);
 });
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { evaluateFlightDebrief } from './flightDataRecorder';
+
+test('FlightDataRecorder tracks lifetime session peaks beyond 60s rollover, grades touchdowns S-D, and clears cleanly', () => {
+  const fdr = new FlightDataRecorder(60, 0.05);
+  assert.ok(fdr.getEstimatedMemoryBytes() < 1024 * 1024, '60s FDR ring buffer must stay under 1 MB');
+
+  const frame = createEmptyFdrFrame();
+  // Peak occurs early at t=5s (will roll out of the 60s replay buffer by t=80s!)
+  frame.mach = 2.4;
+  frame.speedKnots = 1350;
+  frame.gForce = 8.4;
+  frame.altitudeMeters = 18500;
+  fdr.record(5.0, frame);
+
+  // Subsequent cruise fills and evicts t=5s from the ring
+  frame.mach = 0.65;
+  frame.speedKnots = 320;
+  frame.gForce = 1.0;
+  frame.altitudeMeters = 1200;
+  for (let t = 6; t <= 80; t += 0.5) {
+    fdr.record(t, frame);
+  }
+  fdr.recordTouchdown(-95);
+
+  const peaks = fdr.getSessionPeaks();
+  assert.ok(Math.abs(peaks.peakMach - 2.4) < 1e-3);
+  assert.equal(peaks.peakSpeedKnots, 1350);
+  assert.ok(Math.abs(peaks.peakG - 8.4) < 1e-3);
+  assert.equal(peaks.lastTouchdownVsiFpm, -95);
+  assert.ok(peaks.sessionDurationSec >= 74.9);
+
+  const sReport = fdr.buildDebriefReport({ maxSafeG: 9.0 });
+  assert.equal(sReport.grade, 'S');
+  assert.ok(sReport.score >= 93);
+  assert.equal(sReport.touchdownVsiFpm, -95);
+  assert.ok(sReport.advice.length >= 1);
+
+  const hardReport = evaluateFlightDebrief({
+    touchdownVsiFpm: -680,
+    peakSpeedKnots: 420,
+    peakMach: 0.7,
+    peakG: 10.6,
+    maxAltitudeM: 3000,
+    durationSec: 120,
+    maxSafeG: 9.0,
+  });
+  assert.equal(hardReport.grade, 'D');
+  assert.ok(hardReport.advice.some((t) => t.includes('重著陸')));
+  assert.ok(hardReport.advice.some((t) => t.includes('過載')));
+
+  const faultSavedReport = evaluateFlightDebrief({
+    touchdownVsiFpm: -280,
+    peakSpeedKnots: 310,
+    peakMach: 0.55,
+    peakG: 3.1,
+    maxAltitudeM: 2200,
+    durationSec: 95,
+    hasActiveFault: true,
+  });
+  assert.equal(faultSavedReport.grade, 'A');
+  assert.ok(faultSavedReport.advice.some((t) => t.includes('全面維修')));
+
+  // Clear must zero ring buffer & lifetime peaks
+  fdr.clear();
+  assert.equal(fdr.getFrameCount(), 0);
+  assert.equal(fdr.getDurationSec(), 0);
+  const resetPeaks = fdr.getSessionPeaks();
+  assert.equal(resetPeaks.peakMach, 0);
+  assert.equal(resetPeaks.peakSpeedKnots, 0);
+  assert.equal(resetPeaks.peakG, 1);
+  assert.equal(resetPeaks.lastTouchdownVsiFpm, null);
+});
+
+test('Phase 9 convergence invariants: no duplicate tile switch, image dispose guard, and safe FDR replay release', () => {
+  const projSrc = fs.readFileSync(path.resolve('src/utils/satelliteProjection.ts'), 'utf8');
+  assert.ok(!projSrc.includes('getOpenMapTileUrl'), 'redundant multi-provider switch must be removed');
+  assert.ok(projSrc.includes('getArcGisSatelliteTileUrl'));
+
+  const abSrc = fs.readFileSync(path.resolve('src/utils/satelliteAbBenchmark.ts'), 'utf8');
+  assert.ok(abSrc.includes('VITE_CUSTOM_SATELLITE_TILE_URL'));
+  assert.ok(abSrc.includes('VITE_CUSTOM_SATELLITE_API_KEY'));
+  assert.ok(abSrc.includes('canIsolateBuiltin'));
+
+  const earthSrc = fs.readFileSync(path.resolve('src/models/earthAtmosphere.ts'), 'utf8');
+  assert.ok(earthSrc.includes("texture.addEventListener('dispose'"));
+
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(!appSrc.includes('useRef<FlightDataRecorder>(new FlightDataRecorder'));
+  assert.ok(appSrc.includes('setFdrTelemetrySeries([])'));
+  assert.ok(appSrc.includes('earthTexture.dispose()'));
+  assert.ok(appSrc.includes('hudNoticeTimerRef.current !== null'));
+});
+
+

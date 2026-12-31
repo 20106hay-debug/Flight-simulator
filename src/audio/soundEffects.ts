@@ -84,6 +84,7 @@ export interface FlightAlertEvalInput {
   maxSpeedKmh: number;
   gForce: number;
   maxSafeG: number;
+  unlimitedLimits?: boolean;
 }
 
 export interface FlightAlertState {
@@ -103,9 +104,11 @@ export function computeFlightAlertState(input: FlightAlertEvalInput): FlightAler
   const maxSpeedKmh = Math.max(250, Number.isFinite(input.maxSpeedKmh) ? input.maxSpeedKmh : 2200);
   const machRatio = Math.max(0, Number.isFinite(input.mach) ? input.mach : 0) / maxMach;
   const speedRatio = Math.max(0, Number.isFinite(input.speedKmh) ? input.speedKmh : 0) / maxSpeedKmh;
-  const overspeedActive = machRatio > 1.03 || speedRatio > 1.04;
+  const overspeedActive = input.unlimitedLimits ? false : machRatio > 1.03 || speedRatio > 1.04;
   const maxSafeG = Math.max(2.3, Number.isFinite(input.maxSafeG) ? input.maxSafeG : 9.0);
-  const highGActive = (Number.isFinite(input.gForce) ? input.gForce : 1.0) > maxSafeG * 0.92;
+  const highGActive = input.unlimitedLimits
+    ? false
+    : (Number.isFinite(input.gForce) ? input.gForce : 1.0) > maxSafeG * 0.92;
   return {
     stallActive: Boolean(input.isStalled),
     stallProximity,
@@ -1011,9 +1014,13 @@ class SoundEngine {
     }
   }
 
-  public setGForceFeedback(gForce: number, maxSafeG: number = 9.0) {
+  public setGForceFeedback(gForce: number, maxSafeG: number = 9.0, unlimitedLimits: boolean = false) {
     if (!this.initialized || !this.ctx || this.isMuted) return;
     const now = this.ctx.currentTime;
+    if (unlimitedLimits) {
+      this.gLocGain?.gain.setTargetAtTime(0.0, now, 0.04);
+      return;
+    }
     if (gForce > 7.0) {
       const intensity = Math.min(1.0, (gForce - 7.0) / 2.0);
       const breathEnv = Math.pow(0.5 + 0.5 * Math.sin(now * 8.8), 1.8);
@@ -1472,6 +1479,53 @@ class SoundEngine {
       gain.connect(out);
       osc.start(now);
       osc.stop(now + 0.22);
+    } catch {}
+  }
+  public playStructuralImpact(intensity: number = 0.7, isBreakup: boolean = false) {
+    const out = this.getOutputNode(true);
+    if (!this.ctx || !out || this.isMuted || this.ctx.state !== 'running') return;
+    try {
+      const now = this.ctx.currentTime;
+      const amp = clamp(intensity, 0.2, 1.0);
+
+      // Low structural hull thud
+      const thud = this.ctx.createOscillator();
+      const thudGain = this.ctx.createGain();
+      thud.type = isBreakup ? 'sawtooth' : 'triangle';
+      thud.frequency.setValueAtTime(isBreakup ? 132 : 98, now);
+      thud.frequency.exponentialRampToValueAtTime(isBreakup ? 24 : 34, now + (isBreakup ? 0.36 : 0.18));
+      thudGain.gain.setValueAtTime((isBreakup ? 0.34 : 0.22) * amp, now);
+      thudGain.gain.exponentialRampToValueAtTime(0.001, now + (isBreakup ? 0.42 : 0.2));
+      thud.connect(thudGain);
+      thudGain.connect(out);
+      thud.start(now);
+      thud.stop(now + (isBreakup ? 0.44 : 0.22));
+
+      // Metallic crunch / shearing burst
+      const dur = isBreakup ? 0.44 : 0.18;
+      const len = Math.floor(this.ctx.sampleRate * dur);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const t = i / this.ctx.sampleRate;
+        const env = Math.exp(-t / (isBreakup ? 0.16 : 0.065));
+        const mod = isBreakup ? 0.7 + 0.3 * Math.sin(t * 95) : 1.0;
+        ch[i] = (Math.random() * 2 - 1) * env * mod;
+      }
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buf;
+      const filt = this.ctx.createBiquadFilter();
+      filt.type = 'bandpass';
+      filt.frequency.setValueAtTime(isBreakup ? 1280 : 680, now);
+      filt.frequency.exponentialRampToValueAtTime(isBreakup ? 310 : 280, now + dur);
+      filt.Q.setValueAtTime(isBreakup ? 2.1 : 1.4, now);
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime((isBreakup ? 0.36 : 0.22) * amp, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      noise.connect(filt);
+      filt.connect(nGain);
+      nGain.connect(out);
+      noise.start(now);
     } catch {}
   }
 }

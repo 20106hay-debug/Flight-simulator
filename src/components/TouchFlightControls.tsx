@@ -58,6 +58,8 @@ interface TouchFlightControlsProps {
   faultSnapshot?: FaultSystemSnapshot | null;
   onToggleFault?: (key: keyof FaultToggles) => void;
   onRepairAll?: () => void;
+  unlimitedLimits?: boolean;
+  onToggleUnlimitedLimits?: () => void;
   thermalTelemetry?: {
     mach: number;
     skinTempCelsius: number;
@@ -108,8 +110,6 @@ interface TouchFlightControlsProps {
   isReplayActive: boolean;
   onOpenReplay: () => void;
   aircraftId?: string;
-  cobraMode?: boolean;
-  onToggleCobra?: () => void;
   reverseThrustActive?: boolean;
   onToggleReverseThrust?: () => void;
   isMinimapOpen?: boolean;
@@ -190,8 +190,6 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   isReplayActive,
   onOpenReplay,
   aircraftId = 'f16',
-  cobraMode = false,
-  onToggleCobra,
   reverseThrustActive = false,
   onToggleReverseThrust,
   isMinimapOpen = false,
@@ -216,6 +214,8 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   faultSnapshot = null,
   onToggleFault,
   onRepairAll,
+  unlimitedLimits = true,
+  onToggleUnlimitedLimits,
   thermalTelemetry = null,
 }) => {
   const abSnapshot: SatelliteAbBenchmarkSnapshot = useMemo(() => {
@@ -282,10 +282,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   const [throttleVal, setThrottleVal] = useState(throttleValue);
   const [isDraggingThrottle, setIsDraggingThrottle] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [desktopPreviewMenuOpen, setDesktopPreviewMenuOpen] = useState(false);
-  const [desktopQualityMenuOpen, setDesktopQualityMenuOpen] = useState(false);
   const [desktopFaultMenuOpen, setDesktopFaultMenuOpen] = useState(false);
-  const [devicePreviewPreset, setDevicePreviewPreset] = useState<TouchDevicePresetId>('auto');
   const [viewportMetrics, setViewportMetrics] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
     height: typeof window !== 'undefined' ? window.innerHeight : 720,
@@ -327,13 +324,13 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
   const layoutMetrics = useMemo(
     () =>
       computeTouchLayoutMetrics({
-        presetId: devicePreviewPreset,
+        presetId: 'auto',
         viewportWidth: viewportMetrics.width,
         viewportHeight: viewportMetrics.height,
         safeArea: viewportMetrics.safeArea,
         hasCoarsePointer: viewportMetrics.hasCoarsePointer,
       }),
-    [devicePreviewPreset, viewportMetrics]
+    [viewportMetrics]
   );
 
   const activeDeviceKind = layoutMetrics.deviceKind;
@@ -359,11 +356,6 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
     [onInputsChange]
   );
 
-  const handleSelectDevicePreview = useCallback((nextId: TouchDevicePresetId) => {
-    setDevicePreviewPreset(nextId);
-    setDesktopPreviewMenuOpen(false);
-    setDesktopQualityMenuOpen(false);
-  }, []);
 
   const fireButtonAction = (e: React.PointerEvent<HTMLButtonElement>, action: () => void) => {
     e.preventDefault();
@@ -828,25 +820,6 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
         }
       >
         {/* Active Simulated Device Preview Banner */}
-        {layoutMetrics.isSimulated && (
-          <div
-            data-testid="device-preview-banner"
-            onPointerDown={(e) => e.stopPropagation()}
-            className="absolute top-2 left-1/2 -translate-x-1/2 z-40 pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-950/92 border border-cyan-400/75 text-[10px] font-bold text-cyan-200 shadow-lg whitespace-nowrap"
-          >
-            <Smartphone className="w-3 h-3 text-cyan-400 shrink-0" />
-            <span>
-              預覽: {activePresetMeta.label} ({activePresetMeta.aspectLabel})
-            </span>
-            <button
-              data-testid="device-preview-exit-btn"
-              onClick={() => handleSelectDevicePreview('auto')}
-              className="ml-1 px-1.5 py-0.5 rounded bg-cyan-400 text-slate-950 text-[9px] font-black hover:bg-cyan-300 active:scale-95"
-            >
-              恢復自動
-            </button>
-          </div>
-        )}
 
         {/* Mobile / Tablet / Preview Compact Flight Bar + Anchored "更多" Popover (Flush Bottom Center) */}
         <div
@@ -867,278 +840,56 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 isMindOne ? 'w-[292px] p-2 gap-1.5' : 'w-[320px] p-2.5 gap-2'
               } max-w-[90vw] max-h-[calc(100dvh-108px)] overflow-y-auto bg-black/92 border border-emerald-500/50 rounded-xl shadow-2xl flex flex-col`}
             >
-              {/* Multi-Device Layout Preview Switcher */}
-              <div
-                data-testid="device-preview-switcher-mobile"
-                className="p-1.5 rounded-lg bg-slate-950/90 border border-cyan-500/40 flex flex-col gap-1"
-              >
-                <div className="flex items-center justify-between text-[10px] font-bold text-cyan-300">
-                  <span className="flex items-center gap-1">
-                    <Smartphone className="w-3 h-3 shrink-0" />
-                    <span>裝置佈局預覽</span>
-                  </span>
-                  <span className="text-[9px] text-emerald-300/90">
-                    目前: {activePresetMeta.shortLabel}
-                  </span>
-                </div>
-                <div className="grid grid-cols-5 gap-1">
-                  {TOUCH_DEVICE_PRESETS.map((preset) => {
-                    const isSelected = devicePreviewPreset === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        data-testid={`device-preset-btn-${preset.id}`}
-                        onPointerDown={(e) => fireButtonAction(e, () => handleSelectDevicePreview(preset.id))}
-                        title={preset.description}
-                        className={`min-h-[26px] px-1 py-0.5 rounded text-[9px] font-bold border truncate ${
-                          isSelected
-                            ? 'bg-cyan-400 text-slate-950 border-cyan-200'
-                            : 'bg-zinc-900 text-cyan-200 border-cyan-500/30'
-                        }`}
-                      >
-                        {preset.shortLabel}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Quality Preset Selector (AUTO / LOW / MED / HIGH) + Live Map Diagnostics */}
-              <div
-                data-testid="quality-settings-mobile"
-                className="p-1.5 rounded-lg bg-slate-950/90 border border-emerald-500/40 flex flex-col gap-1.5"
-              >
-                <div className="flex items-center justify-between text-[10px] font-bold text-emerald-300">
-                  <span className="flex items-center gap-1">
-                    <SlidersHorizontal className="w-3 h-3 shrink-0" />
-                    <span>畫質設定</span>
-                  </span>
-                  <span
-                    data-testid="quality-effective-status-mobile"
-                    className="text-[9px] text-amber-300 font-mono"
-                  >
-                    {qualityMode === 'auto'
-                      ? `AUTO -> ${effectiveQualityLevel}`
-                      : `手動 · ${effectiveQualityLevel}`}
-                  </span>
-                </div>
-                <div className="grid grid-cols-4 gap-1">
-                  {(
-                    [
-                      { id: 'auto', label: 'AUTO' },
-                      { id: 'low', label: 'LOW' },
-                      { id: 'med', label: 'MED' },
-                      { id: 'high', label: 'HIGH' },
-                    ] as { id: QualitySettingMode; label: string }[]
-                  ).map((opt) => {
-                    const isSelected = qualityMode === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        data-testid={`quality-btn-${opt.id}`}
-                        onPointerDown={(e) =>
-                          fireButtonAction(e, () => onSelectQualityMode?.(opt.id))
-                        }
-                        className={`min-h-[26px] px-1 py-0.5 rounded text-[9px] font-bold border transition-colors ${
-                          isSelected
-                            ? 'bg-emerald-400 text-slate-950 border-emerald-200'
-                            : 'bg-zinc-900 text-emerald-200 border-emerald-500/35'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
+              {/* Flight & Camera Actions Only (Quality / Audio / Anti-Ice / Unlimited Limits / Diagnostics / Tutorial moved to top-right Settings) */}
+              {faultSnapshot && onToggleFault && onRepairAll && (
                 <div
-                  data-testid="map-diagnostics-mobile"
-                  className="px-1.5 py-1 rounded bg-black/70 border border-emerald-500/25 text-[9px] text-zinc-300 font-mono grid grid-cols-2 gap-x-2 gap-y-0.5"
+                  data-testid="mobile-fault-controls"
+                  className="p-1.5 rounded-lg bg-slate-950/90 border border-amber-500/35 space-y-1 text-[9px] font-mono"
                 >
-                  <div className="flex items-center gap-1 col-span-2 text-cyan-300 font-bold">
-                    <Activity className="w-2.5 h-2.5 shrink-0" />
-                    <span>地圖用量與耗時診斷</span>
-                  </div>
-                  <span className="truncate">
-                    網格: {mapDiagnostics?.activeMeshCount ?? 50}塊 (內
-                    {mapDiagnostics?.innerMeshCount ?? 25}/外
-                    {mapDiagnostics?.outerMeshCount ?? 25})
-                  </span>
-                  <span className="truncate text-right tabular-nums">
-                    快取: {mapDiagnostics?.cachedTiles ?? 0}/
-                    {mapDiagnostics?.maxCacheSize ?? 80} (載:
-                    {mapDiagnostics?.pendingTileLoads ?? 0})
-                  </span>
-                  <span className="truncate tabular-nums text-amber-300">
-                    耗時: {(mapDiagnostics?.updateDurationMs ?? 0).toFixed(2)}ms (
-                    {(mapDiagnostics?.updateTimeRatioPct ?? 0).toFixed(1)}%)
-                  </span>
-                  <span className="truncate text-right tabular-nums text-emerald-300">
-                    {(mapDiagnostics?.throttledFramesCount ?? 0) > 0
-                      ? '位移節流生效'
-                      : '節流就緒'}{' '}
-                    · 清:{mapDiagnostics?.evictedOutOfRangeCount ?? 0}張
-                  </span>
-                  {mapDiagnostics?.recentLogs && mapDiagnostics.recentLogs.length > 0 && (
-                    <span className="col-span-2 truncate text-[8px] text-zinc-400">
-                      日誌: {mapDiagnostics.recentLogs[mapDiagnostics.recentLogs.length - 1]}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-amber-300 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                      <span>故障模擬與維修</span>
                     </span>
-                  )}
-                </div>
-                <div
-                  data-testid="satellite-ab-panel-mobile"
-                  className="px-1.5 py-1.5 rounded bg-black/75 border border-sky-500/30 text-[9px] font-mono text-zinc-200 flex flex-col gap-1"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-sky-300 font-bold">衛星圖磚 A/B 實測</span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        data-testid="ab-mode-builtin-mobile"
-                        onPointerDown={(e) =>
-                          fireButtonAction(e, () => onSelectSatelliteAbMode?.('builtin'))
-                        }
-                        className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${
-                          abSnapshot.activeMode === 'builtin'
-                            ? 'bg-sky-400 text-slate-950 border-sky-200'
-                            : 'bg-zinc-900 text-sky-200 border-sky-500/35'
-                        }`}
-                      >
-                        內建衛星
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="ab-mode-custom-mobile"
-                        onPointerDown={(e) =>
-                          fireButtonAction(e, () => onSelectSatelliteAbMode?.('custom_api'))
-                        }
-                        className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${
-                          abSnapshot.activeMode === 'custom_api'
-                            ? 'bg-amber-400 text-slate-950 border-amber-200'
-                            : 'bg-zinc-900 text-amber-200 border-amber-500/35'
-                        }`}
-                      >
-                        自申請 API
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="ab-reset-mobile"
-                        onPointerDown={(e) =>
-                          fireButtonAction(e, () => onResetSatelliteAb?.())
-                        }
-                        className="px-1.5 py-0.5 rounded border border-zinc-600 bg-zinc-900 text-zinc-300 text-[9px]"
-                      >
-                        重置
-                      </button>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1 text-[8px] tabular-nums">
-                    <div className="p-1 rounded bg-slate-950/90 border border-sky-500/20">
-                      <div className="text-sky-300 font-bold">內建衛星</div>
-                      <div>
-                        載入 {abSnapshot.builtin.avgLoadMs.toFixed(0)}ms · 錯/逾{' '}
-                        {abSnapshot.builtin.failureCount}/{abSnapshot.builtin.timeoutCount}
-                      </div>
-                      <div>
-                        命中 {abSnapshot.builtin.cacheHitRatePct.toFixed(0)}% · FPS{' '}
-                        {abSnapshot.builtin.avgFps.toFixed(1)}/{abSnapshot.builtin.low1Fps.toFixed(1)}
-                      </div>
-                    </div>
-                    <div className="p-1 rounded bg-slate-950/90 border border-amber-500/20">
-                      <div className="text-amber-300 font-bold">自申請 API</div>
-                      <div>
-                        載入 {abSnapshot.customApi.avgLoadMs.toFixed(0)}ms · 錯/逾{' '}
-                        {abSnapshot.customApi.failureCount}/{abSnapshot.customApi.timeoutCount}
-                      </div>
-                      <div>
-                        命中 {abSnapshot.customApi.cacheHitRatePct.toFixed(0)}% · FPS{' '}
-                        {abSnapshot.customApi.avgFps.toFixed(1)}/{abSnapshot.customApi.low1Fps.toFixed(1)}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="text-[8px] text-emerald-300 truncate">
-                    結論：{abSnapshot.comparison.summaryText}
-                  </div>
-                  {abCustomError && (
-                    <div
-                      data-testid="satellite-ab-custom-error-mobile"
-                      className="px-1.5 py-1 rounded bg-amber-950/85 border border-amber-500/50 text-[8px] text-amber-200 leading-tight"
+                    <button
+                      data-testid="btn-repair-all-mobile"
+                      onPointerDown={(e) => fireButtonAction(e, onRepairAll)}
+                      className="px-2 py-0.5 rounded bg-emerald-600 text-black font-black"
                     >
-                      {abCustomError}
+                      全面維修
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {([
+                      { k: 'engineLimited', label: '單發受限' },
+                      { k: 'flapsJammed', label: '襟翼卡滯' },
+                      { k: 'gearStuck', label: '起落架鎖死' },
+                      { k: 'hydraulicLag', label: '液壓遲緩' },
+                    ] as const).map((item) => {
+                      const active = faultSnapshot.toggles[item.k];
+                      return (
+                        <button
+                          key={item.k}
+                          data-testid={`fault-toggle-${item.k}-mobile`}
+                          onPointerDown={(e) => fireButtonAction(e, () => onToggleFault(item.k))}
+                          className={`py-1 rounded font-bold border ${
+                            active
+                              ? 'bg-red-600 text-white border-red-300'
+                              : 'bg-zinc-900 text-zinc-300 border-zinc-700'
+                          }`}
+                        >
+                          {item.label} {active ? 'ON' : 'OFF'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {faultSnapshot.landingAdvice && (
+                    <div className="text-[8px] text-amber-200 leading-snug">
+                      進場建議：{faultSnapshot.landingAdvice}
                     </div>
                   )}
                 </div>
-                {thermalTelemetry && (
-                  <div
-                    data-testid="mobile-aero-thermal-status"
-                    className="px-1.5 py-1 rounded bg-black/70 border border-emerald-500/25 text-[9px] font-mono flex items-center justify-between gap-2 tabular-nums"
-                  >
-                    <span className="text-zinc-300 font-bold">
-                      氣動熱 · M {thermalTelemetry.mach.toFixed(2)}
-                    </span>
-                    <span
-                      className={
-                        thermalTelemetry.thermalWarn
-                          ? 'text-red-400 font-black animate-pulse'
-                          : thermalTelemetry.thermalLoadRatio >= 0.55
-                          ? 'text-amber-300 font-bold'
-                          : 'text-cyan-300 font-bold'
-                      }
-                    >
-                      蒙皮 {Math.round(thermalTelemetry.skinTempCelsius)}°C · 熱負荷{' '}
-                      {Math.min(100, Math.round(thermalTelemetry.thermalLoadRatio * 100))}%
-                    </span>
-                  </div>
-                )}
-                {faultSnapshot && onToggleFault && onRepairAll && (
-                  <div
-                    data-testid="mobile-fault-controls"
-                    className="p-1.5 rounded bg-black/75 border border-amber-500/35 space-y-1 text-[9px] font-mono"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-amber-300 flex items-center gap-1">
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                        <span>故障模擬與維修</span>
-                      </span>
-                      <button
-                        data-testid="btn-repair-all-mobile"
-                        onPointerDown={(e) => fireButtonAction(e, onRepairAll)}
-                        className="px-2 py-0.5 rounded bg-emerald-600 text-black font-black"
-                      >
-                        全面維修
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1">
-                      {([
-                        { k: 'engineLimited', label: '單發受限' },
-                        { k: 'flapsJammed', label: '襟翼卡滯' },
-                        { k: 'gearStuck', label: '起落架鎖死' },
-                        { k: 'hydraulicLag', label: '液壓遲緩' },
-                      ] as const).map((item) => {
-                        const active = faultSnapshot.toggles[item.k];
-                        return (
-                          <button
-                            key={item.k}
-                            data-testid={`fault-toggle-${item.k}-mobile`}
-                            onPointerDown={(e) => fireButtonAction(e, () => onToggleFault(item.k))}
-                            className={`py-1 rounded font-bold border ${
-                              active
-                                ? 'bg-red-600 text-white border-red-300'
-                                : 'bg-zinc-900 text-zinc-300 border-zinc-700'
-                            }`}
-                          >
-                            {item.label} {active ? 'ON' : 'OFF'}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {faultSnapshot.landingAdvice && (
-                      <div className="text-[8px] text-amber-200 leading-snug">
-                        進場建議：{faultSnapshot.landingAdvice}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+              )}
 
               <div className="flex items-center justify-between gap-1.5 flex-wrap">
                 {(['chase', 'cockpit', 'orbit', 'flyby'] as CameraViewMode[]).map((mode) => (
@@ -1222,62 +973,7 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                 >
                   FBW
                 </button>
-                <button
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    setMoreMenuOpen(false);
-                    onToggleMute();
-                  }}
-                  className="min-h-[32px] px-2 py-1 bg-zinc-900 border border-emerald-500/40 text-emerald-300 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1"
-                >
-                  {isMuted ? <VolumeX className="w-3 h-3 text-red-400" /> : <Volume2 className="w-3 h-3" />}
-                  <span>{isMuted ? '靜音' : '音效'}</span>
-                </button>
               </div>
-
-              {(onToggleAntiIce || onChangeVolume) && (
-                <div className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg bg-zinc-900/85 border border-zinc-800">
-                  {onToggleAntiIce && (
-                    <button
-                      data-testid="btn-anti-ice-mobile"
-                      onPointerDown={(e) => fireButtonAction(e, onToggleAntiIce)}
-                      className={`min-h-[28px] px-2 py-1 rounded-lg text-[10px] font-bold border shrink-0 ${
-                        antiIceEnabled
-                          ? 'bg-cyan-400 text-black border-cyan-200'
-                          : icingLevel >= 0.15
-                          ? 'bg-amber-950/90 text-amber-200 border-amber-400 animate-pulse'
-                          : 'bg-zinc-950 text-cyan-300 border-cyan-500/40'
-                      }`}
-                    >
-                      {antiIceEnabled
-                        ? '防冰 ON'
-                        : icingLevel >= 0.08
-                        ? `除冰 ${Math.round(icingLevel * 100)}%`
-                        : '防冰 (I)'}
-                    </button>
-                  )}
-                  {onChangeVolume && (
-                    <label className="flex items-center gap-1.5 flex-1 min-w-0 text-[10px] text-emerald-300 font-bold">
-                      <span className="shrink-0">音量</span>
-                      <input
-                        data-testid="audio-volume-slider-mobile"
-                        aria-label="主音量"
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={1}
-                        value={isMuted ? 0 : Math.round(audioVolume * 100)}
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onChange={(e) => onChangeVolume(Number(e.target.value) / 100)}
-                        className="w-full accent-emerald-400 cursor-pointer"
-                      />
-                      <span className="w-7 text-right tabular-nums shrink-0">
-                        {isMuted ? 0 : Math.round(audioVolume * 100)}%
-                      </span>
-                    </label>
-                  )}
-                </div>
-              )}
 
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -1295,19 +991,6 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                         {w === 'cannon' ? '機砲' : w === 'aim9' ? 'AIM-9' : 'BVR'}
                       </button>
                     ))}
-                  {aircraftId === 'su57' && onToggleCobra && (
-                    <button
-                      data-testid="btn-cobra-mobile"
-                      onPointerDown={(e) => fireButtonAction(e, onToggleCobra)}
-                      className={`min-h-[28px] px-2 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap ${
-                        cobraMode
-                          ? 'bg-fuchsia-500 text-white border-fuchsia-300'
-                          : 'bg-zinc-900 text-fuchsia-300 border-fuchsia-500/40'
-                      }`}
-                    >
-                      眼鏡蛇
-                    </button>
-                  )}
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <button
@@ -1347,19 +1030,6 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
                     >
                       <MapIcon className="w-3 h-3 shrink-0" />
                       <span>小地圖</span>
-                    </button>
-                  )}
-                  {onReopenTutorial && (
-                    <button
-                      data-testid="btn-reopen-tutorial-mobile"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        onReopenTutorial();
-                      }}
-                      className="min-h-[28px] px-2 py-1 bg-emerald-950/90 border border-emerald-400/65 text-emerald-200 rounded-lg text-[10px] font-bold flex items-center gap-1 whitespace-nowrap"
-                    >
-                      <BookOpen className="w-3 h-3 shrink-0" />
-                      <span>新手教學</span>
                     </button>
                   )}
                 </div>
@@ -1514,207 +1184,6 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
             </div>
           )}
 
-          {desktopPreviewMenuOpen && (
-            <div
-              data-testid="device-preview-switcher-desktop"
-              onPointerDown={(e) => e.stopPropagation()}
-              className="pointer-events-auto mb-1 px-3 py-2 rounded-xl bg-slate-950/95 border border-cyan-400/60 shadow-2xl flex items-center gap-1.5"
-            >
-              <span className="text-[10px] font-bold text-cyan-300 flex items-center gap-1 mr-1 whitespace-nowrap">
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>模擬觸控機型：</span>
-              </span>
-              {TOUCH_DEVICE_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  data-testid={`desktop-device-preset-${preset.id}`}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    handleSelectDevicePreview(preset.id);
-                  }}
-                  title={preset.description}
-                  className={`px-2 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap transition-colors ${
-                    devicePreviewPreset === preset.id
-                      ? 'bg-cyan-400 text-slate-950 border-cyan-200'
-                      : 'bg-zinc-900 text-cyan-200 border-cyan-500/35 hover:bg-cyan-950'
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {desktopQualityMenuOpen && (
-            <div
-              data-testid="quality-settings-desktop"
-              onPointerDown={(e) => e.stopPropagation()}
-              className="pointer-events-auto mb-1 px-3 py-2 rounded-xl bg-slate-950/95 border border-emerald-400/60 shadow-2xl flex flex-col gap-1.5 min-w-[380px]"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-bold text-emerald-300 flex items-center gap-1 whitespace-nowrap">
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>畫質與效能模式：</span>
-                </span>
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      { id: 'auto', label: 'AUTO' },
-                      { id: 'low', label: 'LOW' },
-                      { id: 'med', label: 'MED' },
-                      { id: 'high', label: 'HIGH' },
-                    ] as { id: QualitySettingMode; label: string }[]
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      data-testid={`desktop-quality-btn-${opt.id}`}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onSelectQualityMode?.(opt.id);
-                      }}
-                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border whitespace-nowrap transition-colors ${
-                        qualityMode === opt.id
-                          ? 'bg-emerald-400 text-slate-950 border-emerald-200'
-                          : 'bg-zinc-900 text-emerald-200 border-emerald-500/35 hover:bg-emerald-950'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                <span
-                  data-testid="quality-effective-status-desktop"
-                  className="text-[10px] font-mono font-bold text-amber-300 whitespace-nowrap"
-                >
-                  {qualityMode === 'auto'
-                    ? `AUTO -> ${effectiveQualityLevel}`
-                    : `手動 · ${effectiveQualityLevel}`}
-                </span>
-              </div>
-              <div
-                data-testid="map-diagnostics-desktop"
-                className="px-2 py-1 rounded-lg bg-black/75 border border-emerald-500/30 text-[10px] font-mono text-zinc-300 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5"
-              >
-                <span className="text-cyan-300 font-bold flex items-center gap-1">
-                  <Activity className="w-3 h-3" />
-                  <span>
-                    網格 {mapDiagnostics?.activeMeshCount ?? 50} (內
-                    {mapDiagnostics?.innerMeshCount ?? 25}/外
-                    {mapDiagnostics?.outerMeshCount ?? 25})
-                  </span>
-                </span>
-                <span className="tabular-nums">
-                  快取 {mapDiagnostics?.cachedTiles ?? 0}/
-                  {mapDiagnostics?.maxCacheSize ?? 80} (載入中{' '}
-                  {mapDiagnostics?.pendingTileLoads ?? 0}/佇列{' '}
-                  {mapDiagnostics?.queuedTileLoads ?? 0})
-                </span>
-                <span className="tabular-nums text-amber-300">
-                  更新 {(mapDiagnostics?.updateDurationMs ?? 0).toFixed(2)}ms (
-                  {(mapDiagnostics?.updateTimeRatioPct ?? 0).toFixed(1)}%)
-                </span>
-                <span className="tabular-nums text-emerald-300">
-                  節流 {mapDiagnostics?.throttledFramesCount ?? 0}幀 · 清理{' '}
-                  {mapDiagnostics?.evictedOutOfRangeCount ?? 0}張
-                </span>
-                {mapDiagnostics?.recentLogs && mapDiagnostics.recentLogs.length > 0 && (
-                  <span className="w-full truncate text-[9px] text-zinc-400">
-                    運行日誌: {mapDiagnostics.recentLogs[mapDiagnostics.recentLogs.length - 1]}
-                  </span>
-                )}
-              </div>
-              <div
-                data-testid="satellite-ab-panel-desktop"
-                className="px-2 py-1.5 rounded-lg bg-black/80 border border-sky-500/30 text-[10px] font-mono text-zinc-200 flex flex-col gap-1"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sky-300 font-bold">衛星圖磚 A/B 實測對照</span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      data-testid="ab-mode-builtin-desktop"
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onSelectSatelliteAbMode?.('builtin');
-                      }}
-                      className={`px-2 py-0.5 rounded border text-[9px] font-bold transition-colors ${
-                        abSnapshot.activeMode === 'builtin'
-                          ? 'bg-sky-400 text-slate-950 border-sky-200'
-                          : 'bg-zinc-900 text-sky-200 border-sky-500/35 hover:bg-sky-950'
-                      }`}
-                    >
-                      內建衛星
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="ab-mode-custom-desktop"
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onSelectSatelliteAbMode?.('custom_api');
-                      }}
-                      className={`px-2 py-0.5 rounded border text-[9px] font-bold transition-colors ${
-                        abSnapshot.activeMode === 'custom_api'
-                          ? 'bg-amber-400 text-slate-950 border-amber-200'
-                          : 'bg-zinc-900 text-amber-200 border-amber-500/35 hover:bg-amber-950'
-                      }`}
-                    >
-                      自申請 API
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="ab-reset-desktop"
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onResetSatelliteAb?.();
-                      }}
-                      className="px-2 py-0.5 rounded border border-zinc-600 bg-zinc-900 text-zinc-300 text-[9px] hover:bg-zinc-800"
-                    >
-                      重置
-                    </button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 text-[9px] tabular-nums">
-                  <div className="px-2 py-1 rounded bg-slate-950/90 border border-sky-500/25">
-                    <div className="text-sky-300 font-bold">內建衛星 (ArcGIS / EOX)</div>
-                    <div>
-                      均載 {abSnapshot.builtin.avgLoadMs.toFixed(1)}ms · 失敗/逾時{' '}
-                      {abSnapshot.builtin.failureCount}/{abSnapshot.builtin.timeoutCount}
-                    </div>
-                    <div>
-                      命中率 {abSnapshot.builtin.cacheHitRatePct.toFixed(1)}% · FPS{' '}
-                      {abSnapshot.builtin.avgFps.toFixed(1)} / 1%Low{' '}
-                      {abSnapshot.builtin.low1Fps.toFixed(1)}
-                    </div>
-                  </div>
-                  <div className="px-2 py-1 rounded bg-slate-950/90 border border-amber-500/25">
-                    <div className="text-amber-300 font-bold">自申請 API (環境/執行期設定)</div>
-                    <div>
-                      均載 {abSnapshot.customApi.avgLoadMs.toFixed(1)}ms · 失敗/逾時{' '}
-                      {abSnapshot.customApi.failureCount}/{abSnapshot.customApi.timeoutCount}
-                    </div>
-                    <div>
-                      命中率 {abSnapshot.customApi.cacheHitRatePct.toFixed(1)}% · FPS{' '}
-                      {abSnapshot.customApi.avgFps.toFixed(1)} / 1%Low{' '}
-                      {abSnapshot.customApi.low1Fps.toFixed(1)}
-                    </div>
-                  </div>
-                </div>
-                <div className="text-[9px] text-emerald-300">
-                  實測結論：{abSnapshot.comparison.summaryText}
-                </div>
-                {abCustomError && (
-                  <div
-                    data-testid="satellite-ab-custom-error-desktop"
-                    className="px-2 py-1 rounded bg-amber-950/85 border border-amber-500/50 text-[9px] text-amber-200 leading-snug"
-                  >
-                    {abCustomError}（請於 .env 設定 VITE_CUSTOM_SATELLITE_TILE_URL 與 VITE_CUSTOM_SATELLITE_API_KEY，或設定執行期 window.__CUSTOM_SATELLITE_CONFIG__）
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
 
           {onSetDestination && onClearDestination && (
             <DestinationGuidanceBar
@@ -1775,20 +1244,6 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               <ShieldCheck className="w-3 h-3" />
               <span>FBW</span>
             </button>
-            {aircraftId === 'su57' && onToggleCobra && (
-              <button
-                data-testid="btn-cobra-desktop"
-                onPointerDown={(e) => fireButtonAction(e, onToggleCobra)}
-                title="Su-57 眼鏡蛇 110° 過失速機動模式 (K)"
-                className={`px-1.5 py-0.5 [@media(max-height:520px)]:px-1 rounded text-[10px] [@media(max-height:520px)]:text-[9px] font-bold border ${
-                  cobraMode
-                    ? 'bg-fuchsia-500 text-white border-fuchsia-300'
-                    : 'bg-zinc-900 text-fuchsia-300 border-fuchsia-500/45 hover:bg-fuchsia-950'
-                }`}
-              >
-                COBRA (K)
-              </button>
-            )}
             <button
               onPointerDown={(e) => fireButtonAction(e, onCycleBackground)}
               title="切換背景地圖 (Google 混合 / 衛星 / 地形 / 3D 地球)"
@@ -1963,36 +1418,6 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-1 bg-zinc-900/90 border border-emerald-500/40 rounded-lg px-1.5 py-1">
-              <button
-                data-testid="audio-mute-btn"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleMute();
-                }}
-                title={isMuted ? '解除靜音' : '靜音'}
-                aria-label={isMuted ? '解除靜音' : '靜音'}
-                className="text-emerald-300 hover:text-white active:scale-95 transition-all"
-              >
-                {isMuted ? <VolumeX className="w-3.5 h-3.5 text-red-400" /> : <Volume2 className="w-3.5 h-3.5" />}
-              </button>
-              {onChangeVolume && (
-                <input
-                  data-testid="audio-volume-slider"
-                  aria-label="主音量"
-                  title={`主音量 ${isMuted ? 0 : Math.round(audioVolume * 100)}%`}
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={1}
-                  value={isMuted ? 0 : Math.round(audioVolume * 100)}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onChange={(e) => onChangeVolume(Number(e.target.value) / 100)}
-                  className="w-12 h-1.5 accent-emerald-400 cursor-pointer"
-                />
-              )}
-            </div>
-
             <button
               data-testid="fdr-toggle-btn"
               onClick={(e) => {
@@ -2006,51 +1431,11 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               <span>黑盒子 {Math.min(60, Math.round(fdrBufferSec))}s</span>
             </button>
 
-            <button
-              data-testid="quality-toggle-btn-desktop"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setDesktopPreviewMenuOpen(false);
-                setDesktopQualityMenuOpen((v) => !v);
-              }}
-              title="切換畫質設定 (AUTO / LOW / MED / HIGH) 與地圖耗時診斷"
-              className={`flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 rounded-lg text-[11px] font-semibold border active:scale-95 transition-all whitespace-nowrap ${
-                desktopQualityMenuOpen
-                  ? 'bg-emerald-400 text-slate-950 border-emerald-200'
-                  : 'bg-emerald-950/85 border-emerald-500/60 text-emerald-300 hover:bg-emerald-900'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">
-                {qualityMode === 'auto' ? `AUTO·${effectiveQualityLevel}` : effectiveQualityLevel}
-              </span>
-            </button>
-
-            <button
-              data-testid="device-preview-toggle-btn"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setDesktopQualityMenuOpen(false);
-                setDesktopPreviewMenuOpen((v) => !v);
-              }}
-              title="切換模擬手機 / 平板觸控版面預覽 (iPad / iKKO MindOne / 手機)"
-              className={`flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 rounded-lg text-[11px] font-semibold border active:scale-95 transition-all whitespace-nowrap ${
-                desktopPreviewMenuOpen
-                  ? 'bg-cyan-400 text-slate-950 border-cyan-200'
-                  : 'bg-cyan-950/85 border-cyan-500/60 text-cyan-300 hover:bg-cyan-900'
-              }`}
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">預覽</span>
-            </button>
-
             {faultSnapshot && onToggleFault && onRepairAll && (
               <button
                 data-testid="desktop-fault-toggle-btn"
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  setDesktopPreviewMenuOpen(false);
-                  setDesktopQualityMenuOpen(false);
                   setDesktopFaultMenuOpen((v) => !v);
                 }}
                 title="故障模擬、疲勞／氣動熱狀態與一鍵維修"
@@ -2064,21 +1449,6 @@ export const TouchFlightControls: React.FC<TouchFlightControlsProps> = ({
               >
                 <AlertTriangle className="w-3.5 h-3.5" />
                 <span className="hidden xl:inline">故障</span>
-              </button>
-            )}
-
-            {onReopenTutorial && (
-              <button
-                data-testid="btn-reopen-tutorial-desktop"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onReopenTutorial();
-                }}
-                title="重新開啟新手教學導覽"
-                className="flex items-center gap-1 px-2 [@media(max-height:520px)]:px-1.5 py-1.5 [@media(max-height:520px)]:py-1 rounded-lg text-[11px] font-semibold border bg-emerald-950/85 border-emerald-500/60 text-emerald-300 hover:bg-emerald-900 active:scale-95 transition-all whitespace-nowrap"
-              >
-                <BookOpen className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">教學</span>
               </button>
             )}
           </div>

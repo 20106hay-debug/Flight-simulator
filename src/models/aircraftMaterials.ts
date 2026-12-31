@@ -24,6 +24,7 @@ let currentMaxAnisotropy = 16;
 const cachedSurfacePbrMaps: Partial<Record<SurfaceArchetype, AircraftSurfacePbrMaps>> = {};
 const cachedAlbedoTextures = new Map<string, THREE.Texture>();
 const cachedMaterialPool = new Map<string, THREE.Material>();
+const sharedMaterialSet = new Set<THREE.Material>();
 
 /**
  * Deterministic fast PRNG for crisp repeatable surface micro-grain, weathering, and fastener scatter.
@@ -39,6 +40,46 @@ function createSeededRng(seedInit: number): () => number {
 
 export function getMaxAircraftTextureAnisotropy(): number {
   return currentMaxAnisotropy;
+}
+
+/**
+ * Returns true if the material is owned by the global shared PBR cache and must NOT be disposed
+ * when swapping or unloading individual aircraft instances.
+ */
+export function isSharedAircraftMaterial(mat: THREE.Material | null | undefined): boolean {
+  return Boolean(mat && sharedMaterialSet.has(mat));
+}
+
+/**
+ * Returns true if the texture is owned by the global shared procedural cache and must NOT be disposed
+ * when swapping or unloading individual aircraft instances.
+ */
+export function isSharedAircraftTexture(tex: THREE.Texture | null | undefined): boolean {
+  return Boolean(tex && registeredTextures.has(tex));
+}
+
+export function getAircraftMaterialCacheStats(): {
+  sharedMaterials: number;
+  sharedTextures: number;
+} {
+  return {
+    sharedMaterials: sharedMaterialSet.size,
+    sharedTextures: registeredTextures.size,
+  };
+}
+
+/**
+ * Adjusts anisotropy on shared procedural aircraft textures based on quality tier
+ * without recreating CanvasTextures or causing frame hitches.
+ */
+export function applyAircraftTextureQualityTier(
+  effectiveLevel: 'LOW' | 'MED' | 'HIGH',
+  gpuMaxAnisotropy: number = 16
+): number {
+  const tierCap = effectiveLevel === 'LOW' ? 2 : effectiveLevel === 'MED' ? 4 : 16;
+  const target = Math.max(1, Math.min(tierCap, Math.round(gpuMaxAnisotropy || 1)));
+  setMaxAircraftTextureAnisotropy(target);
+  return target;
 }
 
 /**
@@ -110,6 +151,7 @@ export function getCachedPbrMaterial<T extends THREE.Material>(
   if (existing) return existing as T;
   const created = factory();
   cachedMaterialPool.set(key, created);
+  sharedMaterialSet.add(created);
   return created;
 }
 
@@ -310,6 +352,96 @@ function drawLowVisStarRoundel(
   }
   ctx.closePath();
   ctx.fill();
+  ctx.restore();
+}
+
+function drawEjectionSeatTriangle(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number = 34,
+  alpha: number = 0.72
+): void {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + size, y + size * 0.55);
+  ctx.lineTo(x, y + size * 1.1);
+  ctx.closePath();
+  ctx.fillStyle = '#facc15';
+  ctx.fill();
+  ctx.strokeStyle = '#dc2626';
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+  ctx.fillStyle = '#1e293b';
+  ctx.font = 'bold 6px monospace';
+  ctx.fillText('DANGER', x + 3, y + size * 0.52);
+  ctx.fillText('SEAT', x + 4, y + size * 0.72);
+  ctx.restore();
+}
+
+function drawSquadronBadge(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  color: string,
+  alpha: number = 0.28
+): void {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r);
+  ctx.lineTo(cx + r * 0.85, cy - r * 0.35);
+  ctx.lineTo(cx + r * 0.62, cy + r * 0.68);
+  ctx.lineTo(cx, cy + r);
+  ctx.lineTo(cx - r * 0.62, cy + r * 0.68);
+  ctx.lineTo(cx - r * 0.85, cy - r * 0.35);
+  ctx.closePath();
+  ctx.stroke();
+  // Stylized swept chevron inside shield
+  ctx.beginPath();
+  ctx.moveTo(cx - r * 0.48, cy + r * 0.24);
+  ctx.lineTo(cx, cy - r * 0.42);
+  ctx.lineTo(cx + r * 0.48, cy + r * 0.24);
+  ctx.lineTo(cx, cy + r * 0.04);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawHatchPaintChipping(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  rng: () => number
+): void {
+  ctx.save();
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.26)';
+  for (let i = 0; i < 16; i++) {
+    const edge = i % 4;
+    const cx = edge < 2 ? x + rng() * w : edge === 2 ? x : x + w - 2;
+    const cy = edge >= 2 ? y + rng() * h : edge === 0 ? y : y + h - 2;
+    ctx.fillRect(cx - 1, cy - 1, 2 + rng() * 4, 1.5 + rng() * 2);
+  }
+  ctx.restore();
+}
+
+function drawAftTitaniumHeatTint(ctx: CanvasRenderingContext2D, size: number): void {
+  ctx.save();
+  const heatGrad = ctx.createLinearGradient(0, size * 0.82, 0, size);
+  heatGrad.addColorStop(0, 'rgba(30, 64, 175, 0.0)');
+  heatGrad.addColorStop(0.45, 'rgba(109, 40, 217, 0.08)');
+  heatGrad.addColorStop(0.75, 'rgba(180, 83, 9, 0.10)');
+  heatGrad.addColorStop(1, 'rgba(15, 23, 42, 0.18)');
+  ctx.fillStyle = heatGrad;
+  ctx.fillRect(0, size * 0.82, size, size * 0.18);
   ctx.restore();
 }
 
@@ -981,20 +1113,20 @@ export function createAircraftSkinTextureHiRes(hullHex: string): THREE.Texture {
   ctx.fillRect(0, 0, size, size);
 
   const rng = createSeededRng(1605);
-  for (let i = 0; i < 36; i++) {
+  for (let i = 0; i < 24; i++) {
     const x = Math.floor(rng() * 8) * 128;
     const y = Math.floor(rng() * 8) * 128;
     const w = 128 + (i % 3) * 64;
     const h = 64 + (i % 2) * 64;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.032)' : 'rgba(15,23,42,0.04)';
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.014)' : 'rgba(15,23,42,0.016)';
     ctx.fillRect(x, y, w, h);
   }
 
   addSurfaceMicroGrain(ctx, size, size, 1606, {
     streakCount: 640,
     speckleCount: 3800,
-    streakAlpha: 0.032,
-    speckleAlpha: 0.036,
+    streakAlpha: 0.022,
+    speckleAlpha: 0.024,
     horizontal: true,
   });
 
@@ -1003,15 +1135,15 @@ export function createAircraftSkinTextureHiRes(hullHex: string): THREE.Texture {
     const sx = (i * 137) % 940;
     const sy = (i * 128) % 880;
     const g = ctx.createLinearGradient(sx, sy, sx, sy + 96);
-    g.addColorStop(0, 'rgba(15, 23, 42, 0.09)');
+    g.addColorStop(0, 'rgba(15, 23, 42, 0.07)');
     g.addColorStop(1, 'rgba(15, 23, 42, 0.0)');
     ctx.fillStyle = g;
     ctx.fillRect(sx, sy, 8 + (i % 3) * 4, 96);
   }
 
-  // Crisp panel seams + inspection hatches
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.24)';
-  ctx.lineWidth = 1.8;
+  // Crisp subtle panel seams + inspection hatches
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
+  ctx.lineWidth = 1.4;
   for (let y = 64; y < size; y += 128) {
     ctx.beginPath();
     ctx.moveTo(0, y);
@@ -1033,11 +1165,39 @@ export function createAircraftSkinTextureHiRes(hullHex: string): THREE.Texture {
     drawRivetRow(ctx, 0, y - 5, size, y - 5, 22, 2, 'rgba(15, 23, 42, 0.24)');
   }
 
-  // Low-vis aviation warning stencils & USAF national star emblem
-  drawLowVisStencil(ctx, 226, 286, 'NO STEP', 'rgba(220, 38, 38, 0.34)', 11);
-  drawLowVisStencil(ctx, 628, 546, 'RESCUE ->', 'rgba(234, 179, 8, 0.36)', 11);
-  drawLowVisStencil(ctx, 152, 796, 'DANGER JET INTAKE', 'rgba(220, 38, 38, 0.28)', 10);
-  drawLowVisStarRoundel(ctx, 496, 408, 28, '#cbd5e1', 0.22);
+  // Hatch fastener frames + edge paint chipping from repeated maintenance
+  drawHatchPaintChipping(ctx, 216, 268, 136, 86, rng);
+  drawHatchPaintChipping(ctx, 618, 528, 152, 98, rng);
+
+  // Subtle leading-edge rain/sand erosion along seam front lip
+  ctx.fillStyle = 'rgba(203, 213, 225, 0.12)';
+  for (let i = 0; i < 65; i++) {
+    ctx.fillRect(rng() * size, 62 + rng() * 8, 2 + rng() * 6, 1.5);
+  }
+
+  // Airflow-oriented grease & hydraulic weeping streaks behind hinges
+  for (let i = 0; i < 14; i++) {
+    const sx = 64 + i * 70;
+    const sy = (i * 173) % 720;
+    const g = ctx.createLinearGradient(sx, sy, sx + 88, sy);
+    g.addColorStop(0, 'rgba(15, 23, 42, 0.14)');
+    g.addColorStop(1, 'rgba(15, 23, 42, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(sx, sy, 88, 2 + (i % 3));
+  }
+
+  // Subtle aft titanium heat bluing / scorch sheen
+  drawAftTitaniumHeatTint(ctx, size);
+
+  // Low-vis aviation warning stencils, ejection seat triangle, squadron badge & serial
+  drawLowVisStencil(ctx, 226, 286, 'NO STEP', 'rgba(220, 38, 38, 0.44)', 11);
+  drawLowVisStencil(ctx, 628, 546, 'RESCUE ->', 'rgba(234, 179, 8, 0.48)', 11);
+  drawLowVisStencil(ctx, 152, 796, 'DANGER JET INTAKE', 'rgba(220, 38, 38, 0.36)', 10);
+  drawLowVisStencil(ctx, 740, 212, 'AF 88-0541', 'rgba(15, 23, 42, 0.42)', 12);
+  drawLowVisStencil(ctx, 740, 228, 'NO PUSH • LIFT HERE', 'rgba(15, 23, 42, 0.28)', 8);
+  drawEjectionSeatTriangle(ctx, 392, 266, 30, 0.62);
+  drawSquadronBadge(ctx, 840, 412, 28, '#334155', 0.26);
+  drawLowVisStarRoundel(ctx, 496, 408, 28, '#cbd5e1', 0.24);
 
   const tex = configureSurfaceTexture(new THREE.CanvasTexture(canvas), {
     isSrgb: true,
@@ -1119,9 +1279,17 @@ export function createF22RamSkinTextureHiRes(hullHex: string, sawtoothHex: strin
     ctx.stroke();
   }
 
-  drawLowVisStencil(ctx, 288, 320, 'NO STEP', 'rgba(226, 232, 240, 0.30)', 11);
-  drawLowVisStencil(ctx, 636, 642, 'AF 07-146', 'rgba(226, 232, 240, 0.28)', 11);
-  drawLowVisStarRoundel(ctx, 512, 360, 26, '#e2e8f0', 0.16);
+  drawHatchPaintChipping(ctx, 272, 288, 192, 124, rng);
+  drawHatchPaintChipping(ctx, 620, 608, 216, 136, rng);
+  drawAftTitaniumHeatTint(ctx, size);
+
+  drawLowVisStencil(ctx, 288, 320, 'NO STEP', 'rgba(226, 232, 240, 0.38)', 11);
+  drawLowVisStencil(ctx, 288, 336, 'DO NOT PAINT RAM', 'rgba(226, 232, 240, 0.24)', 8);
+  drawLowVisStencil(ctx, 636, 642, 'AF 07-146', 'rgba(226, 232, 240, 0.36)', 11);
+  drawLowVisStencil(ctx, 636, 658, 'RESCUE ->', 'rgba(250, 204, 21, 0.34)', 9);
+  drawEjectionSeatTriangle(ctx, 488, 302, 28, 0.44);
+  drawSquadronBadge(ctx, 792, 356, 26, '#e2e8f0', 0.18);
+  drawLowVisStarRoundel(ctx, 512, 360, 26, '#e2e8f0', 0.18);
 
   const tex = configureSurfaceTexture(new THREE.CanvasTexture(canvas), {
     isSrgb: true,

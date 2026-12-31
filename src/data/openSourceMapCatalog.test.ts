@@ -46,16 +46,16 @@ test('Global bounding-box region routing matches expected priority regions and a
   assert.ok(GLOBAL_MAP_REGION_RULES.some((r) => r.id === 'global_default'));
 });
 
-test('resolveEffectiveMapConfig handles Auto mode vs Manual override and keeps fallback chains intact', () => {
+test('resolveEffectiveMapConfig handles Auto mode vs Manual override and keeps satellite-only fallback chains intact', () => {
   // Auto mode in Europe
   const autoCfg = resolveEffectiveMapConfig(48.85, 2.35, DEFAULT_MAP_SOURCE_PREFS);
   assert.equal(autoCfg.mode, 'auto');
   assert.equal(autoCfg.region.id, 'europe');
   assert.equal(autoCfg.activeMapSource, 'arcgis_imagery');
   assert.equal(autoCfg.activeBuildingSource, 'osm_overpass_3d');
-  assert.ok(autoCfg.mapFallbackChain.includes('procedural_terrain'));
+  assert.deepEqual(autoCfg.mapFallbackChain, ['arcgis_imagery', 'eox_s2']);
 
-  // Manual override to OpenTopoMap + procedural_3d
+  // Manual override to non-satellite source sanitizes to satellite-only (arcgis_imagery)
   const manualCfg = resolveEffectiveMapConfig(22.29, 114.165, {
     mode: 'manual',
     manualMapSource: 'opentopomap',
@@ -63,23 +63,32 @@ test('resolveEffectiveMapConfig handles Auto mode vs Manual override and keeps f
   });
   assert.equal(manualCfg.mode, 'manual');
   assert.equal(manualCfg.region.id, 'hk_prd');
-  assert.equal(manualCfg.activeMapSource, 'opentopomap');
+  assert.equal(manualCfg.activeMapSource, 'arcgis_imagery');
   assert.equal(manualCfg.activeBuildingSource, 'procedural_3d');
   assert.equal(manualCfg.prioritize3dBuildings, false);
 
-  // Tile URLs wrap properly & procedural_terrain yields null
-  const osmUrl = getMapSourceUrl('osm_standard', 12, -1, 1750);
-  assert.ok(osmUrl && osmUrl.includes('tile.openstreetmap.org/12/4095/1750.png'));
-  const darkUrl = getMapSourceUrl('carto_dark', 12, 3420, 1750);
-  assert.ok(darkUrl && darkUrl.includes('basemaps.cartocdn.com/rastertiles/dark_all/12/3420/1750.png'));
+  // Manual override to eox_s2 stays on satellite imagery
+  const eoxCfg = resolveEffectiveMapConfig(22.29, 114.165, {
+    mode: 'manual',
+    manualMapSource: 'eox_s2',
+    manualBuildingSource: 'auto_priority',
+  });
+  assert.equal(eoxCfg.activeMapSource, 'eox_s2');
+
+  // Tile URLs wrap properly & non-satellite sources return null
+  const arcgisUrl = getMapSourceUrl('arcgis_imagery', 12, -1, 1750);
+  assert.ok(arcgisUrl && arcgisUrl.includes('/12/1750/4095'));
+  assert.equal(getMapSourceUrl('osm_standard', 12, 100, 100), null);
+  assert.equal(getMapSourceUrl('carto_dark', 12, 100, 100), null);
   assert.equal(getMapSourceUrl('procedural_terrain', 12, 100, 100), null);
 
-  const chain = getTileFallbackChain('opentopomap');
-  assert.equal(chain[0], 'opentopomap');
-  assert.equal(chain[chain.length - 1], 'procedural_terrain');
+  const chain = getTileFallbackChain('eox_s2');
+  assert.deepEqual(chain, ['eox_s2', 'arcgis_imagery']);
+  const legacyChain = getTileFallbackChain('opentopomap');
+  assert.deepEqual(legacyChain, ['arcgis_imagery', 'eox_s2']);
 });
 
-test('Map source preferences persist safely with memory storage mock and sanitize corrupt payloads', () => {
+test('Map source preferences persist safely with memory storage mock and sanitize legacy/corrupt payloads', () => {
   const mem = new Map<string, string>();
   const mockStorage = {
     getItem: (k: string) => mem.get(k) ?? null,
@@ -88,6 +97,7 @@ test('Map source preferences persist safely with memory storage mock and sanitiz
     },
   };
 
+  // Legacy non-satellite manualMapSource is sanitized back to arcgis_imagery
   saveMapSourcePreferences(
     {
       mode: 'manual',
@@ -98,8 +108,20 @@ test('Map source preferences persist safely with memory storage mock and sanitiz
   );
   const loaded = loadMapSourcePreferences(mockStorage);
   assert.equal(loaded.mode, 'manual');
-  assert.equal(loaded.manualMapSource, 'carto_voyager');
+  assert.equal(loaded.manualMapSource, 'arcgis_imagery');
   assert.equal(loaded.manualBuildingSource, 'curated_city_3d');
+
+  // Satellite source eox_s2 persists cleanly
+  saveMapSourcePreferences(
+    {
+      mode: 'manual',
+      manualMapSource: 'eox_s2',
+      manualBuildingSource: 'curated_city_3d',
+    },
+    mockStorage
+  );
+  const loadedSat = loadMapSourcePreferences(mockStorage);
+  assert.equal(loadedSat.manualMapSource, 'eox_s2');
 
   // Corrupt payload must safely revert to defaults
   mem.set(MAP_SOURCE_PREFS_STORAGE_KEY, '{bad-json');

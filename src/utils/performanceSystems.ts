@@ -715,18 +715,19 @@ export class VfxObjectPool {
     for (let i = 0; i < this.activeSmokeCap; i++) {
       const s = this.smokePuffs[i];
       if (!s.active) {
+        const safeOpacity = Math.max(0.01, Math.min(1.0, maxOpacity));
         s.active = true;
         s.age = 0;
         s.maxAge = maxAge;
         s.baseScale = baseScale;
-        s.maxOpacity = maxOpacity;
+        s.maxOpacity = safeOpacity;
         s.position.copy(worldPos);
         s.velocity.copy(vel);
         s.mesh.position.copy(worldPos).sub(origin);
         s.mesh.scale.setScalar(baseScale);
         const mat = s.mesh.material as THREE.ShaderMaterial;
         (mat.uniforms.uColor.value as THREE.Color).set(colorHex);
-        mat.uniforms.uOpacity.value = maxOpacity;
+        mat.uniforms.uOpacity.value = safeOpacity;
         s.mesh.visible = true;
         return;
       }

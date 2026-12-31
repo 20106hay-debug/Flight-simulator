@@ -1,6 +1,11 @@
 import type { AirportInfo, DynamicBuildingSpec } from '../types/geofs.ts';
 import { GLOBAL_AIRPORTS } from './globalAirports.ts';
 import { getCuratedOpen3dHkBuildings } from './open3dHkBuildings.ts';
+import {
+  isInVictoriaHarbourChannel,
+  isLandElevationForBuilding,
+  sampleProceduralTerrainBiome,
+} from '../models/terrainElevation.ts';
 
 function cityHash(i: number, salt: number): number {
   const n = Math.sin(i * 127.1 + salt * 311.7) * 43758.5453123;
@@ -131,9 +136,16 @@ function isTooCloseToAirportRunway(lat: number, lon: number, airports: AirportIn
   return false;
 }
 
+function isValidLandBuildingSite(lat: number, lon: number, airports: AirportInfo[]): boolean {
+  if (isInVictoriaHarbourChannel(lat, lon)) return false;
+  const biome = sampleProceduralTerrainBiome(lat, lon, airports);
+  return isLandElevationForBuilding(biome.elev, biome.landFactor, 0.32);
+}
+
 /**
  * Returns the combined global catalog of 3D city landmarks and urban skyline clusters
  * around all major airports (including Open3DHK curated Hong Kong data).
+ * Strictly excludes ocean, sea-level (elevation <= 0), and Victoria Harbour channel positions.
  */
 export function buildGlobalAirportCityBuildings(
   airports: AirportInfo[] = GLOBAL_AIRPORTS
@@ -143,7 +155,13 @@ export function buildGlobalAirportCityBuildings(
   }
 
   const hkBuildings = getCuratedOpen3dHkBuildings();
-  const list: DynamicBuildingSpec[] = [...hkBuildings, ...GLOBAL_SIGNATURE_LANDMARKS];
+  const baseCandidates: DynamicBuildingSpec[] = [...hkBuildings, ...GLOBAL_SIGNATURE_LANDMARKS];
+  const list: DynamicBuildingSpec[] = [];
+  for (let i = 0; i < baseCandidates.length; i++) {
+    const b = baseCandidates[i];
+    if (!isValidLandBuildingSite(b.lat, b.lon, airports)) continue;
+    list.push(b);
+  }
   const palette = ['#c7d2de', '#d5dde6', '#b8c6d4', '#cfd7df', '#d8d2c7'];
 
   for (let c = 0; c < GLOBAL_CITY_CLUSTERS.length; c++) {
@@ -158,6 +176,7 @@ export function buildGlobalAirportCityBuildings(
       const lon = cluster.centerLon + (s2 - 0.5) * cluster.spanLon;
 
       if (isTooCloseToAirportRunway(lat, lon, airports)) continue;
+      if (!isValidLandBuildingSite(lat, lon, airports)) continue;
 
       const widthM = 28 + s3 * 36;
       const depthM = 28 + s4 * 34;

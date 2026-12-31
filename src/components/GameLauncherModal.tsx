@@ -507,20 +507,6 @@ export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
                 </div>
               </div>
 
-              {effectiveMapConfig && mapPrefs && onChangeMapPrefs && onResetMapPrefsToAuto && (
-                <div className="p-4 bg-zinc-900/60 border border-emerald-500/35 rounded-xl flex flex-col gap-2">
-                  <span className="font-bold text-emerald-300 text-sm">
-                    🗺️ 全球分區開源地圖與 3D 建築引擎設定 (GLOBAL MAP & 3D BUILDINGS)
-                  </span>
-                  <OpenMapSourceControl
-                    effectiveConfig={effectiveMapConfig}
-                    prefs={mapPrefs}
-                    fallbackNotice={mapFallbackNotice}
-                    onChangePrefs={onChangeMapPrefs}
-                    onResetToAuto={onResetMapPrefsToAuto}
-                  />
-                </div>
-              )}
             </div>
           )}
         </div>

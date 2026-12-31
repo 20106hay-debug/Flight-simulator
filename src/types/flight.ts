@@ -81,7 +81,6 @@ export interface FlightState {
   touchdownEvent?: { vsiFpm: number; grade: 'BUTTER' | 'GOOD' | 'HARD'; id: number } | null;
   supercruiseActive?: boolean;
   tvcActive?: boolean;
-  cobraMode?: boolean;
   scramjetActive?: boolean;
   plasmaHeatIntensity?: number;
   turbulenceIntensity?: number;
@@ -135,7 +134,6 @@ export interface FlightInputs {
   antiIce?: boolean;
   pitchTrim?: number; // -0.35 to 0.35
   sasEnabled?: boolean;
-  cobraMode?: boolean;
   sensitivity?: StickSensitivity;
   difficulty?: 'realistic' | 'arcade';
 }

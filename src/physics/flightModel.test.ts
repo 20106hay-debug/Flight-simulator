@@ -1349,18 +1349,17 @@ test('F-22A Raptor sustains Mach ~1.8 dry Supercruise without afterburner and un
   assert.ok(peakAoa > 42 && peakAoa <= 68, `Expected F-22A Cobra AoA > 42 deg within 60 deg envelope, got ${peakAoa}`);
 });
 
-test('Su-57 Felon supports 3D-TVC and unlocks 110-deg Pugachev Cobra AoA envelope when cobraMode=true', () => {
+test('Su-57 Felon supports 3D-TVC agility envelope without removed Cobra mode', () => {
   const su57 = AIRCRAFT_REGISTRY.find((a) => a.id === 'su57')!;
   const caps = computeAircraftCapabilities('su57');
   assert.equal(caps.hasTvc3D, true);
-  assert.equal(caps.cobraMaxAoaDeg, 110.0);
 
-  const cobraSim = new FlightPhysics(su57, baseUpgrades);
-  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cobraSim.rotation);
-  cobraSim.velocity.copy(fwd).multiplyScalar(145);
+  const tvcSim = new FlightPhysics(su57, baseUpgrades);
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(tvcSim.rotation);
+  tvcSim.velocity.copy(fwd).multiplyScalar(145);
 
   let peakAoa = 0;
-  let lastState = cobraSim.update(0.02, {
+  let lastState = tvcSim.update(0.02, {
     pitch: 1.0,
     roll: 0,
     yaw: 0,
@@ -1370,10 +1369,9 @@ test('Su-57 Felon supports 3D-TVC and unlocks 110-deg Pugachev Cobra AoA envelop
     airbrake: false,
     sasEnabled: true,
     sensitivity: 'sport',
-    cobraMode: true,
   });
   for (let i = 0; i < 65; i++) {
-    lastState = cobraSim.update(0.02, {
+    lastState = tvcSim.update(0.02, {
       pitch: 1.0,
       roll: 0,
       yaw: 0,
@@ -1383,13 +1381,12 @@ test('Su-57 Felon supports 3D-TVC and unlocks 110-deg Pugachev Cobra AoA envelop
       airbrake: false,
       sasEnabled: true,
       sensitivity: 'sport',
-      cobraMode: true,
     });
     if (lastState.aoaDeg > peakAoa) peakAoa = lastState.aoaDeg;
   }
 
-  assert.equal(lastState.cobraMode, true);
-  assert.ok(peakAoa > 72 && peakAoa <= 116, `Expected Su-57 Cobra AoA > 72 deg within 110 deg envelope, got ${peakAoa}`);
+  assert.equal(lastState.tvcActive, true);
+  assert.ok(peakAoa > 35 && peakAoa <= 72, `Expected Su-57 standard 3D-TVC AoA > 35 deg, got ${peakAoa}`);
 });
 
 test('A-10C Thunderbolt II loads 1174 cannon rounds, holds low-speed stability, and decelerates under GAU-8 recoil', () => {

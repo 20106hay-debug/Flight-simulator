@@ -106,27 +106,20 @@ export const OpenMapSourceControl: React.FC<OpenMapSourceControlProps> = ({
         </div>
       )}
 
-      {/* Source Selectors */}
+      {/* Satellite-only indicator + 3D Building Source Selector */}
       <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
-        <label className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1">
           <span className="text-[10px] font-bold text-sky-300 flex items-center gap-1">
             <MapIcon className="w-3 h-3" />
-            <span>開源地圖圖磚來源</span>
+            <span>地圖底圖（僅保留衛星）</span>
           </span>
-          <select
-            data-testid="open-map-source-select"
-            aria-label="開源地圖圖磚來源"
-            value={effectiveConfig.activeMapSource}
-            onChange={(e) => handleMapSelect(e.target.value as OpenMapSourceId)}
-            className="w-full px-2 py-1 rounded bg-black/80 border border-zinc-700 text-[11px] text-zinc-100 focus:outline-none focus:border-emerald-400"
+          <div
+            data-testid="satellite-only-badge"
+            className="w-full px-2 py-1 rounded bg-sky-950/60 border border-sky-500/40 text-[11px] text-sky-200 font-bold truncate"
           >
-            {OPEN_MAP_SOURCE_LIST.map((src) => (
-              <option key={src.id} value={src.id}>
-                {src.label}
-              </option>
-            ))}
-          </select>
-        </label>
+            {effectiveConfig.activeMapMeta.label}
+          </div>
+        </div>
 
         <label className="flex flex-col gap-1">
           <span className="text-[10px] font-bold text-amber-300 flex items-center gap-1">

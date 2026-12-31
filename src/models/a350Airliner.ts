@@ -4,7 +4,6 @@ import { computeGearTireDropProfile, getAircraftProfile } from '../data/aircraft
 import {
   AircraftMeshBundle,
   CockpitUpdateParams,
-  createAircraftGroundShadow,
   createAircraftExternalLightsSystem,
   createHeadlessTextureFallback,
   createHeatDistortionMaterial,
@@ -2062,10 +2061,6 @@ export function buildA350AirlinerMesh(
     ],
     tailLogoFlood: { pos: new THREE.Vector3(0, 6.2, 29.2), scale: 6.2 },
   });
-
-  const shadow = createAircraftGroundShadow();
-  shadow.mesh.scale.set(4.8, 4.4, 1);
-  group.add(shadow.mesh);
 
   const muzzleFlash = new THREE.PointLight('#ffaa22', 0, 1);
 

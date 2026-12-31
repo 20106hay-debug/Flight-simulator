@@ -377,7 +377,6 @@
             </svg>
           </div>
           <h1 class="fbs-title">3D 地球戰機飛行模擬器</h1>
-          <p class="fbs-subtitle">AVIONICS &amp; 3D TERRAIN ENGINE</p>
           <div class="fbs-progress-head">
             <span id="fbs-status-text">啟動畫面與基礎 DOM 就緒</span>
             <span id="fbs-pct-text" class="fbs-pct">5%</span>
@@ -385,12 +384,17 @@
           <div class="fbs-track">
             <div id="fbs-bar-fill" class="fbs-fill"></div>
           </div>
-          <button type="button" id="fbs-tip-btn" class="fbs-tip-box" aria-label="點擊切換飛行操作提示">
+          <button
+            type="button"
+            id="fbs-tip-btn"
+            class="fbs-tip-box"
+            aria-label="切換下一則航空冷知識"
+          >
             <span class="fbs-tip-head">
-              <span id="fbs-tip-index">FLIGHT TIP · 1/10</span>
-              <span class="fbs-tip-action">點擊切換提示 ↻</span>
+              <span>航空冷知識</span>
+              <span class="fbs-tip-action">點擊換一則 ↻</span>
             </span>
-            <span id="fbs-tip-text" class="fbs-tip-text">戰術脫離：遭遇飛彈鎖定時點擊「熱焰」釋放干擾彈，並配合高 G 滾轉機動脫離鎖定</span>
+            <span id="fbs-tip-text" class="fbs-tip-text"></span>
           </button>
           <div id="fbs-error-box" class="fbs-error-box" role="alert" hidden>
             <div class="fbs-error-title">⚠ 啟動異常，已停止載入</div>
@@ -405,56 +409,124 @@
       </div>
       <script>
         (function () {
-          var tips = [
-            '戰術脫離：遭遇飛彈鎖定時點擊「熱焰」釋放干擾彈，並配合高 G 滾轉機動脫離鎖定',
-            '起降時機：起飛離地後儘快收起起落架（G）降阻；進場低於 220 節時放輪並分級展開襟翼（F）',
-            '地形遮蔽：貼近山谷低空飛行可利用地形遮蔽降低雷達曝露，並感受真實地形起伏與地表效應',
-            '氣動熱效應：高馬赫數與低空超音速衝刺會觸發機體氣動加熱與穿音速凝結雲錐，注意過載控制',
-            '雷達縮放：點擊左上角戰術雷達或展開小地圖，可切換顯示範圍並即時掌握目標與機場跑道方位',
-            '自動駕駛：開啟「自駕」面板可切換航向、高度與速度保持（HDG/ALT/SPD），動桿或油門即可手動接管',
-            '進場減速：速度過快時開啟右側「減速」空氣煞車板，接地後搭配輪煞車（B）或反推力（Y）縮短滑跑',
-            '視角切換：拖曳畫面可 360° 環視戰機，雙指捏合縮放距離，切換座艙模式可體驗準直 HUD 抬頭顯示器',
-            '結冰防護：穿越雷雨或高空濃雲可能導致機翼結冰降低升力，記得開啟「防冰（I）」維持氣動穩定',
-            '背景串流：全球公開衛星圖磚、高程 DEM 與 3D 建築於背景非同步載入，免金鑰即可全球機場起降'
-          ];
           var pctEl = document.getElementById('fbs-pct-text');
           var fillEl = document.getElementById('fbs-bar-fill');
           var statusEl = document.getElementById('fbs-status-text');
-          var tipBtnEl = document.getElementById('fbs-tip-btn');
-          var tipIdxEl = document.getElementById('fbs-tip-index');
-          var tipEl = document.getElementById('fbs-tip-text');
           var splashEl = document.getElementById('flight-boot-splash');
           var errorBoxEl = document.getElementById('fbs-error-box');
           var errorMsgEl = document.getElementById('fbs-error-msg');
           var errorDetailEl = document.getElementById('fbs-error-detail');
           var retryBtnEl = document.getElementById('fbs-retry-btn');
           var resetBtnEl = document.getElementById('fbs-reset-btn');
+          var tipBtnEl = document.getElementById('fbs-tip-btn');
+          var tipTextEl = document.getElementById('fbs-tip-text');
 
-          var tipIdx = Math.floor(Math.random() * tips.length);
-          function showTip(idx, animate) {
-            if (tipEl) {
-              tipEl.textContent = tips[idx];
-              if (animate) {
-                tipEl.classList.remove('is-switching');
-                window.requestAnimationFrame(function () {
-                  if (tipEl) tipEl.classList.add('is-switching');
-                });
-              }
+          var AVIATION_TRIVIA = [
+            '穿過音障時的白色圓錐雲並不是「音爆本身」，而是局部氣流急劇降壓冷卻形成的普朗特－格勞厄脫凝結雲錐。',
+            '超音速巡航（Supercruise）指的是戰機不必開啟耗油的後燃器，就能長期維持超過音速的飛行速度，代表機型如 F-22 與協和號。',
+            'SR-71 黑鳥偵察機在地面時刻意保留鈦合金蒙皮伸縮縫，因此停在停機坪會輕微漏油，直到 3 馬赫氣動加熱膨脹後才會完全密封。',
+            '美國 X-15 火箭試驗機曾創下 6.72 馬赫（時速超過 7,200 公里）與 107.9 公里的飛行紀錄，其飛行員獲頒宇航員之翼勳章。',
+            '概念中的高超音速飛行器 SR-72 採用渦輪與超燃衝壓複合循環引擎，目標是在高空突破 6 馬赫並於一小時內飛越各大洲。',
+            '協和號超音速客機在 2 馬赫巡航時，機體受空氣摩擦高溫加熱，整架飛機的長度會比在地面上拉長約 15 至 25 公分。',
+            '飛機貼近跑道或海面（高度小於翼展）時會進入「地面效應」，翼尖渦流被地面抑制使阻力降低、升力增加，降落時容易飄浮滑行。',
+            '高空結冰不一定只發生在暴風雪裡，只要飛進 -15°C 至 0°C 的過冷水滴雲層，幾分鐘內機翼前緣就可能結出改變氣動外型的厚冰。',
+            '噴射尾焰中一格格發亮的「馬赫鑽石」，是超音速廢氣與外界氣壓不平衡，在噴口後方反覆產生膨脹波與斜激波所形成的駐波光環。',
+            'F-16 與 F/A-18 的機翼前緣「邊條（LEX）」能在大迎角飛行時拉出穩定渦流，延緩機翼氣流分離，讓戰機維持高機動性。',
+            '早期噴射機的機身在跨音速區阻力暴增，工程師發現把機身中段「收腰」成可樂瓶形狀（面積律），竟能大幅減少波阻。',
+            '戰機的「失速」與飛得慢沒有絕對關係，真正原因是機翼迎角過大導致氣流剝離；即使時速 800 公里，只要迎角超過臨界值同樣會失速。',
+            '向量推力（TVC）噴口能直接偏轉引擎廢氣方向，使戰機在速度極低、傳統尾翼幾乎失去效用的情況下，依然能靈活控制俯仰與偏航。',
+            '飛翼轟炸機（如 B-2）沒有垂直尾翼，只能靠翼尖兩側可開合的「阻力方向舵」與飛控電腦每秒數百次的微調，才能穩定直線飛行。',
+            '高空中越往平流層攀升空氣越稀薄，真實空速（TAS）可能已經很高，但儀表空速（IAS）仍偏低，這正是「棺材角」操作的挑戰所在。',
+            '民航客機降落後開啟的「反推力」其實只改變旁通冷氣流的噴射方向，並不會讓渦輪引擎本身倒轉。',
+            '後燃器（加力燃燒室）直接將燃油噴入高溫廢氣中二次燃燒，能瞬間提升約 40% 至 60% 的推力，但耗油量也會倍增數倍。',
+            'X-15 在超過 50 公里高的稀薄大氣邊緣幾乎沒有空氣舵效，必須仰賴機鼻與翼尖的冷氮氣反應控制推進器（RCS）維持姿態。',
+            '所謂航空「黑盒子」其實是鮮豔的國際橘紅色，外殼還附有反光條，目的是在墜毀現場或深海中能被搜救人員第一眼辨識出來。',
+            '對流層頂的高度隨緯度變化，赤道附近可達 17 公里而兩極僅約 8 公里；客機通常巡航於平流層底部，以避開多數雷雨對流雲。'
+          ];
+
+          var tipDeck = [];
+          var tipDeckPos = 0;
+          var lastTipIdx = -1;
+          var tipIntervalId = 0;
+          var tipSwapTimerId = 0;
+          var tipCleanedUp = false;
+          var visHandler = null;
+
+          function refillTipDeck() {
+            tipDeck = [];
+            for (var i = 0; i < AVIATION_TRIVIA.length; i++) tipDeck.push(i);
+            for (var j = tipDeck.length - 1; j > 0; j--) {
+              var k = Math.floor(Math.random() * (j + 1));
+              var t = tipDeck[j];
+              tipDeck[j] = tipDeck[k];
+              tipDeck[k] = t;
             }
-            if (tipIdxEl) {
-              tipIdxEl.textContent = 'FLIGHT TIP · ' + (idx + 1) + '/' + tips.length;
+            if (tipDeck.length > 1 && tipDeck[0] === lastTipIdx) {
+              var s = 1 + Math.floor(Math.random() * (tipDeck.length - 1));
+              var sw = tipDeck[0];
+              tipDeck[0] = tipDeck[s];
+              tipDeck[s] = sw;
+            }
+            tipDeckPos = 0;
+          }
+
+          function showNextTrivia(animate) {
+            if (!tipTextEl || tipCleanedUp) return;
+            if (tipDeckPos >= tipDeck.length) refillTipDeck();
+            var idx = tipDeck[tipDeckPos++];
+            lastTipIdx = idx;
+            tipTextEl.textContent = AVIATION_TRIVIA[idx];
+            if (animate) {
+              tipTextEl.classList.remove('is-switching');
+              void tipTextEl.offsetWidth;
+              tipTextEl.classList.add('is-switching');
+              if (tipSwapTimerId) window.clearTimeout(tipSwapTimerId);
+              tipSwapTimerId = window.setTimeout(function () {
+                tipSwapTimerId = 0;
+                if (tipTextEl) tipTextEl.classList.remove('is-switching');
+              }, 260);
             }
           }
-          showTip(tipIdx, false);
 
-          function switchNextTip() {
-            if (tips.length <= 1) return;
-            var offset = 1 + Math.floor(Math.random() * (tips.length - 1));
-            tipIdx = (tipIdx + offset) % tips.length;
-            showTip(tipIdx, true);
+          function scheduleTipInterval() {
+            if (tipCleanedUp) return;
+            if (tipIntervalId) window.clearInterval(tipIntervalId);
+            tipIntervalId = window.setInterval(function () {
+              showNextTrivia(true);
+            }, 5200);
           }
-          if (tipBtnEl) {
-            tipBtnEl.addEventListener('click', switchNextTip);
+
+          function onTipClick() {
+            if (tipCleanedUp) return;
+            showNextTrivia(true);
+            scheduleTipInterval();
+          }
+
+          function cleanupBootTips() {
+            if (tipCleanedUp) return;
+            tipCleanedUp = true;
+            if (tipIntervalId) {
+              window.clearInterval(tipIntervalId);
+              tipIntervalId = 0;
+            }
+            if (tipSwapTimerId) {
+              window.clearTimeout(tipSwapTimerId);
+              tipSwapTimerId = 0;
+            }
+            if (tipBtnEl) {
+              tipBtnEl.removeEventListener('click', onTipClick);
+            }
+            if (visHandler) {
+              document.removeEventListener('visibilitychange', visHandler);
+              visHandler = null;
+            }
+          }
+
+          if (tipBtnEl && tipTextEl) {
+            refillTipDeck();
+            showNextTrivia(false);
+            tipBtnEl.addEventListener('click', onTipClick);
+            scheduleTipInterval();
           }
 
           var targetPct = 5;
@@ -477,6 +549,7 @@
           function dismissSplash() {
             if (finished || failed) return;
             finished = true;
+            cleanupBootTips();
             rafRunning = false;
             if (bootRafId) {
               window.cancelAnimationFrame(bootRafId);
@@ -612,15 +685,14 @@
               dismissSplash();
               return;
             }
-            document.addEventListener(
-              'visibilitychange',
-              function onVis() {
+            if (!visHandler) {
+              visHandler = function () {
                 if (document.visibilityState === 'hidden' && finishRequested && !finished && !failed) {
-                  document.removeEventListener('visibilitychange', onVis);
                   dismissSplash();
                 }
-              }
-            );
+              };
+              document.addEventListener('visibilitychange', visHandler);
+            }
             startSmoothLoop();
           };
 

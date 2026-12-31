@@ -30,6 +30,11 @@ import {
   type CanopyOpticsPresetId,
   getCanopyOpticsPresetSpec,
 } from '../physics/cockpitOptics';
+import {
+  computeVolumetricPlumeParams,
+  createVolumetricPlumeMaterial,
+} from './volumetricPlumeShader';
+import { createCollimatedHudMaterial } from './collimatedHudShader';
 
 export interface CockpitUpdateParams {
   daylightFactor: number; // 1.0 noon, ~0.42 sunset, ~0.08 night
@@ -123,6 +128,9 @@ export interface AircraftMeshBundle {
     timeSec: number;
   }) => void;
   setCockpitMode: (inCockpit: boolean) => void;
+  modelSource?: 'builtin' | 'external-glb';
+  modelUrl?: string;
+  dispose?: () => void;
 }
 
 export interface ExhaustNozzleSpec {
@@ -414,6 +422,133 @@ function getExhaustPlumeTexture(variant: 'afterburner' | 'hypersonic' = 'afterbu
   });
   cachedPlumeTextures[variant] = tex;
   return tex;
+}
+
+function getExhaustCrossFinTexture(variant: 'afterburner' | 'hypersonic' = 'afterburner'): THREE.Texture {
+  const key = `${variant}_crossfin`;
+  if (cachedPlumeTextures[key]) return cachedPlumeTextures[key];
+  if (typeof document === 'undefined') {
+    const fallback = createHeadlessTextureFallback('#ffffff', true);
+    cachedPlumeTextures[key] = fallback;
+    return fallback;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 128);
+
+  // Axial brightness gradient (x: 0 nozzle exit -> 1 plume tail)
+  const axial = ctx.createLinearGradient(0, 0, 256, 0);
+  if (variant === 'hypersonic') {
+    axial.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
+    axial.addColorStop(0.18, 'rgba(186, 230, 253, 0.85)');
+    axial.addColorStop(0.48, 'rgba(56, 189, 248, 0.56)');
+    axial.addColorStop(0.82, 'rgba(99, 102, 241, 0.16)');
+    axial.addColorStop(1.0, 'rgba(14, 165, 233, 0.0)');
+  } else {
+    axial.addColorStop(0.0, 'rgba(255, 253, 245, 0.96)');
+    axial.addColorStop(0.16, 'rgba(254, 240, 138, 0.88)');
+    axial.addColorStop(0.42, 'rgba(249, 115, 22, 0.62)');
+    axial.addColorStop(0.75, 'rgba(234, 88, 12, 0.22)');
+    axial.addColorStop(1.0, 'rgba(139, 92, 246, 0.0)');
+  }
+  ctx.fillStyle = axial;
+  ctx.fillRect(0, 0, 256, 128);
+
+  // Radial Gaussian feather mask so intersecting fins blend with zero hard plane edges
+  ctx.globalCompositeOperation = 'destination-in';
+  const radial = ctx.createLinearGradient(0, 0, 0, 128);
+  radial.addColorStop(0.0, 'rgba(255,255,255,0.0)');
+  radial.addColorStop(0.22, 'rgba(255,255,255,0.42)');
+  radial.addColorStop(0.5, 'rgba(255,255,255,1.0)');
+  radial.addColorStop(0.78, 'rgba(255,255,255,0.42)');
+  radial.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = radial;
+  ctx.fillRect(0, 0, 256, 128);
+  ctx.globalCompositeOperation = 'source-over';
+
+  const tex = configureSurfaceTexture(new THREE.CanvasTexture(canvas), {
+    isSrgb: true,
+    wrapS: THREE.ClampToEdgeWrapping,
+    wrapT: THREE.ClampToEdgeWrapping,
+  });
+  cachedPlumeTextures[key] = tex;
+  return tex;
+}
+
+/**
+ * Builds a closed-tip parabolic plume LatheGeometry extending along +Z in [0, 1].
+ * U = 0 at nozzle exit -> 1 at plume tip (matching exhaust plume texture gradient).
+ */
+function buildVolumetricPlumeConeGeometry(
+  baseRadius: number,
+  bulgeAmount: number,
+  radialSegments: number = 24,
+  axialSegments: number = 14
+): THREE.BufferGeometry {
+  const pts: THREE.Vector2[] = [];
+  for (let i = 0; i <= axialSegments; i++) {
+    const t = i / axialSegments;
+    const envelope = Math.pow(Math.max(0, 1 - t), 0.72);
+    const bulge = 1.0 + bulgeAmount * Math.sin(Math.min(1, t) * Math.PI * 1.12);
+    const r = t === 1 ? 0.004 : Math.max(0.01, baseRadius * envelope * bulge);
+    pts.push(new THREE.Vector2(r, t));
+  }
+  const geo = new THREE.LatheGeometry(pts, radialSegments);
+  // Rotate lathe Y-axis -> +Z exhaust direction
+  geo.rotateX(Math.PI / 2);
+  const uv = geo.getAttribute('uv');
+  for (let i = 0; i < uv.count; i++) {
+    const v = uv.getY(i);
+    uv.setXY(i, v, uv.getX(i));
+  }
+  uv.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds 3 intersecting axial flame fins (0°, 60°, 120°) extending along +Z in [0, 1].
+ * Eliminates flat/hollow silhouettes from side, oblique, and underside camera angles.
+ */
+function buildCruciformFinGeometry(): THREE.BufferGeometry {
+  const angles = [0, Math.PI / 3, (2 * Math.PI) / 3];
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  let vOffset = 0;
+
+  for (const ang of angles) {
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    // Tapered quad strip: full width near nozzle root, narrowing softly to tip
+    const zSteps = [0.0, 0.28, 0.65, 1.0];
+    const halfW = [0.76, 0.88, 0.56, 0.08];
+    for (let i = 0; i < zSteps.length; i++) {
+      const z = zSteps[i];
+      const w = halfW[i];
+      positions.push(-w * ca, -w * sa, z);
+      uvs.push(z, 0);
+      positions.push(w * ca, w * sa, z);
+      uvs.push(z, 1);
+    }
+    for (let i = 0; i < zSteps.length - 1; i++) {
+      const a = vOffset + i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, c, b, b, c, d);
+    }
+    vOffset += zSteps.length * 2;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 let cachedVaporConeTexture: THREE.Texture | null = null;
@@ -739,6 +874,7 @@ export function createRealisticExhaustSystem(
 } {
   const isHypersonic = primaryColorHex.toLowerCase() === '#38bdf8';
   const plumeTex = getExhaustPlumeTexture(isHypersonic ? 'hypersonic' : 'afterburner');
+  const crossFinTex = getExhaustCrossFinTexture(isHypersonic ? 'hypersonic' : 'afterburner');
   const flames: THREE.Mesh[] = [];
   const heatHazeMeshes: THREE.Mesh[] = [];
 
@@ -747,40 +883,30 @@ export function createRealisticExhaustSystem(
     attachTarget: THREE.Object3D;
     basePosition: THREE.Vector3;
     outerMesh: THREE.Mesh;
-    outerMat: THREE.MeshBasicMaterial;
+    outerMat: THREE.ShaderMaterial;
+    midSheathMesh: THREE.Mesh;
+    midSheathMat: THREE.MeshBasicMaterial;
     innerMesh: THREE.Mesh;
-    innerMat: THREE.MeshBasicMaterial;
+    innerMat: THREE.ShaderMaterial;
+    crossFinMesh: THREE.Mesh;
+    crossFinMat: THREE.MeshBasicMaterial;
     heatHazeMesh: THREE.Mesh;
     heatHazeMat: THREE.ShaderMaterial;
-    glowDiscMat: THREE.MeshBasicMaterial;
+    glowDomeMat: THREE.MeshBasicMaterial;
+    innerWallMat: THREE.MeshStandardMaterial;
     irisRing: THREE.Mesh;
     irisMat: THREE.MeshStandardMaterial;
-    diamonds: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; baseOffset: number }[];
     baseRadius: number;
     baseLength: number;
   }
 
   const runtimes: NozzleRuntime[] = [];
 
-  const unitPlumeGeo = new THREE.CylinderGeometry(0.95, 0.36, 1, 24, 8, true);
-  unitPlumeGeo.translate(0, -0.5, 0);
-  unitPlumeGeo.rotateX(-Math.PI / 2);
-
-  const posAttr = unitPlumeGeo.getAttribute('position');
-  for (let i = 0; i < posAttr.count; i++) {
-    const z = posAttr.getZ(i);
-    const bulge = 1.0 + 0.14 * Math.sin(Math.min(1, z) * Math.PI * 1.15);
-    posAttr.setX(i, posAttr.getX(i) * bulge);
-    posAttr.setY(i, posAttr.getY(i) * bulge);
-  }
-  posAttr.needsUpdate = true;
-
-  const uvAttr = unitPlumeGeo.getAttribute('uv');
-  for (let i = 0; i < uvAttr.count; i++) {
-    const v = uvAttr.getY(i);
-    uvAttr.setXY(i, 1 - v, uvAttr.getX(i));
-  }
-  uvAttr.needsUpdate = true;
+  // Volumetric closed-tip parabolic plume cones (outer, mid-sheath, incandescent core)
+  const unitOuterPlumeGeo = buildVolumetricPlumeConeGeometry(1.0, 0.16, 24, 14);
+  const unitMidPlumeGeo = buildVolumetricPlumeConeGeometry(0.76, 0.14, 20, 10);
+  const unitInnerPlumeGeo = buildVolumetricPlumeConeGeometry(0.56, 0.10, 18, 10);
+  const unitCrossFinGeo = buildCruciformFinGeometry();
 
   const unitHeatHazeGeo = new THREE.CylinderGeometry(1.06, 1.65, 1, 24, 20, true);
   unitHeatHazeGeo.translate(0, -0.5, 0);
@@ -793,31 +919,26 @@ export function createRealisticExhaustSystem(
   }
   hazeUvAttr.needsUpdate = true;
 
-  const diamondGeo = new THREE.OctahedronGeometry(0.46, 1);
-  diamondGeo.scale(1, 1, 1.85);
-
   specs.forEach((spec, idx) => {
     const nozzleGroup = new THREE.Group();
+    nozzleGroup.name = `exhaust_nozzle_assembly_${idx}`;
     nozzleGroup.position.copy(spec.position);
     const attachTarget = nozzleAttachParents?.[idx] || parent;
     attachTarget.add(nozzleGroup);
 
-    const glowDiscMat = applyLuminousExhaustBlending(
-      new THREE.MeshBasicMaterial({
-        color: isHypersonic ? '#e0f2fe' : '#ffedd5',
-        transparent: true,
-        opacity: 0.6,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-    );
-    const glowDisc = new THREE.Mesh(new THREE.CircleGeometry(spec.radius * 0.82, 16), glowDiscMat);
-    glowDisc.position.set(0, 0, -0.05);
-    glowDisc.renderOrder = 6;
-    glowDisc.frustumCulled = false;
-    nozzleGroup.add(glowDisc);
-
     const nozzlePbr = getAircraftSurfacePbrMaps('titanium-nozzle');
+    const shroudDepth = Math.max(0.28, spec.radius * 1.15);
+
+    // Double-walled convergent-divergent nozzle: metallic outer shroud + glowing inner liner
+    const outerWallPts = [
+      new THREE.Vector2(spec.radius * 1.06, -shroudDepth),
+      new THREE.Vector2(spec.radius * 1.02, -shroudDepth * 0.45),
+      new THREE.Vector2(spec.radius * 0.93, 0.02),
+    ];
+    const outerWallGeo = new THREE.LatheGeometry(outerWallPts, 22);
+    outerWallGeo.rotateX(Math.PI / 2);
+    outerWallGeo.computeVertexNormals();
+
     const irisMat = new THREE.MeshStandardMaterial({
       color: '#283244',
       normalMap: nozzlePbr.normalMap,
@@ -827,49 +948,164 @@ export function createRealisticExhaustSystem(
       emissive: primaryColorHex,
       emissiveIntensity: 0.2,
       metalness: 0.96,
-      roughness: 0.78,
+      roughness: 0.72,
       envMapIntensity: 1.75,
     });
+    const outerWall = new THREE.Mesh(outerWallGeo, irisMat);
+    outerWall.name = `exhaust_nozzle_outer_wall_${idx}`;
+    outerWall.userData.disableSelfShadow = true;
+    outerWall.castShadow = true;
+    outerWall.receiveShadow = false;
+    nozzleGroup.add(outerWall);
+
+    const innerWallPts = [
+      new THREE.Vector2(spec.radius * 0.84, -shroudDepth * 0.96),
+      new THREE.Vector2(spec.radius * 0.76, -shroudDepth * 0.42),
+      new THREE.Vector2(spec.radius * 0.89, 0.01),
+    ];
+    const innerWallGeo = new THREE.LatheGeometry(innerWallPts, 20);
+    innerWallGeo.rotateX(Math.PI / 2);
+    innerWallGeo.computeVertexNormals();
+
+    const innerWallMat = new THREE.MeshStandardMaterial({
+      color: '#1e2430',
+      emissive: primaryColorHex,
+      emissiveIntensity: 0.35,
+      metalness: 0.78,
+      roughness: 0.56,
+      side: THREE.BackSide,
+    });
+    const innerWall = new THREE.Mesh(innerWallGeo, innerWallMat);
+    innerWall.name = `exhaust_nozzle_inner_wall_${idx}`;
+    innerWall.userData.noShadow = true;
+    innerWall.castShadow = false;
+    innerWall.receiveShadow = false;
+    nozzleGroup.add(innerWall);
+
+    // Turbine flameholder ring + radial strut crossbars inside liner for deep 3D rear/side read
     const irisRing = new THREE.Mesh(
-      new THREE.TorusGeometry(spec.radius * 0.92, Math.max(0.03, spec.radius * 0.085), 8, 20),
+      new THREE.TorusGeometry(spec.radius * 0.91, Math.max(0.032, spec.radius * 0.088), 10, 22),
       irisMat
     );
-    irisRing.position.set(0, 0, -0.02);
+    irisRing.name = `exhaust_nozzle_lip_${idx}`;
+    irisRing.position.set(0, 0, -0.015);
+    irisRing.userData.disableSelfShadow = true;
+    irisRing.castShadow = true;
+    irisRing.receiveShadow = false;
     nozzleGroup.add(irisRing);
 
-    const outerMat = applyLuminousExhaustBlending(
+    const holderRing = new THREE.Mesh(
+      new THREE.TorusGeometry(spec.radius * 0.54, Math.max(0.018, spec.radius * 0.042), 6, 16),
+      innerWallMat
+    );
+    holderRing.position.set(0, 0, -shroudDepth * 0.62);
+    holderRing.userData.noShadow = true;
+    nozzleGroup.add(holderRing);
+
+    const spokeGeo = new THREE.BoxGeometry(spec.radius * 1.48, Math.max(0.018, spec.radius * 0.045), 0.032);
+    for (let s = 0; s < 3; s++) {
+      const spoke = new THREE.Mesh(spokeGeo, innerWallMat);
+      spoke.position.set(0, 0, -shroudDepth * 0.62);
+      spoke.rotation.z = (s * Math.PI) / 3;
+      spoke.userData.noShadow = true;
+      nozzleGroup.add(spoke);
+    }
+
+    // 3D hemispherical core glow dome recessed inside the burner liner (replaces flat CircleGeometry)
+    const glowDomeMat = applyLuminousExhaustBlending(
       new THREE.MeshBasicMaterial({
-        map: plumeTex,
-        color: '#ffffff',
+        color: isHypersonic ? '#e0f2fe' : '#ffedd5',
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.68,
         depthWrite: false,
         side: THREE.DoubleSide,
       })
     );
-    const outerMesh = new THREE.Mesh(unitPlumeGeo, outerMat);
+    const glowDomeGeo = new THREE.SphereGeometry(
+      spec.radius * 0.78,
+      18,
+      10,
+      0,
+      Math.PI * 2,
+      0,
+      Math.PI * 0.58
+    );
+    glowDomeGeo.rotateX(Math.PI / 2);
+    glowDomeGeo.scale(1, 1, 0.55);
+    const glowDome = new THREE.Mesh(glowDomeGeo, glowDomeMat);
+    glowDome.name = `exhaust_core_dome_${idx}`;
+    glowDome.position.set(0, 0, -shroudDepth * 0.34);
+    glowDome.renderOrder = 6;
+    glowDome.frustumCulled = false;
+    glowDome.userData.noShadow = true;
+    nozzleGroup.add(glowDome);
+
+    const outerMat = createVolumetricPlumeMaterial({
+      layer: 'outer',
+      isHypersonic,
+      primaryColorHex,
+      diamondColorHex,
+    });
+    const outerMesh = new THREE.Mesh(unitOuterPlumeGeo, outerMat);
+    outerMesh.name = `exhaust_plume_outer_${idx}`;
     outerMesh.scale.set(spec.radius, spec.radius, spec.length);
     outerMesh.renderOrder = 7;
     outerMesh.frustumCulled = false;
+    outerMesh.userData.noShadow = true;
     nozzleGroup.add(outerMesh);
     flames.push(outerMesh);
 
-    const innerMat = applyLuminousExhaustBlending(
+    const midSheathMat = applyLuminousExhaustBlending(
       new THREE.MeshBasicMaterial({
         map: plumeTex,
-        color: isHypersonic ? '#e0f2fe' : '#fffbeb',
+        color: isHypersonic ? '#7dd3fc' : '#fb923c',
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.22,
         depthWrite: false,
         side: THREE.DoubleSide,
       })
     );
-    const innerMesh = new THREE.Mesh(unitPlumeGeo, innerMat);
-    innerMesh.scale.set(spec.radius * 0.54, spec.radius * 0.54, spec.length * 0.72);
+    const midSheathMesh = new THREE.Mesh(unitMidPlumeGeo, midSheathMat);
+    midSheathMesh.name = `exhaust_plume_mid_${idx}`;
+    midSheathMesh.scale.set(spec.radius, spec.radius, spec.length * 0.86);
+    midSheathMesh.renderOrder = 7;
+    midSheathMesh.frustumCulled = false;
+    midSheathMesh.userData.noShadow = true;
+    nozzleGroup.add(midSheathMesh);
+
+    const innerMat = createVolumetricPlumeMaterial({
+      layer: 'inner',
+      isHypersonic,
+      primaryColorHex,
+      diamondColorHex,
+    });
+    const innerMesh = new THREE.Mesh(unitInnerPlumeGeo, innerMat);
+    innerMesh.name = `exhaust_plume_inner_${idx}`;
+    innerMesh.scale.set(spec.radius * 0.92, spec.radius * 0.92, spec.length * 0.78);
     innerMesh.renderOrder = 8;
     innerMesh.frustumCulled = false;
+    innerMesh.userData.noShadow = true;
     nozzleGroup.add(innerMesh);
     flames.push(innerMesh);
+
+    // Intersecting 3-fin cruciform volumetric glow core (reads solid from side & belly angles)
+    const crossFinMat = applyLuminousExhaustBlending(
+      new THREE.MeshBasicMaterial({
+        map: crossFinTex,
+        color: isHypersonic ? '#e0f2fe' : '#fde68a',
+        transparent: true,
+        opacity: 0.58,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    const crossFinMesh = new THREE.Mesh(unitCrossFinGeo, crossFinMat);
+    crossFinMesh.name = `exhaust_plume_cross_fins_${idx}`;
+    crossFinMesh.scale.set(spec.radius, spec.radius, spec.length * 0.95);
+    crossFinMesh.renderOrder = 8;
+    crossFinMesh.frustumCulled = false;
+    crossFinMesh.userData.noShadow = true;
+    nozzleGroup.add(crossFinMesh);
 
     const heatHazeMat = createHeatDistortionMaterial(
       isHypersonic ? '#7dd3fc' : '#fdba74',
@@ -879,30 +1115,17 @@ export function createRealisticExhaustSystem(
     heatHazeMesh.name = 'exhaust_heat_haze';
     heatHazeMesh.renderOrder = 5;
     heatHazeMesh.frustumCulled = false;
+    heatHazeMesh.userData.noShadow = true;
     heatHazeMesh.scale.set(spec.radius * 1.15, spec.radius * 1.15, spec.length * 1.5);
     nozzleGroup.add(heatHazeMesh);
     heatHazeMeshes.push(heatHazeMesh);
 
-    const diamonds: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; baseOffset: number }[] = [];
-    for (let d = 0; d < 5; d++) {
-      const dMat = applyLuminousExhaustBlending(
-        new THREE.MeshBasicMaterial({
-          color: d <= 1 ? '#fff7ed' : diamondColorHex,
-          transparent: true,
-          opacity: 0,
-          depthWrite: false,
-        })
-      );
-      const dMesh = new THREE.Mesh(diamondGeo, dMat);
-      const frac = 0.11 + d * 0.16;
-      dMesh.position.set(0, 0, spec.length * frac);
-      const shrink = 1 - d * 0.14;
-      dMesh.scale.setScalar(spec.radius * 0.45 * shrink);
-      dMesh.renderOrder = 9;
-      dMesh.frustumCulled = false;
-      nozzleGroup.add(dMesh);
-      diamonds.push({ mesh: dMesh, mat: dMat, baseOffset: frac });
-    }
+    // Lightweight metadata anchor for volumetric GLSL Mach shock-diamond shader (zero extra draw calls / zero facets)
+    const diamondAnchor = new THREE.Group();
+    diamondAnchor.name = `exhaust_mach_diamond_node_${idx}_0`;
+    diamondAnchor.userData.shaderDriven = true;
+    diamondAnchor.position.set(0, 0, spec.length * 0.16);
+    nozzleGroup.add(diamondAnchor);
 
     runtimes.push({
       nozzleGroup,
@@ -910,14 +1133,18 @@ export function createRealisticExhaustSystem(
       basePosition: spec.position.clone(),
       outerMesh,
       outerMat,
+      midSheathMesh,
+      midSheathMat,
       innerMesh,
       innerMat,
+      crossFinMesh,
+      crossFinMat,
       heatHazeMesh,
       heatHazeMat,
-      glowDiscMat,
+      glowDomeMat,
+      innerWallMat,
       irisRing,
       irisMat,
-      diamonds,
       baseRadius: spec.radius,
       baseLength: spec.length,
     });
@@ -990,17 +1217,15 @@ export function createRealisticExhaustSystem(
   shockDiscMesh.visible = false;
   parent.add(shockDiscMesh);
 
-  let maxVisibleDiamonds = 5;
-  parent.userData.setExhaustDiamondCap = (cap: number) => {
-    const clamped = Math.max(1, Math.min(5, Math.round(Number.isFinite(cap) ? cap : 5)));
-    if (clamped !== maxVisibleDiamonds) {
-      maxVisibleDiamonds = clamped;
-      for (const rt of runtimes) {
-        for (let i = maxVisibleDiamonds; i < rt.diamonds.length; i++) {
-          rt.diamonds[i].mesh.visible = false;
-        }
-      }
+  let bounceLightEnabled = true;
+  parent.userData.setExhaustBounceLightEnabled = (enabled: boolean) => {
+    bounceLightEnabled = Boolean(enabled);
+    if (!bounceLightEnabled) {
+      abLight.intensity = 0;
     }
+  };
+  parent.userData.setExhaustDiamondCap = (_cap: number) => {
+    // Volumetric GLSL shock diamonds run smoothly in fragment shader with zero extra draw calls
   };
 
   const _nozzlePosInGroup = new THREE.Vector3();
@@ -1035,7 +1260,9 @@ export function createRealisticExhaustSystem(
       : 1.0 + Math.min(0.42, mach * 0.14);
     const vacuumPlumeFlare = 1.0 + vacuumExpansion * 0.36;
 
-    abLight.intensity = (abFactor * 4.2 + abRing.brightness * 2.2) * flickerA;
+    abLight.intensity = bounceLightEnabled
+      ? (abFactor * 4.4 + abRing.brightness * 2.2) * flickerA
+      : 0;
 
     const transonicDist = Math.abs(mach - 1.005);
     if (transonicDist < 0.075 && vaporDensityFactor > 0.02) {
@@ -1127,13 +1354,36 @@ export function createRealisticExhaustSystem(
       const plumeLen = rawPlumeLen * plumeLengthScale;
 
       rt.outerMesh.visible = thr > 0.03;
+      rt.midSheathMesh.visible = thr > 0.06;
       rt.innerMesh.visible = thr > 0.08;
+      rt.crossFinMesh.visible = thr > 0.05;
 
-      rt.outerMesh.scale.set(plumeRad, plumeRad, plumeLen);
-      rt.outerMat.opacity = Math.min(0.88, 0.15 + thr * 0.36 + abFactor * 0.42) * (1.0 - vacuumExpansion * 0.16);
+      const plumeParams = computeVolumetricPlumeParams(thr, mach, altitudeMeters, safeRho);
+      const shaderRad = plumeRad * Math.min(1.32, plumeParams.expansionScale * 0.92);
 
-      rt.innerMesh.scale.set(plumeRad * 0.56, plumeRad * 0.56, plumeLen * 0.72);
-      rt.innerMat.opacity = Math.min(0.95, 0.18 + thr * 0.42 + abFactor * 0.38);
+      rt.outerMesh.scale.set(shaderRad * 1.06, shaderRad * 1.06, plumeLen * 1.04);
+      rt.outerMat.uniforms.uTime.value = timeSec;
+      rt.outerMat.uniforms.uThrottle.value = thr;
+      rt.outerMat.uniforms.uAbFactor.value = plumeParams.abFactor;
+      rt.outerMat.uniforms.uDiamondFreq.value = plumeParams.diamondFreq;
+      rt.outerMat.uniforms.uDiamondIntensity.value = plumeParams.diamondIntensity;
+      rt.outerMat.uniforms.uOpacity.value = plumeParams.opacity * 0.88;
+
+      rt.midSheathMesh.scale.set(plumeRad * 0.9, plumeRad * 0.9, plumeLen * 0.78);
+      rt.midSheathMesh.rotation.z = timeSec * 1.6;
+      rt.midSheathMat.opacity = Math.min(0.28, 0.04 + thr * 0.10 + abFactor * 0.14) * (1.0 - vacuumExpansion * 0.18);
+
+      rt.innerMesh.scale.set(shaderRad * 0.88, shaderRad * 0.88, plumeLen * 0.86);
+      rt.innerMat.uniforms.uTime.value = timeSec;
+      rt.innerMat.uniforms.uThrottle.value = thr;
+      rt.innerMat.uniforms.uAbFactor.value = plumeParams.abFactor;
+      rt.innerMat.uniforms.uDiamondFreq.value = plumeParams.diamondFreq;
+      rt.innerMat.uniforms.uDiamondIntensity.value = plumeParams.diamondIntensity;
+      rt.innerMat.uniforms.uOpacity.value = Math.min(1.0, plumeParams.opacity * 1.12);
+
+      rt.crossFinMesh.scale.set(plumeRad * 0.88, plumeRad * 0.88, plumeLen * 0.82);
+      rt.crossFinMesh.rotation.z = Math.sin(timeSec * 29.0) * 0.08 + timeSec * 0.65;
+      rt.crossFinMat.opacity = Math.min(0.26, 0.03 + thr * 0.09 + abFactor * 0.14) * (1.0 - vacuumExpansion * 0.14);
 
       const hazeLen = rt.baseLength * (0.65 + thr * 0.95 + abFactor * 0.85) * machStretch * plumeLengthScale;
       const hazeRad = rt.baseRadius * (0.98 + thr * 0.42 + abFactor * 0.32) * abRing.diameterScale;
@@ -1146,27 +1396,14 @@ export function createRealisticExhaustSystem(
       rt.heatHazeMat.uniforms.uAbRingBrightness.value = abRing.brightness;
       rt.heatHazeMat.uniforms.uAbRingDiameterScale.value = abRing.diameterScale;
 
-      rt.glowDiscMat.opacity = 0.18 + thr * 0.42 + abFactor * 0.4;
+      rt.glowDomeMat.opacity = 0.22 + thr * 0.42 + abFactor * 0.36;
       const irisScale = 0.78 + thr * 0.22 + abFactor * 0.18;
       rt.irisRing.scale.set(irisScale, irisScale, 1);
       const thermalEmissive = computeNozzleThermalEmissive(thr, isHypersonic);
       rt.irisMat.emissive.set(thermalEmissive.colorHex);
       rt.irisMat.emissiveIntensity = thermalEmissive.intensity;
-
-      const diamondVacSoften = 1.0 - vacuumExpansion * 0.45;
-      for (let i = 0; i < rt.diamonds.length; i++) {
-        const d = rt.diamonds[i];
-        const visible = i < maxVisibleDiamonds && abFactor > 0.05 && diamondVacSoften > 0.15;
-        d.mesh.visible = visible;
-        if (visible) {
-          const pulse = 0.86 + 0.14 * Math.sin(timeSec * 64.0 + i * 1.4);
-          const falloff = 1.0 - i * 0.16;
-          d.mesh.position.z = plumeLen * d.baseOffset;
-          const rScale = rt.baseRadius * (0.42 - i * 0.045) * (0.72 + abFactor * 0.48) * (1.0 + vacuumExpansion * 0.22) * pulse;
-          d.mesh.scale.set(rScale, rScale, rScale * (1.15 + abFactor * 0.55));
-          d.mat.opacity = Math.min(0.98, abFactor * 0.96 * falloff * diamondVacSoften * pulse);
-        }
-      }
+      rt.innerWallMat.emissive.set(thermalEmissive.colorHex);
+      rt.innerWallMat.emissiveIntensity = thermalEmissive.intensity * 1.45 + 0.12;
     }
   };
 
@@ -1299,6 +1536,8 @@ export function createAnimatedLandingGear(
     const tire = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 20), tireMat);
     tire.rotation.z = Math.PI / 2;
     tire.castShadow = true;
+    tire.receiveShadow = false;
+    tire.userData.disableSelfShadow = true;
 
     for (const sideSign of [-1, 1]) {
       const shoulder = new THREE.Mesh(
@@ -1343,26 +1582,32 @@ export function createAnimatedLandingGear(
     return wGroup;
   };
 
+  const noseGearUnit = new THREE.Group();
+  noseGearUnit.name = 'landing_gear_nose';
+  gearGroup.add(noseGearUnit);
+
   const bayMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.9, metalness: 0.2 });
   const noseBayHousing = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, drop * 0.78), bayMat);
   noseBayHousing.position.set(0, hipY + 0.04, noseZ + drop * 0.39);
-  gearGroup.add(noseBayHousing);
+  noseGearUnit.add(noseBayHousing);
   // Internal wheel-well structural ribs
   for (const ribOffset of [-0.28, 0, 0.28]) {
     const rib = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.045, 0.035), collarMat);
     rib.position.set(0, hipY + 0.02, noseZ + drop * 0.39 + ribOffset);
-    gearGroup.add(rib);
+    noseGearUnit.add(rib);
   }
 
   const nosePivot = new THREE.Group();
   nosePivot.name = 'nose_gear_pivot';
   nosePivot.position.set(0, hipY, noseZ);
-  gearGroup.add(nosePivot);
+  noseGearUnit.add(nosePivot);
 
   const noseUpperLen = noseAxleDrop * 0.6;
   const noseUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.062, noseUpperLen, 12), strutMat);
   noseUpper.position.set(0, -noseUpperLen * 0.5, 0);
   noseUpper.castShadow = true;
+  noseUpper.receiveShadow = false;
+  noseUpper.userData.disableSelfShadow = true;
   const noseCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.082, 0.085, 12), collarMat);
   noseCollar.position.set(0, -noseUpperLen * 0.96, 0);
 
@@ -1389,6 +1634,8 @@ export function createAnimatedLandingGear(
   const noseLower = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, noseLowerLen, 12), pistonMat);
   noseLower.position.set(0, noseLowerLen * 0.48, 0);
   noseLower.castShadow = true;
+  noseLower.receiveShadow = false;
+  noseLower.userData.disableSelfShadow = true;
 
   const forkArmL = new THREE.Mesh(new THREE.BoxGeometry(0.035, noseWheelRadius * 1.15, 0.08), strutMat);
   forkArmL.position.set(-drop * 0.08, noseWheelRadius * 0.42, 0);
@@ -1403,13 +1650,19 @@ export function createAnimatedLandingGear(
   const noseLamp = new THREE.Mesh(new THREE.CircleGeometry(0.056, 12), lightMat);
   noseLamp.position.set(0, noseAxleDrop * 0.36, -0.138);
   noseLamp.rotation.y = Math.PI;
+  noseLamp.userData.noShadow = true;
 
   const lightConeGeo = new THREE.ConeGeometry(1.5, 9.5, 16, 1, true);
   lightConeGeo.translate(0, -4.75, 0);
   lightConeGeo.rotateX(Math.PI / 2);
   const noseLightBeam = new THREE.Mesh(lightConeGeo, beamMat);
+  noseLightBeam.name = 'aircraft_landing_light_cone_nose';
   noseLightBeam.position.set(0, noseAxleDrop * 0.36, -0.15);
   noseLightBeam.rotation.x = -0.14;
+  noseLightBeam.castShadow = false;
+  noseLightBeam.receiveShadow = false;
+  noseLightBeam.renderOrder = 4;
+  noseLightBeam.userData.noShadow = true;
 
   const noseWheel = buildWheel(noseWheelRadius, drop * 0.11, false);
   noseWheel.name = 'nose_wheel_tire';
@@ -1457,7 +1710,7 @@ export function createAnimatedLandingGear(
   noseCollarDoorMesh.position.set(0.18, 0, 0);
   noseCollarDoor.add(noseCollarDoorMesh);
 
-  gearGroup.add(noseDoorL, noseDoorR, noseCollarDoor);
+  noseGearUnit.add(noseDoorL, noseDoorR, noseCollarDoor);
 
   interface MainGearAssembly {
     side: number;
@@ -1481,17 +1734,23 @@ export function createAnimatedLandingGear(
     const strutLen = Math.hypot(footX, mainAxleDrop);
     const strutAngleZ = Math.atan2(footX, mainAxleDrop);
 
+    const mainGearUnit = new THREE.Group();
+    mainGearUnit.name = side < 0 ? 'landing_gear_l' : 'landing_gear_r';
+    gearGroup.add(mainGearUnit);
+
     const pivot = new THREE.Group();
     pivot.name = side < 0 ? 'main_gear_pivot_left' : 'main_gear_pivot_right';
     pivot.rotation.order = 'XZY';
     pivot.position.set(hipX, hipY, mainZ);
-    gearGroup.add(pivot);
+    mainGearUnit.add(pivot);
 
     const mainUpperLen = strutLen * 0.64;
     const mainUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.074, mainUpperLen, 12), strutMat);
     mainUpper.position.set((footX * mainUpperLen * 0.5) / strutLen, (-mainAxleDrop * mainUpperLen * 0.5) / strutLen, 0);
     mainUpper.rotation.z = strutAngleZ;
     mainUpper.castShadow = true;
+    mainUpper.receiveShadow = false;
+    mainUpper.userData.disableSelfShadow = true;
 
     const mainCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.098, 0.085, 12), collarMat);
     mainCollar.position.set((footX * mainUpperLen * 0.96) / strutLen, (-mainAxleDrop * mainUpperLen * 0.96) / strutLen, 0);
@@ -1513,6 +1772,8 @@ export function createAnimatedLandingGear(
     );
     mainLower.rotation.z = strutAngleZ;
     mainLower.castShadow = true;
+    mainLower.receiveShadow = false;
+    mainLower.userData.disableSelfShadow = true;
 
     // Axle twist pivot rotates tire flat horizontally (90 deg) when stowing inside thin fuselage bays
     const wheelStowPivot = new THREE.Group();
@@ -1555,7 +1816,7 @@ export function createAnimatedLandingGear(
     const bayWidth = Math.max(0.38, trackX * 0.32);
     const mainBay = new THREE.Mesh(new THREE.BoxGeometry(bayWidth, 0.075, drop * 0.74), bayMat);
     mainBay.position.set(bayCenterX, hipY + 0.038, mainZ - drop * 0.36);
-    gearGroup.add(mainBay);
+    mainGearUnit.add(mainBay);
 
     // Inner wheel-well bay door (sequential: opens before gear swings, closes once gear locks down!)
     const seqDoorW = bayWidth * 0.72;
@@ -1567,7 +1828,7 @@ export function createAnimatedLandingGear(
     const seqDoorInner = new THREE.Mesh(new THREE.BoxGeometry(seqDoorW * 0.82, 0.014, drop * 0.50), doorInnerMat);
     seqDoorInner.position.set(side * seqDoorW * 0.5, 0.016, 0);
     seqBayDoorPivot.add(seqDoorMesh, seqDoorInner);
-    gearGroup.add(seqBayDoorPivot);
+    mainGearUnit.add(seqBayDoorPivot);
 
     // Outer strut fairing door (stays open alongside extended main strut)
     const strutDoorW = Math.max(0.24, bayWidth * 0.52);
@@ -1582,7 +1843,7 @@ export function createAnimatedLandingGear(
     doorPushrod.position.set(-side * strutDoorW * 0.35, 0.06, -drop * 0.10);
     doorPushrod.rotation.z = side * 0.65;
     strutDoorPivot.add(doorMesh, doorInner, doorPushrod);
-    gearGroup.add(strutDoorPivot);
+    mainGearUnit.add(strutDoorPivot);
 
     mainAssemblies.push({
       side,
@@ -1677,6 +1938,23 @@ export function createAnimatedLandingGear(
       }
     }
   };
+
+  // Prevent thin bay doors, internal wheel-well boxes, bolts, and additive cones from casting stray dark shadow blocks
+  gearGroup.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.userData.noShadow) {
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      return;
+    }
+    if (obj.userData.disableSelfShadow) {
+      obj.receiveShadow = false;
+      return;
+    }
+    obj.castShadow = false;
+    obj.receiveShadow = false;
+    obj.userData.noShadow = true;
+  });
 
   update(0, 0, 0, 0, 0, 0);
   return { gearGroup, update };
@@ -1896,6 +2174,10 @@ export function createAircraftExternalLightsSystem(
     cone.position.copy(lSpec.pos);
     cone.rotation.x = -(lSpec.pitchDownRad ?? 0.12);
     cone.scale.setScalar(0.01);
+    cone.castShadow = false;
+    cone.receiveShadow = false;
+    cone.renderOrder = 4;
+    cone.userData.noShadow = true;
     targetParent.add(cone);
 
     const flareMat = new THREE.SpriteMaterial({
@@ -2340,54 +2622,6 @@ export function getCanopyMicroScratchTexture(): THREE.Texture {
     wrapT: THREE.RepeatWrapping,
   });
   cachedCanopyScratchTex = tex;
-  return tex;
-}
-
-const cachedHudReticleTextures: Record<string, THREE.Texture> = {};
-function getHudCombinerReticleTexture(hudHex: string): THREE.Texture {
-  if (cachedHudReticleTextures[hudHex]) return cachedHudReticleTextures[hudHex];
-  if (typeof document === 'undefined') {
-    const fb = createHeadlessTextureFallback(hudHex, true);
-    cachedHudReticleTextures[hudHex] = fb;
-    return fb;
-  }
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, 256, 256);
-
-  // Optical glass chamfer rim glow (center stays 100% crisp for projected collimated symbology)
-  ctx.strokeStyle = hudHex;
-  ctx.lineWidth = 3.2;
-  ctx.strokeRect(3, 3, 250, 250);
-
-  ctx.globalAlpha = 0.62;
-  ctx.lineWidth = 1.6;
-  ctx.strokeRect(8, 8, 240, 240);
-
-  // Corner optical calibration fiducials
-  ctx.globalAlpha = 0.85;
-  ctx.lineWidth = 2.0;
-  ctx.beginPath();
-  for (const [cx, cy, sx, sy] of [
-    [14, 14, 1, 1],
-    [242, 14, -1, 1],
-    [14, 242, 1, -1],
-    [242, 242, -1, -1],
-  ] as const) {
-    ctx.moveTo(cx, cy + sy * 16);
-    ctx.lineTo(cx, cy);
-    ctx.lineTo(cx + sx * 16, cy);
-  }
-  ctx.stroke();
-
-  const tex = configureSurfaceTexture(new THREE.CanvasTexture(canvas), {
-    isSrgb: true,
-    wrapS: THREE.ClampToEdgeWrapping,
-    wrapT: THREE.ClampToEdgeWrapping,
-  });
-  cachedHudReticleTextures[hudHex] = tex;
   return tex;
 }
 
@@ -3063,15 +3297,7 @@ export function buildCockpitDetailGroup(options: {
     side: THREE.DoubleSide,
     depthWrite: false,
   });
-  const hudReticleMat = new THREE.MeshBasicMaterial({
-    map: getHudCombinerReticleTexture(hudHex),
-    color: '#ffffff',
-    transparent: true,
-    opacity: 0.28,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
+  const hudReticleMat = createCollimatedHudMaterial(hudHex);
 
   // Combiner placed cleanly on the forward line of sight above the glareshield & anchored to hudCradleBase
   const hudGlassY = isLowProfile ? 0.112 : 0.155;
@@ -3387,7 +3613,7 @@ export function buildCockpitDetailGroup(options: {
     hudGlassMat.emissiveIntensity = 0.14 + nightBoost * 0.24;
     hudSheenMat.uniforms.uDaylight.value = day;
     hudSheenMat.uniforms.uSunGlare.value = sunGlareVal;
-    hudReticleMat.opacity = 0.22 + nightBoost * 0.38;
+    hudReticleMat.uniforms.uOpacity.value = 0.34 + nightBoost * 0.44;
     hudEdgeMat.opacity = 0.30 + day * 0.28;
     collimatorLensMat.opacity = 0.28 + nightBoost * 0.32;
     floodStripMat.opacity = 0.07 + nightBoost * 0.76;

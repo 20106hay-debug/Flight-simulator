@@ -6,6 +6,11 @@ import {
   isClearedOfAirportCorridors,
   quantizeScenerySector,
 } from './continuousSceneryStreamer.ts';
+import {
+  isInVictoriaHarbourChannel,
+  isLandElevationForBuilding,
+  sampleProceduralTerrainBiome,
+} from '../models/terrainElevation.ts';
 
 export interface OverpassElement {
   id: number;
@@ -49,6 +54,9 @@ export function parseOverpassBuildingsPayload(
     const { lat, lon } = el.center;
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
     if (!isClearedOfAirportCorridors(lat, lon, airports)) continue;
+    if (isInVictoriaHarbourChannel(lat, lon)) continue;
+    const biome = sampleProceduralTerrainBiome(lat, lon, airports);
+    if (!isLandElevationForBuilding(biome.elev, biome.landFactor, 0.32)) continue;
 
     const rawHeight = parseFloat(String(el.tags?.height || '').replace(/[^\d.]/g, ''));
     const rawLevels = parseFloat(

@@ -83,6 +83,7 @@ export interface FaultStepInput {
   dynamicPressureKpa: number;
   thermalLoadRatio: number;
   isCivilian?: boolean;
+  unlimitedLimits?: boolean;
 }
 
 /**
@@ -105,7 +106,11 @@ export function stepStructuralThermalState(
   let overGTimerSec = prev.overGTimerSec;
   let fatigueRatio = prev.fatigueRatio;
 
-  if (!input.isOnGround && absG > maxSafeG * 0.94) {
+  if (input.unlimitedLimits) {
+    // Unlimited Limits: clear & bypass over-G fatigue and aero-thermal overload accumulation
+    overGTimerSec = 0;
+    fatigueRatio = 0;
+  } else if (!input.isOnGround && absG > maxSafeG * 0.94) {
     overGTimerSec += dt;
     const excessNorm = clamp01((absG - maxSafeG * 0.94) / Math.max(1.0, maxSafeG * 0.35));
     const qStress = qKpa > 55 ? clamp01((qKpa - 55) / 60) * 0.45 : 0;
@@ -117,9 +122,13 @@ export function stepStructuralThermalState(
 
   let highHeatTimerSec = prev.highHeatTimerSec;
   let thermalAccumRatio = prev.thermalAccumRatio;
-  const highHeatActive = !input.isOnGround && (heatRatio >= 0.68 || (mach > 2.4 && qKpa > 42));
+  const highHeatActive =
+    !input.unlimitedLimits && !input.isOnGround && (heatRatio >= 0.68 || (mach > 2.4 && qKpa > 42));
 
-  if (highHeatActive) {
+  if (input.unlimitedLimits) {
+    highHeatTimerSec = 0;
+    thermalAccumRatio = 0;
+  } else if (highHeatActive) {
     highHeatTimerSec += dt;
     const heatExcess = clamp01((Math.max(heatRatio, 0.68) - 0.68) / 0.32);
     thermalAccumRatio = clamp01(thermalAccumRatio + (0.016 + heatExcess * 0.055) * dt);
@@ -144,7 +153,8 @@ export function stepStructuralThermalState(
 export function computeFaultSnapshot(
   toggles: FaultToggles,
   accum: StructuralThermalState,
-  instantThermalLoadRatio: number = 0
+  instantThermalLoadRatio: number = 0,
+  unlimitedLimits: boolean = false
 ): FaultSystemSnapshot {
   const damagedParts: DamagedPartEntry[] = [];
   let alertLevel: FaultAlertLevel = 'nominal';
@@ -182,8 +192,8 @@ export function computeFaultSnapshot(
     adviceParts.push('執行機腹迫降：極低下降率平飄觸地並關油門');
   }
 
-  const fat = clamp01(accum.fatigueRatio);
-  if (fat >= 0.18) {
+  const fat = unlimitedLimits ? 0 : clamp01(accum.fatigueRatio);
+  if (!unlimitedLimits && fat >= 0.18) {
     const lossMult = 1 - fat * 0.28;
     controlMult *= lossMult;
     const fatPct = Math.round(fat * 100);
@@ -193,8 +203,10 @@ export function computeFaultSnapshot(
     if (fat >= 0.42) adviceParts.push('限制拉桿 G 力，建議儘速返場維修');
   }
 
-  const effHeat = Math.max(clamp01(accum.thermalAccumRatio), clamp01(instantThermalLoadRatio));
-  if (effHeat >= 0.65) {
+  const effHeat = unlimitedLimits
+    ? 0
+    : Math.max(clamp01(accum.thermalAccumRatio), clamp01(instantThermalLoadRatio));
+  if (!unlimitedLimits && effHeat >= 0.65) {
     const heatPenalty = clamp01((effHeat - 0.65) / 0.35);
     thrustMult *= 1 - heatPenalty * 0.22;
     controlMult *= 1 - heatPenalty * 0.14;

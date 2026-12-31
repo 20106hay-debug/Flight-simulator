@@ -25,6 +25,8 @@ import { buildSurfaceHeadingQuaternion, latLonToVector3 } from './runwayModel';
 import {
   SlippyTileBounds,
   hash2D,
+  isInVictoriaHarbourChannel,
+  isLandElevationForBuilding,
   latLonToTileXY,
   sampleProceduralTerrainBiome,
   sampleProceduralTerrainElevation,
@@ -369,6 +371,7 @@ export class GeoTerrainSystem {
   private fastTeleportBoostFrames = 0;
   private teleportEpoch = 0;
   private hasInitialPopulate = false;
+  private loadedRealSatTileCount = 0;
   private disposed = false;
 
   private lastUpdateDurationMs = 0;
@@ -789,7 +792,10 @@ float geoShoreFoam = 0.0;
     satShaded = mix(satShaded, cartoCol, clamp(uCartographicMode, 0.0, 1.0));
   }
 
-  vec3 blended = mix(fallbackShaded, satShaded, uSatLoaded);
+  // Do NOT draw fake procedural land/parcels/rivers while satellite tiles are loading;
+  // render a neutral deep-slate surface until real satellite imagery arrives.
+  vec3 awaitingSatCol = vec3(0.032, 0.048, 0.078) * (0.85 + 0.15 * max(hillDot, 0.0));
+  vec3 blended = mix(awaitingSatCol, satShaded, uSatLoaded);
   // Subtle AI-tuned regional terrain contrast & foliage/ocean richness (kept natural globally)
   float contrastScale = uAiTerrainAdjust.x;
   float foliageBoost = uAiTerrainAdjust.y;
@@ -1127,96 +1133,14 @@ float geoShoreFoam = 0.0;
   }
 
   private createOfflineSatelliteFallbackTexture(): THREE.Texture {
-    if (typeof document === 'undefined') {
-      const fb = new THREE.DataTexture(new Uint8Array([56, 85, 54, 255]), 1, 1);
-      fb.needsUpdate = true;
-      return fb;
-    }
-    const size = 1024;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d')!;
-
-    // Base temperate coastal-lowland foliage gradient
-    const baseGrad = ctx.createLinearGradient(0, 0, size, size);
-    baseGrad.addColorStop(0, '#2a462d');
-    baseGrad.addColorStop(0.5, '#385536');
-    baseGrad.addColorStop(1, '#2f4931');
-    ctx.fillStyle = baseGrad;
-    ctx.fillRect(0, 0, size, size);
-
-    // Organic soft biome patches (forest, pasture, alluvial plain, hillside)
-    const patches = ['#243f27', '#415c3a', '#4d6643', '#314d33', '#5a6747', '#2b4530'];
-    for (let i = 0; i < 480; i++) {
-      const cx = hash2D(i, 1.1) * size;
-      const cy = hash2D(i, 2.7) * size;
-      const rx = 28 + hash2D(i, 4.3) * 110;
-      const ry = 22 + hash2D(i, 6.1) * 90;
-      const rot = hash2D(i, 8.9) * Math.PI;
-      ctx.fillStyle = patches[i % patches.length];
-      ctx.globalAlpha = 0.22 + hash2D(i, 10.3) * 0.26;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, ry, rot, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Photorealistic agricultural field parcels & suburban urban block mosaic
-    for (let i = 0; i < 1100; i++) {
-      const x = hash2D(i * 3, 12.1) * size;
-      const y = hash2D(i * 3, 14.7) * size;
-      const w = 10 + hash2D(i, 16.3) * 32;
-      const h = 10 + hash2D(i, 18.9) * 28;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate((hash2D(i, 23.1) - 0.5) * 0.22);
-      const tone = i % 7 === 0 ? 'rgba(148, 152, 142, 0.28)' : i % 3 === 0 ? 'rgba(92, 114, 72, 0.24)' : 'rgba(56, 82, 52, 0.26)';
-      ctx.fillStyle = tone;
-      ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
-      ctx.strokeStyle = 'rgba(180, 185, 168, 0.14)';
-      ctx.lineWidth = 0.7;
-      ctx.strokeRect(-w * 0.5, -h * 0.5, w, h);
-      ctx.restore();
-    }
-
-    // Braided river channels & arterial highways
-    ctx.globalAlpha = 0.34;
-    ctx.strokeStyle = '#6f877d';
-    ctx.lineWidth = 3.5;
-    for (let r = 0; r < 5; r++) {
-      ctx.beginPath();
-      let px = 0;
-      let py = 110 + r * 195;
-      ctx.moveTo(px, py);
-      for (let s = 1; s <= 18; s++) {
-        px = (s / 18) * size;
-        py += (hash2D(r * 19 + s, 21.3) - 0.5) * 48;
-        ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-    }
-
-    // Subtle crisp highway & town road network lines
-    ctx.globalAlpha = 0.22;
-    ctx.strokeStyle = '#b4bcae';
-    ctx.lineWidth = 1.4;
-    for (let k = 0; k < 10; k++) {
-      const x0 = hash2D(k, 41.3) * size;
-      const y0 = hash2D(k, 43.9) * size;
-      const ang = hash2D(k, 47.1) * Math.PI;
-      ctx.beginPath();
-      ctx.moveTo(x0 - Math.cos(ang) * 400, y0 - Math.sin(ang) * 400);
-      ctx.lineTo(x0 + Math.cos(ang) * 400, y0 + Math.sin(ang) * 400);
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1.0;
-
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = THREE.ClampToEdgeWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
-    tex.anisotropy = this.maxAnisotropy;
-    return tex;
+    // Neutral 1x1 dark-slate placeholder: never render a fake map, grid, parcels, or rivers
+    // while waiting for real satellite imagery tiles.
+    const fb = new THREE.DataTexture(new Uint8Array([8, 12, 20, 255]), 1, 1);
+    fb.colorSpace = THREE.SRGBColorSpace;
+    fb.wrapS = THREE.ClampToEdgeWrapping;
+    fb.wrapT = THREE.ClampToEdgeWrapping;
+    fb.needsUpdate = true;
+    return fb;
   }
 
   private createUnifiedBuildingMaterial(): THREE.MeshStandardMaterial {
@@ -1494,15 +1418,17 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
     scheduleIfOverlaps(this.innerSlots, true);
     scheduleIfOverlaps(this.outerSlots, false);
 
-    // Re-anchor dynamic 3D buildings inside the newly loaded DEM tile onto true ground elevation
+    // Re-anchor dynamic 3D buildings inside the newly loaded DEM tile onto true ground elevation,
+    // and purge any building whose updated DEM elevation falls at or below sea level (ocean/water).
     const dummy = new THREE.Object3D();
     const up = new THREE.Vector3();
     const worldPos = new THREE.Vector3();
     const qRot = new THREE.Quaternion();
-    let anyBuildingMoved = false;
-    for (let b = 0; b < this.dynamicBuckets.length; b++) {
+    let anyBuildingChanged = false;
+    for (let b = this.dynamicBuckets.length - 1; b >= 0; b--) {
       const bucket = this.dynamicBuckets[b];
-      for (let i = 0; i < bucket.records.length; i++) {
+      let bucketChanged = false;
+      for (let i = bucket.records.length - 1; i >= 0; i--) {
         const rec = bucket.records[i];
         const bLat = rec.spec.lat;
         const bLon = rec.spec.lon;
@@ -1512,6 +1438,12 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
           bLon >= demBounds.west &&
           bLon <= demBounds.east
         ) {
+          if (!this.isLandSiteForBuilding(bLat, bLon)) {
+            bucket.records.splice(i, 1);
+            bucketChanged = true;
+            anyBuildingChanged = true;
+            continue;
+          }
           bucket.records[i] = this.buildDynamicBuildingRecord(
             rec.spec,
             dummy,
@@ -1519,13 +1451,47 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
             worldPos,
             qRot
           ).record;
-          anyBuildingMoved = true;
+          anyBuildingChanged = true;
         }
       }
+      if (bucketChanged && bucket.records.length === 0) {
+        this.dynamicBuckets.splice(b, 1);
+      }
     }
-    if (anyBuildingMoved) {
+    if (anyBuildingChanged) {
       this.lodDirty = true;
     }
+  }
+
+  private isLandSiteForBuilding(lat: number, lon: number): boolean {
+    if (isInVictoriaHarbourChannel(lat, lon)) return false;
+    const biome = this.sampleTerrainBiome(lat, lon);
+    return isLandElevationForBuilding(biome.elev, biome.landFactor, 0.32);
+  }
+
+  /**
+   * Purges any cached dynamic buildings that reside on ocean / sea-level (elevation <= 0)
+   * or non-land coordinates.
+   */
+  public purgeOceanBuildings(): number {
+    let removed = 0;
+    for (let b = this.dynamicBuckets.length - 1; b >= 0; b--) {
+      const bucket = this.dynamicBuckets[b];
+      for (let i = bucket.records.length - 1; i >= 0; i--) {
+        const rec = bucket.records[i];
+        if (!this.isLandSiteForBuilding(rec.spec.lat, rec.spec.lon)) {
+          bucket.records.splice(i, 1);
+          removed++;
+        }
+      }
+      if (bucket.records.length === 0) {
+        this.dynamicBuckets.splice(b, 1);
+      }
+    }
+    if (removed > 0) {
+      this.lodDirty = true;
+    }
+    return removed;
   }
 
   private buildDynamicBuildingRecord(
@@ -1618,8 +1584,10 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
     const bucketMap = new Map<string, DynamicBuildingRecord[]>();
 
     for (let i = 0; i < buildings.length; i++) {
+      const spec = buildings[i];
+      if (!this.isLandSiteForBuilding(spec.lat, spec.lon)) continue;
       const { record, bucketKey } = this.buildDynamicBuildingRecord(
-        buildings[i],
+        spec,
         dummy,
         up,
         worldPos,
@@ -1639,6 +1607,7 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
     for (let i = 0; i < preservedStreamBuckets.length; i++) {
       this.dynamicBuckets.push(preservedStreamBuckets[i]);
     }
+    this.purgeOceanBuildings();
 
     this.lodDirty = true;
     const seedOrigin = Number.isFinite(this.lodLastOrigin.x)
@@ -1665,9 +1634,13 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
       return;
     }
 
-    // Enforce runway corridor safety & per-sector cap (prioritize tallest landmarks) to keep frame times flat
+    // Enforce runway corridor safety, ocean/sea-level land mask & per-sector cap (prioritize tallest landmarks)
     const safeSorted = buildings
-      .filter((b) => isClearedOfAirportCorridors(b.lat, b.lon, this.airports))
+      .filter(
+        (b) =>
+          isClearedOfAirportCorridors(b.lat, b.lon, this.airports) &&
+          this.isLandSiteForBuilding(b.lat, b.lon)
+      )
       .sort((a, b) => b.heightM - a.heightM)
       .slice(0, this.isLowPower ? 48 : 80);
 
@@ -1707,19 +1680,15 @@ ${CLOUD_SHADOW_GLSL_FUNCTIONS}`
     fallbackChain?: OpenMapSourceId[],
     buildingSource?: OpenBuildingSourceId
   ) {
-    const resolvedChain = getTileFallbackChain(sourceId, fallbackChain);
-    const mapChanged = this.activeMapSource !== sourceId;
-    this.activeMapSource = sourceId;
+    const normalizedSource: OpenMapSourceId = isBuiltInSatelliteSourceId(sourceId)
+      ? sourceId
+      : 'arcgis_imagery';
+    const resolvedChain = getTileFallbackChain(normalizedSource, fallbackChain);
+    const mapChanged = this.activeMapSource !== normalizedSource;
+    this.activeMapSource = normalizedSource;
     this.mapFallbackChain = resolvedChain;
-    this.uCartographicMode.value =
-      sourceId === 'osm_standard' ||
-      sourceId === 'opentopomap' ||
-      sourceId === 'carto_voyager' ||
-      sourceId === 'carto_dark' ||
-      sourceId === 'esri_street' ||
-      sourceId === 'esri_dark'
-        ? 1.0
-        : 0.0;
+    // Satellite-only pipeline: never switch into non-satellite cartographic shader mode
+    this.uCartographicMode.value = 0.0;
 
     if (buildingSource && buildingSource !== this.activeBuildingSourceMode) {
       this.activeBuildingSourceMode = buildingSource;
@@ -3062,6 +3031,7 @@ varying vec3 vPuffLocalPos;`
           });
         }
 
+        this.loadedRealSatTileCount++;
         if (slot && slot.currentKey === slotKey) {
           slot.targetSatLoaded = 1.0;
           slot.mesh.material.map = tex;
@@ -3117,6 +3087,14 @@ varying vec3 vPuffLocalPos;`
       this.abTracker.recordCacheLookup(this.abTracker.getMode(), false);
     }
     this.attemptTileLoadWithFallback(0, z, x, y, null, this.teleportEpoch, slotKey, onReady, 40);
+  }
+
+  public getLoadedSatelliteTileCount(): number {
+    return this.loadedRealSatTileCount;
+  }
+
+  public hasInitialSatelliteTiles(minCount: number = 1): boolean {
+    return this.loadedRealSatTileCount >= Math.max(1, minCount);
   }
 
   private prefetchForwardTiles(

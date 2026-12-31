@@ -193,9 +193,8 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
   onClose,
 }) => {
   const [orientation, setOrientation] = useState<MinimapOrientation>('heading-up');
-  const [baseStyle, setBaseStyle] = useState<MinimapBaseStyle>('terrain');
-  const [showSourceDrawer, setShowSourceDrawer] = useState(false);
-  const [localPrefs, setLocalPrefs] = useState<MapSourcePreferences>(DEFAULT_MAP_SOURCE_PREFS);
+  const baseStyle: MinimapBaseStyle = 'satellite';
+  const [localPrefs] = useState<MapSourcePreferences>(DEFAULT_MAP_SOURCE_PREFS);
   const [zoomIdx, setZoomIdx] = useState<number>(2); // 25 km default
   const [tileTrigger, setTileTrigger] = useState(0);
   const [panCenter, setPanCenter] = useState<{ lat: number; lon: number } | null>(null);
@@ -207,24 +206,6 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
   const activePrefs = mapPrefs ?? localPrefs;
   const activeConfig =
     effectiveMapConfig ?? resolveEffectiveMapConfig(flight.latitude, flight.longitude, activePrefs);
-
-  useEffect(() => {
-    if (activePrefs.mode === 'manual') {
-      setBaseStyle(activePrefs.manualMapSource === 'procedural_terrain' ? 'terrain' : 'satellite');
-    }
-  }, [activePrefs.mode, activePrefs.manualMapSource]);
-
-  const handlePrefsChange = (next: MapSourcePreferences) => {
-    if (onChangeMapPrefs) onChangeMapPrefs(next);
-    else setLocalPrefs(next);
-    if (next.mode === 'manual') {
-      setBaseStyle(next.manualMapSource === 'procedural_terrain' ? 'terrain' : 'satellite');
-    }
-  };
-  const handleResetAuto = () => {
-    if (onResetMapPrefsToAuto) onResetMapPrefsToAuto();
-    else setLocalPrefs({ ...DEFAULT_MAP_SOURCE_PREFS });
-  };
 
   const viewportBoxRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -443,37 +424,17 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     const pxPerMeter = halfMinPx / rangeMeters;
     const mapRotationRad = orientation === 'heading-up' ? (-flight.headingDeg * Math.PI) / 180 : 0;
 
-    // 1. Base map raster layer (rotated smoothly when in Heading-Up mode)
-    ctx.fillStyle = '#06131f';
+    // 1. Neutral dark slate canvas only — never render fake procedural terrain/grid while satellite tiles load
+    ctx.fillStyle = '#060c16';
     ctx.fillRect(0, 0, cssW, cssH);
-
-    const terrainRaster = ensureTerrainRaster(
-      mapCenterLat,
-      mapCenterLon,
-      rangeMeters,
-      baseStyle
-    );
-    const meta = terrainRasterMetaRef.current!;
-    const cosLat = Math.max(0.2, Math.cos((mapCenterLat * Math.PI) / 180));
-    const rasterOffsetEastPx =
-      shortestDeltaLonDeg(mapCenterLon, meta.lon) * 111320 * cosLat * pxPerMeter;
-    const rasterOffsetNorthPx = (meta.lat - mapCenterLat) * 111320 * pxPerMeter;
-    const rasterDrawSizePx = rangeMeters * 1.55 * 2 * pxPerMeter;
 
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(mapRotationRad);
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(
-      terrainRaster,
-      rasterOffsetEastPx - rasterDrawSizePx * 0.5,
-      -rasterOffsetNorthPx - rasterDrawSizePx * 0.5,
-      rasterDrawSizePx,
-      rasterDrawSizePx
-    );
 
-    // Optional live Open-Source Map Slippy Tiles layered over procedural terrain base
-    if (baseStyle === 'satellite' && activeConfig.activeMapSource !== 'procedural_terrain') {
+    // Live satellite Slippy Tiles only
+    if (activeConfig.activeMapSource !== 'procedural_terrain') {
       const zoom =
         rangeMeters <= 6000
           ? 13
@@ -1133,16 +1094,6 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     }
   };
 
-  const styleLabels: Record<MinimapBaseStyle, string> = {
-    terrain: '海陸',
-    satellite: '衛星',
-    tactical: '戰術',
-  };
-
-  const cycleBaseStyle = () => {
-    const order: MinimapBaseStyle[] = ['terrain', 'satellite', 'tactical'];
-    setBaseStyle(order[(order.indexOf(baseStyle) + 1) % order.length]);
-  };
 
   return (
     <FloatingWindowShell
@@ -1175,19 +1126,12 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              data-testid="minimap-source-drawer-btn"
-              onClick={() => setShowSourceDrawer((v) => !v)}
-              title="切換開源地圖與 3D 建築分區來源"
-              className={`px-1.5 py-0.5 rounded border text-[9px] font-bold transition-colors ${
-                showSourceDrawer
-                  ? 'bg-emerald-500 text-black border-emerald-300'
-                  : 'bg-zinc-800 hover:bg-zinc-700 border-amber-400/45 text-amber-300'
-              }`}
+            <span
+              data-testid="minimap-satellite-only-tag"
+              className="px-1.5 py-0.5 rounded bg-sky-950/80 border border-sky-400/45 text-[9px] font-bold text-sky-300"
             >
-              圖源
-            </button>
+              衛星
+            </span>
             <button
               type="button"
               data-testid="minimap-orientation-btn"
@@ -1198,16 +1142,6 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
               className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-emerald-500/40 text-[9px] font-bold text-emerald-300"
             >
               {orientation === 'heading-up' ? '機頭朝上' : '正北朝上'}
-            </button>
-            <button
-              type="button"
-              data-testid="minimap-style-btn"
-              onClick={cycleBaseStyle}
-              title="切換底圖樣式（海陸地形 / 開源圖磚 / 戰術雷達）"
-              className="px-1.5 py-0.5 rounded bg-sky-950/80 hover:bg-sky-900 border border-sky-400/45 text-[9px] font-bold text-sky-300 flex items-center gap-0.5"
-            >
-              <Layers className="w-2.5 h-2.5" />
-              <span>{baseStyle === 'satellite' ? activeConfig.activeMapMeta.shortLabel : styleLabels[baseStyle]}</span>
             </button>
             <button
               type="button"
@@ -1224,28 +1158,6 @@ export const LiveMinimapPanel: React.FC<LiveMinimapPanelProps> = ({
     >
       {/* Interactive Resizable Map Canvas */}
       <div ref={viewportBoxRef} className="relative flex-1 min-h-0 w-full bg-slate-950">
-        {showSourceDrawer && (
-          <div
-            data-testid="minimap-source-drawer-overlay"
-            className="absolute inset-0 z-20 bg-zinc-950/95 p-2 overflow-y-auto flex flex-col justify-between gap-2"
-          >
-            <OpenMapSourceControl
-              compact
-              effectiveConfig={activeConfig}
-              prefs={activePrefs}
-              fallbackNotice={mapFallbackNotice}
-              onChangePrefs={handlePrefsChange}
-              onResetToAuto={handleResetAuto}
-            />
-            <button
-              type="button"
-              onClick={() => setShowSourceDrawer(false)}
-              className="w-full py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-[10px] font-bold text-emerald-200"
-            >
-              完成並返回航圖視窗
-            </button>
-          </div>
-        )}
         <canvas
           ref={canvasRef}
           data-testid="minimap-canvas"

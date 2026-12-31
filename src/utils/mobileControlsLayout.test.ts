@@ -188,8 +188,7 @@ test('index.html, main.tsx, App.tsx, and AppErrorBoundary enforce real monotonic
   assert.match(indexHtml, /<div id="root">\s*<div id="flight-boot-splash"/);
   assert.match(indexHtml, /id="fbs-pct-text"/);
   assert.match(indexHtml, /id="fbs-bar-fill"/);
-  assert.match(indexHtml, /id="fbs-tip-btn"/);
-  assert.match(indexHtml, /id="fbs-tip-text"/);
+  assert.equal(/id="fbs-tip-btn"|id="fbs-tip-text"/.test(indexHtml), false, 'Boot splash must stay minimal without extra flight tips');
   assert.match(indexHtml, /id="fbs-error-box"/);
   assert.match(indexHtml, /window\.__setBootProgress\s*=/);
   assert.match(indexHtml, /window\.__getBootProgressState\s*=/);
@@ -207,12 +206,14 @@ test('index.html, main.tsx, App.tsx, and AppErrorBoundary enforce real monotonic
   assert.match(mainTsx, /getElementById\('flight-boot-splash'\)/);
   assert.equal(/__finishFlightBootSplash/.test(mainTsx), false, 'main.tsx must not dismiss boot splash before first WebGL frame');
 
-  // App.tsx reports granular real milestones 22..95 and finishes only after first renderer.render frame
+  // App.tsx reports granular real milestones 22..95 and finishes only after first WebGL frame + satellite readiness gate
   for (const pct of [22, 28, 36, 42, 50, 56, 64, 70, 78, 84, 95]) {
     assert.match(appTsx, new RegExp(`reportBootMilestone\\(\\s*${pct},`));
   }
   assert.match(appTsx, /renderer\.compile\(scene,\s*camera\)/);
-  assert.match(appTsx, /renderer\.render\(scene,\s*camera\);\s*if\s*\(!firstFrameBootReported\)[\s\S]{0,400}finishBootSplash\(\)/);
+  assert.match(appTsx, /renderer\.render\(scene,\s*camera\);[\s\S]{0,1800}finishBootSplash\(\)/);
+  assert.match(appTsx, /hasInitialSatelliteTiles/);
+  assert.match(appTsx, /\{isBootComplete\s*&&\s*\(/);
   assert.match(appTsx, /reportBootError\(/);
 
   // AppErrorBoundary forwards render errors to boot splash when still booting
@@ -271,7 +272,7 @@ test('touchDeviceLayout classifies iPad, iKKO MindOne, phone landscape/portrait,
   assert.equal(landscape.centerBarWrap, false);
 });
 
-test('TouchFlightControls integrates device preview switcher and removes 輸出網站檔 feature cleanly', () => {
+test('TouchFlightControls removes device preview switcher (auto-only layout) and 輸出網站檔 feature cleanly', () => {
   const controlsTsx = fs.readFileSync(
     path.join(WORKSPACE_ROOT, 'src/components/TouchFlightControls.tsx'),
     'utf8'
@@ -282,11 +283,9 @@ test('TouchFlightControls integrates device preview switcher and removes 輸出�
   );
   const appTsx = fs.readFileSync(path.join(WORKSPACE_ROOT, 'src/App.tsx'), 'utf8');
 
-  assert.match(controlsTsx, /data-testid="device-preview-switcher-mobile"/);
-  assert.match(controlsTsx, /data-testid="device-preview-switcher-desktop"/);
-  assert.match(controlsTsx, /data-testid="device-preview-toggle-btn"/);
-  assert.match(controlsTsx, /device-preview-frame/);
-  assert.match(controlsTsx, /device-preview-exit-btn/);
+  // Manual device preview switcher must be removed and default strictly to auto
+  assert.equal(/device-preview-switcher-mobile|device-preview-switcher-desktop|device-preview-toggle-btn|device-preview-banner/.test(controlsTsx), false);
+  assert.match(controlsTsx, /presetId:\s*'auto'/);
 
   // Export website file feature must be completely deleted from UI and App wiring
   assert.equal(/輸出網站/.test(controlsTsx), false);
@@ -309,8 +308,12 @@ test('TouchFlightControls, AutopilotPanel, and App.tsx wire non-blocking tutoria
   );
   const appTsx = fs.readFileSync(path.join(WORKSPACE_ROOT, 'src/App.tsx'), 'utf8');
 
-  assert.match(controlsTsx, /data-testid="btn-reopen-tutorial-mobile"/);
-  assert.match(controlsTsx, /data-testid="btn-reopen-tutorial-desktop"/);
+  const settingsTsx = fs.readFileSync(
+    path.join(WORKSPACE_ROOT, 'src/components/SettingsPanel.tsx'),
+    'utf8'
+  );
+  assert.match(settingsTsx, /data-testid="settings-reopen-tutorial-btn"/);
+  assert.equal(/btn-reopen-tutorial-mobile|btn-reopen-tutorial-desktop/.test(controlsTsx), false);
   assert.match(controlsTsx, /<DestinationGuidanceBar[\s\S]{0,120}variant="mobile_bar"/);
   assert.match(controlsTsx, /<DestinationGuidanceBar[\s\S]{0,120}variant="desktop_deck"/);
 
@@ -320,6 +323,7 @@ test('TouchFlightControls, AutopilotPanel, and App.tsx wire non-blocking tutoria
   );
 
   assert.match(appTsx, /<OnboardingTutorialCard/);
+  assert.match(appTsx, /data-testid="settings-btn-top-right"/);
   assert.match(appTsx, /safeReadStorage\(TUTORIAL_COMPLETED_STORAGE_KEY\)/);
   assert.match(appTsx, /safeWriteStorage\(TUTORIAL_COMPLETED_STORAGE_KEY,\s*'1'\)/);
   assert.match(appTsx, /__flightDestGuidance/);

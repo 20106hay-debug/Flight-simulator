@@ -165,21 +165,37 @@ test('GeoTerrainSystem supports dynamic open-source map switching, 3D building o
   ]);
   assert.equal(terrain.getDynamicBuildingBucketStats().streamedRecords, 0);
 
-  // Switch tile source and toggle buildings off -> 0 visible dynamic buildings cleanly
+  // Switch to legacy non-satellite source -> sanitizes to arcgis_imagery; toggle buildings off -> 0 visible dynamic buildings cleanly
   terrain.setMapSourceConfig('osm_standard', undefined, 'off');
   terrain.updateLodVisibility(latLonToVector3(rctp.lat, rctp.lon, 500), true);
-  assert.equal(terrain.getMapTileStatus().activeMapSource, 'osm_standard');
+  assert.equal(terrain.getMapTileStatus().activeMapSource, 'arcgis_imagery');
   assert.equal(terrain.getMapTileStatus().activeBuildingSource, 'off');
   assert.equal(terrain.getLodVisibleCounts().dynamicBuildings, 0);
+
+  // Attempting to upsert a building inside Victoria Harbour shipping channel must be filtered out
+  terrain.upsertDynamicBuildingSector('hk-harbour-test', [
+    {
+      id: 'unsafe-harbour-block',
+      name: 'Ocean Obstacle',
+      lat: 22.2902,
+      lon: 114.170,
+      widthM: 40,
+      depthM: 40,
+      heightM: 120,
+      source: 'osm_3d',
+    },
+  ]);
+  assert.equal(terrain.getDynamicBuildingBucketStats().streamedRecords, 0);
+  assert.equal(terrain.purgeOceanBuildings(), 0);
 
   // Restore auto_priority -> buildings reappear immediately
   terrain.setMapSourceConfig('arcgis_imagery', undefined, 'auto_priority');
   terrain.updateLodVisibility(latLonToVector3(25.033, 121.565, 500), true);
   assert.ok(terrain.getLodVisibleCounts().dynamicBuildings > 0);
 
-  // Switch to carto_dark cartographic dark layer cleanly
-  terrain.setMapSourceConfig('carto_dark', ['carto_voyager', 'osm_standard'], 'auto_priority');
-  assert.equal(terrain.getMapTileStatus().activeMapSource, 'carto_dark');
+  // Switch to eox_s2 satellite imagery layer cleanly
+  terrain.setMapSourceConfig('eox_s2', ['arcgis_imagery'], 'auto_priority');
+  assert.equal(terrain.getMapTileStatus().activeMapSource, 'eox_s2');
 
   terrain.dispose();
 });
@@ -267,11 +283,11 @@ test('GeoTerrainSystem queues all 50 terrain tile slots center-outward without d
   assert.equal(initStatus.queuedTileLoads, 34, 'Remaining 34 tiles must stay queued rather than being dropped');
   assert.equal(inFlight.length, 16);
 
-  // Switch to carto_dark: stale requests must clear and all 50 tiles re-queue center-outward (z13 before z11)
+  // Switch to eox_s2: stale requests must clear and all 50 tiles re-queue center-outward (z13 before z11)
   inFlight.length = 0;
-  terrain.setMapSourceConfig('carto_dark', ['carto_voyager', 'osm_standard'], 'auto_priority');
+  terrain.setMapSourceConfig('eox_s2', ['arcgis_imagery'], 'auto_priority');
   const switchStatus = terrain.getMapTileStatus();
-  assert.equal(switchStatus.activeMapSource, 'carto_dark');
+  assert.equal(switchStatus.activeMapSource, 'eox_s2');
   assert.equal(switchStatus.pendingTileLoads, 16);
   assert.equal(switchStatus.queuedTileLoads, 34);
   assert.equal(inFlight.length, 16);
@@ -280,12 +296,12 @@ test('GeoTerrainSystem queues all 50 terrain tile slots center-outward without d
     'All initial 16 concurrent slots must prioritize inner zoom-13 tiles ahead of zoom-11 skirt'
   );
 
-  // Simulate primary failure on first tile -> triggers fallback chain (carto_voyager)
+  // Simulate primary failure on first tile -> triggers satellite fallback chain (arcgis_imagery)
   const failedFirst = inFlight.shift()!;
   failedFirst.onError?.(new Error('502 simulated'));
   assert.ok(
-    inFlight.some((r) => r.url.includes('basemaps.cartocdn.com/rastertiles/voyager')),
-    'Failed primary tile should seamlessly fall back to carto_voyager'
+    inFlight.some((r) => r.url.includes('arcgisonline.com')),
+    'Failed primary satellite tile should seamlessly fall back to arcgis_imagery'
   );
 
   // Drain every in-flight tile until queue and pending counts reach 0
@@ -303,7 +319,7 @@ test('GeoTerrainSystem queues all 50 terrain tile slots center-outward without d
   assert.equal(finalStatus.queuedTileLoads, 0, 'All queued tile loads must drain to 0');
   assert.equal(finalStatus.cachedTiles, 50, 'All 50 unique tiles (25 inner + 25 outer) must be cached');
   assert.equal(finalStatus.tileLoadErrors, 1);
-  assert.equal(finalStatus.lastFallbackSource, 'carto_voyager');
+  assert.equal(finalStatus.lastFallbackSource, 'arcgis_imagery');
 
   terrain.dispose();
 });

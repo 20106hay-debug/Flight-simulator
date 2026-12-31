@@ -253,9 +253,9 @@ export function generateSectorBuildings(
 
     if (!isClearedOfAirportCorridors(lat, lon, airports)) continue;
 
-    // Exclude open ocean, rivers, and steep mountain peaks
+    // Exclude open ocean, sea-level water (<= 0), rivers, and steep mountain peaks
     const biome = sampleProceduralTerrainBiome(lat, lon, airports);
-    if (biome.elev <= 1.2 || biome.landFactor < 0.46) continue;
+    if (!Number.isFinite(biome.elev) || biome.elev <= 0 || biome.elev <= 1.2 || biome.landFactor < 0.46) continue;
     if (biome.elev > 1650) continue;
 
     // Avoid Hong Kong Victoria Harbour deep shipping channel

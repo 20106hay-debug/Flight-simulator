@@ -13,7 +13,6 @@ import {
   computeSequentialGearDoorFraction,
   computeTerrainPlumeDeflection,
   createAircraftExternalLightsSystem,
-  createAircraftGroundShadow,
   createHeadlessTextureFallback,
   createInstrumentGlassCoverMaterial,
   getAircraftSurfacePbrMaps,
@@ -1793,23 +1792,54 @@ export function buildX15RocketPlaneMesh(
   nozzleBell.position.set(0, 0, 7.45);
   group.add(nozzleBell);
 
+  // Inner glowing rocket nozzle liner wall (double-walled nozzle depth from rear/oblique/underside angles)
+  const innerNozzlePts = [
+    new THREE.Vector2(0.32, -0.42),
+    new THREE.Vector2(0.41, -0.05),
+    new THREE.Vector2(0.56, 0.44),
+  ];
+  const innerNozzleGeo = new THREE.LatheGeometry(innerNozzlePts, 20);
+  innerNozzleGeo.rotateX(Math.PI / 2);
+  innerNozzleGeo.computeVertexNormals();
+  const innerNozzleMat = new THREE.MeshStandardMaterial({
+    color: '#1e1b2e',
+    emissive: '#fb923c',
+    emissiveIntensity: 0.72,
+    metalness: 0.72,
+    roughness: 0.52,
+    side: THREE.BackSide,
+  });
+  const innerNozzleWall = new THREE.Mesh(innerNozzleGeo, innerNozzleMat);
+  innerNozzleWall.name = 'x15_xlr99_nozzle_inner';
+  innerNozzleWall.position.set(0, 0, 7.45);
+  innerNozzleWall.userData.noShadow = true;
+  group.add(innerNozzleWall);
+
+  // 3D hemispherical combustion chamber core dome recessed inside nozzle (replaces flat CircleGeometry)
   const aftGlowMat = applyLuminousExhaustBlending(
     new THREE.MeshBasicMaterial({
       color: '#fb923c',
       transparent: true,
       opacity: 0.85,
       depthWrite: false,
+      side: THREE.DoubleSide,
     })
   );
-  const chamberCore = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20), aftGlowMat);
-  chamberCore.position.set(0, 0, 7.91);
+  const chamberDomeGeo = new THREE.SphereGeometry(0.42, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.58);
+  chamberDomeGeo.rotateX(Math.PI / 2);
+  chamberDomeGeo.scale(1, 1, 0.62);
+  const chamberCore = new THREE.Mesh(chamberDomeGeo, aftGlowMat);
+  chamberCore.name = 'x15_chamber_core_dome';
+  chamberCore.position.set(0, 0, 7.66);
   chamberCore.renderOrder = 6;
   chamberCore.frustumCulled = false;
+  chamberCore.userData.noShadow = true;
   group.add(chamberCore);
 
   const afterburnerFlames: THREE.Mesh[] = [];
   const heatHazeMeshes: THREE.Mesh[] = [];
   const machDiamondMeshes: THREE.Mesh[] = [];
+  const machDiamondRings: THREE.Mesh[] = [];
 
   const plumeAnchor = new THREE.Group();
   plumeAnchor.position.set(0, 0, 7.92);
@@ -1825,6 +1855,7 @@ export function buildX15RocketPlaneMesh(
   outerPlume.name = 'x15_rocket_plume_outer';
   outerPlume.renderOrder = 7;
   outerPlume.frustumCulled = false;
+  outerPlume.userData.noShadow = true;
   plumeAnchor.add(outerPlume);
   afterburnerFlames.push(outerPlume);
 
@@ -1837,12 +1868,57 @@ export function buildX15RocketPlaneMesh(
   innerCore.name = 'x15_rocket_plume_core';
   innerCore.renderOrder = 8;
   innerCore.frustumCulled = false;
+  innerCore.userData.noShadow = true;
   plumeAnchor.add(innerCore);
   afterburnerFlames.push(innerCore);
 
-  // 5 Standing Hypersonic Mach Diamonds inside rocket plume with Fresnel-feathered shock plasma shader
-  const diamondGeo = new THREE.OctahedronGeometry(0.24, 2);
-  diamondGeo.scale(0.88, 0.88, 1.95);
+  // Volumetric 3-fin cruciform plasma core for solid side/underside rocket silhouette
+  const x15FinPositions: number[] = [];
+  const x15FinUvs: number[] = [];
+  const x15FinIndices: number[] = [];
+  let x15FinVert = 0;
+  for (const ang of [0, Math.PI / 3, (2 * Math.PI) / 3]) {
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    const zSteps = [0.0, 0.25, 0.62, 1.0];
+    const halfW = [0.38, 0.44, 0.28, 0.04];
+    for (let i = 0; i < zSteps.length; i++) {
+      x15FinPositions.push(-halfW[i] * ca, -halfW[i] * sa, zSteps[i]);
+      x15FinUvs.push(zSteps[i], 0);
+      x15FinPositions.push(halfW[i] * ca, halfW[i] * sa, zSteps[i]);
+      x15FinUvs.push(zSteps[i], 1);
+    }
+    for (let i = 0; i < zSteps.length - 1; i++) {
+      const a = x15FinVert + i * 2;
+      x15FinIndices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    }
+    x15FinVert += zSteps.length * 2;
+  }
+  const x15CrossFinGeo = new THREE.BufferGeometry();
+  x15CrossFinGeo.setAttribute('position', new THREE.Float32BufferAttribute(x15FinPositions, 3));
+  x15CrossFinGeo.setAttribute('uv', new THREE.Float32BufferAttribute(x15FinUvs, 2));
+  x15CrossFinGeo.setIndex(x15FinIndices);
+  x15CrossFinGeo.computeVertexNormals();
+  const x15CrossFinMat = applyLuminousExhaustBlending(
+    new THREE.MeshBasicMaterial({
+      color: '#fde68a',
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  const x15CrossFinMesh = new THREE.Mesh(x15CrossFinGeo, x15CrossFinMat);
+  x15CrossFinMesh.name = 'x15_plume_cross_fins';
+  x15CrossFinMesh.renderOrder = 8;
+  x15CrossFinMesh.frustumCulled = false;
+  x15CrossFinMesh.userData.noShadow = true;
+  plumeAnchor.add(x15CrossFinMesh);
+
+  // 5 Standing Hypersonic Mach Diamonds inside rocket plume with Fresnel-feathered shock plasma shader + shock rings
+  const diamondGeo = new THREE.SphereGeometry(0.24, 16, 12);
+  diamondGeo.scale(0.86, 0.86, 2.05);
+  const diamondRingGeo = new THREE.TorusGeometry(0.28, 0.048, 8, 18);
   for (let d = 0; d < 5; d++) {
     const dMat = createX15MachDiamondMaterial();
     dMat.uniforms.uPhaseOffset.value = d * 1.35;
@@ -1854,8 +1930,28 @@ export function buildX15RocketPlaneMesh(
     dMesh.scale.set(shrink, shrink, shrink * 1.25);
     dMesh.renderOrder = 9;
     dMesh.frustumCulled = false;
+    dMesh.userData.noShadow = true;
     plumeAnchor.add(dMesh);
     machDiamondMeshes.push(dMesh);
+
+    const rMat = applyLuminousExhaustBlending(
+      new THREE.MeshBasicMaterial({
+        color: d < 2 ? '#bae6fd' : '#fdba74',
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    const rMesh = new THREE.Mesh(diamondRingGeo, rMat);
+    rMesh.name = `x15_mach_diamond_ring_${d}`;
+    rMesh.position.copy(dMesh.position);
+    rMesh.scale.setScalar(shrink);
+    rMesh.renderOrder = 9;
+    rMesh.frustumCulled = false;
+    rMesh.userData.noShadow = true;
+    plumeAnchor.add(rMesh);
+    machDiamondRings.push(rMesh);
   }
 
   const heatGeo = new THREE.CylinderGeometry(0.75, 1.25, 1.0, 20, 16, true);
@@ -2065,9 +2161,26 @@ export function buildX15RocketPlaneMesh(
     gearGroup.add(skidPivot, skidDoor);
     skidData.push({ side, pivot: skidPivot, piston: skidPiston, shoe: skidShoeGroup, door: skidDoor });
   }
+  // Clean landing-gear shadows: struts & tires cast without self-shadow acne; thin doors/skid shoes never cast stray blobs
+  gearGroup.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj === noseUpperBarrel || obj === noseChromeShaft) {
+      obj.castShadow = true;
+      obj.receiveShadow = false;
+      obj.userData.disableSelfShadow = true;
+    } else if (obj.parent === noseWheelPair) {
+      obj.castShadow = true;
+      obj.receiveShadow = false;
+      obj.userData.disableSelfShadow = true;
+    } else {
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      obj.userData.noShadow = true;
+    }
+  });
   group.add(gearGroup);
 
-  // 11. External Lighting System & Ground Contact Shadow
+  // 11. External Lighting System (terrain-flush ground shadow is projected globally by App.tsx)
   const extLights = createAircraftExternalLightsSystem(group, {
     portNav: { pos: new THREE.Vector3(-3.36, -0.02, 2.55) },
     stbdNav: { pos: new THREE.Vector3(3.36, -0.02, 2.55) },
@@ -2086,11 +2199,6 @@ export function buildX15RocketPlaneMesh(
       },
     ],
   });
-
-  const shadowDisc = createAircraftGroundShadow();
-  shadowDisc.mesh.position.y = -1.64;
-  shadowDisc.mesh.scale.set(0.75, 1, 0.95);
-  group.add(shadowDisc.mesh);
 
   const muzzleFlash = new THREE.PointLight('#fbbf24', 0, 12);
   muzzleFlash.position.set(0, 0, -7.8);
@@ -2115,7 +2223,6 @@ export function buildX15RocketPlaneMesh(
 
     gearGroup.visible = p > 0.015;
     if (!gearGroup.visible) {
-      shadowDisc.mesh.visible = false;
       ventralRetractProgress = 0;
       ventralFinPivot.rotation.x = 0;
       ventralFinPivot.position.y = -0.58;
@@ -2148,9 +2255,6 @@ export function buildX15RocketPlaneMesh(
     ventralFinPivot.rotation.x = -ventralRetractProgress * 1.48;
     ventralFinPivot.position.y = -0.58 + ventralRetractProgress * 0.42;
     ventralFinPivot.visible = ventralRetractProgress < 0.96;
-
-    shadowDisc.mesh.visible = travel > 0.2;
-    (shadowDisc.mesh.material as THREE.MeshBasicMaterial).opacity = 0.42 * travel;
   };
 
   const thermalGlowMeshes: THREE.Object3D[] = [];
@@ -2227,6 +2331,13 @@ export function buildX15RocketPlaneMesh(
     const lenTotal = rawLenTotal * lengthScale;
     outerPlume.scale.set(plume.outerWidthScale, plume.outerWidthScale, lenTotal);
     innerCore.scale.set(plume.coreWidthScale, plume.coreWidthScale, lenTotal * 0.72);
+    x15CrossFinMesh.visible = plume.firing;
+    x15CrossFinMesh.scale.set(plume.outerWidthScale, plume.outerWidthScale, lenTotal * 0.85);
+    x15CrossFinMesh.rotation.z = timeSec * 0.7;
+    x15CrossFinMat.color.set(plume.vacuumExpansion > 0.45 ? '#c4b5fd' : '#fde68a');
+    x15CrossFinMat.opacity = plume.firing ? Math.min(0.45, 0.14 + plume.throttleNorm * 0.28) : 0;
+    innerNozzleMat.emissive.set(plume.vacuumExpansion > 0.45 ? '#a78bfa' : '#fb923c');
+    innerNozzleMat.emissiveIntensity = plume.firing ? 0.45 + plume.throttleNorm * 1.35 : 0.08;
 
     outerPlumeMat.uniforms.uTime.value = timeSec;
     outerPlumeMat.uniforms.uThrottle.value = plume.throttleNorm;
@@ -2260,6 +2371,14 @@ export function buildX15RocketPlaneMesh(
       mat.uniforms.uTime.value = timeSec;
       mat.uniforms.uOpacity.value = nodeOpacity;
       mat.uniforms.uVacuumSoftness.value = plume.vacuumExpansion;
+
+      const rm = machDiamondRings[i];
+      if (rm) {
+        rm.visible = dm.visible;
+        rm.position.copy(dm.position);
+        rm.scale.setScalar(shrink * (1.02 + plume.throttleNorm * 0.12));
+        (rm.material as THREE.MeshBasicMaterial).opacity = nodeOpacity * 0.46;
+      }
     }
 
     heatMat.uniforms.uTime.value = timeSec;

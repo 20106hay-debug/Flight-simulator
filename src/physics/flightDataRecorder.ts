@@ -97,6 +97,130 @@ export interface FdrTelemetryPoint {
 
 export type ReplaySpeedMultiplier = 0.5 | 1 | 2 | 4;
 
+export type FlightDebriefGrade = 'S' | 'A' | 'B' | 'C' | 'D';
+
+export interface LandingDebriefReport {
+  grade: FlightDebriefGrade;
+  score: number; // 0..100
+  title: string;
+  touchdownVsiFpm: number | null;
+  peakSpeedKnots: number;
+  peakMach: number;
+  peakG: number;
+  maxAltitudeM: number;
+  durationSec: number;
+  advice: string[];
+  timestampMs: number;
+}
+
+export interface FlightDebriefInput {
+  touchdownVsiFpm: number | null;
+  peakSpeedKnots: number;
+  peakMach: number;
+  peakG: number;
+  maxAltitudeM: number;
+  durationSec: number;
+  maxSafeG?: number;
+  hasActiveFault?: boolean;
+  nowMs?: number;
+}
+
+/**
+ * Pure landing / flight debrief evaluator producing a tiered grade (S-D),
+ * 0..100 score, and actionable Traditional Chinese improvement advice.
+ */
+export function evaluateFlightDebrief(input: FlightDebriefInput): LandingDebriefReport {
+  const safeVsi =
+    input.touchdownVsiFpm !== null && Number.isFinite(input.touchdownVsiFpm)
+      ? Math.round(input.touchdownVsiFpm)
+      : null;
+  const absVsi = safeVsi !== null ? Math.abs(safeVsi) : null;
+  const peakSpeedKnots = Math.max(0, Number.isFinite(input.peakSpeedKnots) ? input.peakSpeedKnots : 0);
+  const peakMach = Math.max(0, Number.isFinite(input.peakMach) ? input.peakMach : 0);
+  const peakG = Math.max(0, Number.isFinite(input.peakG) ? input.peakG : 1);
+  const maxAltitudeM = Math.max(0, Number.isFinite(input.maxAltitudeM) ? input.maxAltitudeM : 0);
+  const durationSec = Math.max(0, Number.isFinite(input.durationSec) ? input.durationSec : 0);
+  const maxSafeG = Math.max(2.5, Number.isFinite(input.maxSafeG ?? 9) ? (input.maxSafeG ?? 9) : 9);
+
+  let score = 96;
+  const advice: string[] = [];
+
+  if (absVsi !== null) {
+    if (absVsi <= 120) {
+      score = 100;
+    } else if (absVsi <= 220) {
+      score = 92;
+    } else if (absVsi <= 360) {
+      score = 80;
+      advice.push('進場拉飄（Flare）可略為提早，將接地垂直速率壓在 200 fpm 內。');
+    } else if (absVsi <= 550) {
+      score = 64;
+      advice.push('下降率偏高，建議進場時放滿襟翼並維持穩定迎角緩降。');
+    } else {
+      score = 42;
+      advice.push('重著陸警示：請提前減速至進場速，接地前輕拉桿平飄緩衝。');
+    }
+  } else {
+    score = 84;
+    advice.push('尚未記錄到跑道接地事件，完成起降航線即可獲得完整落地評分。');
+  }
+
+  if (peakG > maxSafeG * 1.05) {
+    score -= 12;
+    advice.push(`最大過載達 ${peakG.toFixed(1)}G 超出建議上限，建議平順施桿以降低機體疲勞。`);
+  } else if (peakG > maxSafeG * 0.9) {
+    score -= 4;
+    advice.push(`高 G 機動逼近結構上限（${peakG.toFixed(1)}G），請留意能量損失。`);
+  }
+
+  if (input.hasActiveFault) {
+    score = Math.min(100, score + 6);
+    advice.push('已於異常狀態完成處置，建議於地面點擊「全面維修」歸零損耗。');
+  }
+
+  if (advice.length === 0) {
+    advice.push(
+      peakMach >= 1.0
+        ? '完美掌控超音速航段與絲滑接地，表現達教官級水準。'
+        : '姿態控制與拉飄時機極佳，可挑戰側風或故障進場訓練。'
+    );
+  }
+
+  const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
+  const grade: FlightDebriefGrade =
+    clampedScore >= 93
+      ? 'S'
+      : clampedScore >= 82
+      ? 'A'
+      : clampedScore >= 70
+      ? 'B'
+      : clampedScore >= 55
+      ? 'C'
+      : 'D';
+
+  const titleMap: Record<FlightDebriefGrade, string> = {
+    S: '絲滑大師接地',
+    A: '穩定優秀進場',
+    B: '標準安全落地',
+    C: '偏重進場接地',
+    D: '重著陸警示',
+  };
+
+  return {
+    grade,
+    score: clampedScore,
+    title: absVsi !== null ? titleMap[grade] : '航段飛行摘要',
+    touchdownVsiFpm: safeVsi,
+    peakSpeedKnots: Math.round(peakSpeedKnots),
+    peakMach: Number(peakMach.toFixed(2)),
+    peakG: Number(peakG.toFixed(2)),
+    maxAltitudeM: Math.round(maxAltitudeM),
+    durationSec: Number(durationSec.toFixed(1)),
+    advice: advice.slice(0, 3),
+    timestampMs: input.nowMs ?? Date.now(),
+  };
+}
+
 export function createEmptyFdrFrame(): FdrSampleFrame {
   return {
     timestampSec: 0,
@@ -331,6 +455,15 @@ export class FlightDataRecorder {
   private count = 0;
   private lastSampleTimeSec = -Infinity;
 
+  // Session-lifetime flight peaks (4 scalar numbers, zero extra array retention)
+  private peakMach = 0;
+  private peakSpeedKnots = 0;
+  private peakG = 1;
+  private peakAltitudeM = 0;
+  private lastTouchdownVsiFpm: number | null = null;
+  private sessionStartSec: number | null = null;
+  private sessionEndSec = 0;
+
   constructor(maxDurationSec: number = 60, sampleIntervalSec: number = 0.05) {
     this.maxDurationSec = Math.max(1, maxDurationSec);
     this.sampleIntervalSec = Math.max(0.01, sampleIntervalSec);
@@ -343,6 +476,74 @@ export class FlightDataRecorder {
     this.head = 0;
     this.count = 0;
     this.lastSampleTimeSec = -Infinity;
+    this.peakMach = 0;
+    this.peakSpeedKnots = 0;
+    this.peakG = 1;
+    this.peakAltitudeM = 0;
+    this.lastTouchdownVsiFpm = null;
+    this.sessionStartSec = null;
+    this.sessionEndSec = 0;
+  }
+
+  /**
+   * Approximate worst-case JS heap footprint for this fixed-capacity ring buffer.
+   * Each FdrSampleFrame stores ~62 numeric/boolean fields (~560 bytes in V8).
+   */
+  public getEstimatedMemoryBytes(): number {
+    return this.capacity * 560;
+  }
+
+  public recordTouchdown(vsiFpm: number): void {
+    if (Number.isFinite(vsiFpm)) {
+      this.lastTouchdownVsiFpm = Math.round(vsiFpm);
+    }
+  }
+
+  public getSessionPeaks(): {
+    peakMach: number;
+    peakSpeedKnots: number;
+    peakG: number;
+    peakAltitudeM: number;
+    lastTouchdownVsiFpm: number | null;
+    sessionDurationSec: number;
+  } {
+    const duration =
+      this.sessionStartSec !== null
+        ? Math.max(0, this.sessionEndSec - this.sessionStartSec)
+        : 0;
+    return {
+      peakMach: this.peakMach,
+      peakSpeedKnots: this.peakSpeedKnots,
+      peakG: this.peakG,
+      peakAltitudeM: this.peakAltitudeM,
+      lastTouchdownVsiFpm: this.lastTouchdownVsiFpm,
+      sessionDurationSec: duration,
+    };
+  }
+
+  public buildDebriefReport(options?: {
+    touchdownVsiFpm?: number | null;
+    maxSafeG?: number;
+    hasActiveFault?: boolean;
+  }): LandingDebriefReport {
+    const summary = this.getSummary();
+    const durationSec =
+      this.sessionStartSec !== null
+        ? Math.max(summary.durationSec, this.sessionEndSec - this.sessionStartSec)
+        : summary.durationSec;
+    return evaluateFlightDebrief({
+      touchdownVsiFpm:
+        options?.touchdownVsiFpm !== undefined
+          ? options.touchdownVsiFpm
+          : this.lastTouchdownVsiFpm,
+      peakSpeedKnots: Math.max(summary.maxSpeedKnots, this.peakSpeedKnots),
+      peakMach: Math.max(summary.maxMach, this.peakMach),
+      peakG: Math.max(summary.maxG, this.peakG),
+      maxAltitudeM: Math.max(summary.maxAltitudeM, this.peakAltitudeM),
+      durationSec,
+      maxSafeG: options?.maxSafeG,
+      hasActiveFault: options?.hasActiveFault,
+    });
   }
 
   public getFrameCount(): number {
@@ -397,6 +598,14 @@ export class FlightDataRecorder {
     copyFdrFrame(sample, dst);
     dst.timestampSec = timeSec;
     this.lastSampleTimeSec = timeSec;
+
+    // Update session-lifetime scalar peaks without retaining old slots
+    if (this.sessionStartSec === null) this.sessionStartSec = timeSec;
+    this.sessionEndSec = timeSec;
+    if (dst.mach > this.peakMach) this.peakMach = dst.mach;
+    if (dst.speedKnots > this.peakSpeedKnots) this.peakSpeedKnots = dst.speedKnots;
+    if (dst.gForce > this.peakG) this.peakG = dst.gForce;
+    if (dst.altitudeMeters > this.peakAltitudeM) this.peakAltitudeM = dst.altitudeMeters;
 
     // Trim frames older than trailing maxDurationSec window
     const cutoff = timeSec - this.maxDurationSec - 1e-6;

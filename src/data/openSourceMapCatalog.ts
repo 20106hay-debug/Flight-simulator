@@ -106,7 +106,7 @@ export const OPEN_MAP_SOURCES: Record<OpenMapSourceId, OpenMapSourceMeta> = {
     attribution: 'Esri / Maxar / Earthstar Geographics',
     maxZoom: 17,
     isOfflineProcedural: false,
-    fallbackOrder: ['eox_s2', 'opentopomap', 'esri_street', 'procedural_terrain'],
+    fallbackOrder: ['eox_s2'],
     buildTileUrl: (z, x, y) => {
       const clampedZ = Math.max(0, Math.min(17, Math.floor(z)));
       const n = Math.pow(2, clampedZ);
@@ -124,7 +124,7 @@ export const OPEN_MAP_SOURCES: Record<OpenMapSourceId, OpenMapSourceMeta> = {
     attribution: 'Sentinel-2 cloudless by EOX IT Services GmbH',
     maxZoom: 14,
     isOfflineProcedural: false,
-    fallbackOrder: ['arcgis_imagery', 'opentopomap', 'esri_street', 'procedural_terrain'],
+    fallbackOrder: ['arcgis_imagery'],
     buildTileUrl: (z, x, y) => {
       const clampedZ = Math.max(0, Math.min(14, Math.floor(z)));
       const n = Math.pow(2, clampedZ);
@@ -315,7 +315,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 114.52,
     priority: 100,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['eox_s2', 'esri_street', 'opentopomap', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2'],
     primaryBuildingSource: 'open3dhk_osm',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -331,7 +331,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 122.1,
     priority: 90,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['eox_s2', 'opentopomap', 'esri_street', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2'],
     primaryBuildingSource: 'auto_priority',
     fallbackBuildingSource: 'procedural_3d',
     hasLive3dPriority: true,
@@ -347,7 +347,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 146.0,
     priority: 80,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['eox_s2', 'esri_street', 'opentopomap', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2'],
     primaryBuildingSource: 'osm_overpass_3d',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -363,7 +363,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 128.0,
     priority: 70,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['eox_s2', 'esri_street', 'opentopomap', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2'],
     primaryBuildingSource: 'auto_priority',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -379,7 +379,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 40.0,
     priority: 75,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['eox_s2', 'opentopomap', 'esri_street', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2'],
     primaryBuildingSource: 'osm_overpass_3d',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -395,7 +395,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: -52.0,
     priority: 75,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['eox_s2', 'opentopomap', 'esri_street', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2'],
     primaryBuildingSource: 'osm_overpass_3d',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -411,7 +411,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 62.0,
     priority: 65,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['eox_s2', 'esri_street', 'opentopomap', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2'],
     primaryBuildingSource: 'auto_priority',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -427,7 +427,7 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 180.0,
     priority: 65,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['eox_s2', 'opentopomap', 'esri_street', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2'],
     primaryBuildingSource: 'auto_priority',
     fallbackBuildingSource: 'curated_city_3d',
     hasLive3dPriority: true,
@@ -443,15 +443,18 @@ export const GLOBAL_MAP_REGION_RULES: GeoBoundingBoxRegionRule[] = [
     maxLon: 180,
     priority: 0,
     primaryMapSource: 'arcgis_imagery',
-    fallbackMapSources: ['eox_s2', 'esri_street', 'opentopomap', 'procedural_terrain'],
+    fallbackMapSources: ['eox_s2'],
     primaryBuildingSource: 'auto_priority',
     fallbackBuildingSource: 'procedural_3d',
     hasLive3dPriority: true,
-    description: '覆蓋地球全經緯度的通用底線規則：自動優先 3D 建築，無覆蓋區平滑退回程序化地形。',
+    description: '覆蓋地球全經緯度的通用底線規則：僅使用真實衛星圖磚管線，並自動優先 3D 建築。',
   },
 ];
 
-export const OPEN_MAP_SOURCE_LIST: OpenMapSourceMeta[] = Object.values(OPEN_MAP_SOURCES);
+// Satellite-only runtime source list (non-satellite map styles removed from UI & routing)
+export const OPEN_MAP_SOURCE_LIST: OpenMapSourceMeta[] = BUILTIN_SATELLITE_SOURCE_IDS.map(
+  (id) => OPEN_MAP_SOURCES[id]
+);
 export const OPEN_BUILDING_SOURCE_LIST: OpenBuildingSourceMeta[] = Object.values(OPEN_BUILDING_SOURCES);
 
 export function normalizeGeoCoords(latDeg: number, lonDeg: number): { lat: number; lon: number } {
@@ -501,7 +504,8 @@ export function getMapSourceUrl(
   x: number,
   y: number
 ): string | null {
-  const meta = OPEN_MAP_SOURCES[sourceId] ?? OPEN_MAP_SOURCES.arcgis_imagery;
+  if (!isBuiltInSatelliteSourceId(sourceId)) return null;
+  const meta = OPEN_MAP_SOURCES[sourceId];
   return meta.buildTileUrl(z, x, y);
 }
 
@@ -511,20 +515,17 @@ export function getTileFallbackChain(
 ): OpenMapSourceId[] {
   const seen = new Set<OpenMapSourceId>();
   const chain: OpenMapSourceId[] = [];
-  const pushUnique = (id: OpenMapSourceId | undefined) => {
-    if (!id || seen.has(id) || !OPEN_MAP_SOURCES[id]) return;
+  const pushSatellite = (id: OpenMapSourceId | undefined) => {
+    if (!id || seen.has(id) || !isBuiltInSatelliteSourceId(id)) return;
     seen.add(id);
     chain.push(id);
   };
-  pushUnique(primarySourceId);
+  pushSatellite(isBuiltInSatelliteSourceId(primarySourceId) ? primarySourceId : 'arcgis_imagery');
   if (regionFallbacks) {
-    for (const id of regionFallbacks) pushUnique(id);
+    for (const id of regionFallbacks) pushSatellite(id);
   }
-  const primaryMeta = OPEN_MAP_SOURCES[primarySourceId];
-  if (primaryMeta) {
-    for (const id of primaryMeta.fallbackOrder) pushUnique(id);
-  }
-  pushUnique('procedural_terrain');
+  pushSatellite('arcgis_imagery');
+  pushSatellite('eox_s2');
   return chain;
 }
 
@@ -538,9 +539,9 @@ export function resolveEffectiveMapConfig(
   const mode: MapSourceSelectionMode = prefs.mode === 'manual' ? 'manual' : 'auto';
 
   const activeMapSource: OpenMapSourceId =
-    mode === 'manual' && OPEN_MAP_SOURCES[prefs.manualMapSource]
+    mode === 'manual' && isBuiltInSatelliteSourceId(prefs.manualMapSource)
       ? prefs.manualMapSource
-      : region.primaryMapSource;
+      : 'arcgis_imagery';
   const activeMapMeta = OPEN_MAP_SOURCES[activeMapSource];
   const mapFallbackChain = getTileFallbackChain(
     activeMapSource,
@@ -581,11 +582,14 @@ export function sanitizeMapSourcePreferences(raw: unknown): MapSourcePreferences
     return { ...DEFAULT_MAP_SOURCE_PREFS };
   }
   const obj = raw as Record<string, unknown>;
+  const rawMap = obj.manualMapSource;
+  const safeMap: OpenMapSourceId =
+    isValidOpenMapSourceId(rawMap) && isBuiltInSatelliteSourceId(rawMap)
+      ? rawMap
+      : DEFAULT_MAP_SOURCE_PREFS.manualMapSource;
   return {
     mode: obj.mode === 'manual' ? 'manual' : 'auto',
-    manualMapSource: isValidOpenMapSourceId(obj.manualMapSource)
-      ? obj.manualMapSource
-      : DEFAULT_MAP_SOURCE_PREFS.manualMapSource,
+    manualMapSource: safeMap,
     manualBuildingSource: isValidOpenBuildingSourceId(obj.manualBuildingSource)
       ? obj.manualBuildingSource
       : DEFAULT_MAP_SOURCE_PREFS.manualBuildingSource,

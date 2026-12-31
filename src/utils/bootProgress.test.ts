@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BOOT_AVIATION_TRIVIA,
   BOOT_MILESTONES,
   advanceBootMilestone,
   createBootSmoothnessGate,
+  createNonRepeatingTipDeck,
   stepSmoothBootProgress,
 } from './bootProgress';
 
@@ -143,3 +145,31 @@ test('createBootSmoothnessGate holds during shader-warm jank, unlocks on smooth 
   assert.equal(timeoutUnlock.ready, true);
   assert.equal(timeoutUnlock.reason, 'timeout');
 });
+
+test('BOOT_AVIATION_TRIVIA contains 15-20+ Traditional Chinese facts with no numeric counters and non-repeating shuffle deck', () => {
+  assert.ok(BOOT_AVIATION_TRIVIA.length >= 15 && BOOT_AVIATION_TRIVIA.length <= 25);
+  const seen = new Set<string>();
+  for (const tip of BOOT_AVIATION_TRIVIA) {
+    assert.ok(tip.length >= 20, `Trivia tip too short: ${tip}`);
+    assert.ok(!seen.has(tip), `Duplicate trivia tip: ${tip}`);
+    seen.add(tip);
+    assert.ok(!/\b\d+\s*\/\s*\d+\b/.test(tip), `Must not contain fraction counter in tip: ${tip}`);
+    assert.ok(!/#\d+/.test(tip), `Must not contain #N counter in tip: ${tip}`);
+    assert.ok(!/第\s*\d+\s*個/.test(tip), `Must not contain 第X個 counter in tip: ${tip}`);
+  }
+
+  let seed = 42;
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+  let prevLast = -1;
+  for (let cycle = 0; cycle < 5; cycle++) {
+    const deck = createNonRepeatingTipDeck(BOOT_AVIATION_TRIVIA.length, prevLast, rng);
+    assert.equal(deck.length, BOOT_AVIATION_TRIVIA.length);
+    assert.equal(new Set(deck).size, BOOT_AVIATION_TRIVIA.length);
+    assert.notEqual(deck[0], prevLast, 'Next deck must not repeat previous cycle last tip immediately');
+    prevLast = deck[deck.length - 1];
+  }
+});
+

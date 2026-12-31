@@ -152,9 +152,15 @@ test('map cleanup, GPU-composited collapsible tips, and key-safe A/B controls st
   assert.match(tutorialCard, /will-change-\[transform,opacity\]/);
   assert.equal(/offsetWidth/.test(indexHtml), false);
 
+  const settings = fs.readFileSync(path.join(root, 'src/components/SettingsPanel.tsx'), 'utf8');
+  assert.match(settings, /data-testid="settings-satellite-diagnostics-section"/);
+  assert.match(settings, /data-testid="map-diagnostics-panel"/);
+  assert.match(settings, /data-testid="settings-ab-mode-builtin"/);
+  assert.match(settings, /data-testid="settings-ab-mode-custom"/);
+  assert.equal(/<input[^>]*apiKey/i.test(settings), false);
+
   const controls = fs.readFileSync(path.join(root, 'src/components/TouchFlightControls.tsx'), 'utf8');
-  assert.match(controls, /data-testid="satellite-ab-panel-mobile"/);
-  assert.match(controls, /data-testid="satellite-ab-panel-desktop"/);
+  assert.equal(/satellite-ab-panel-mobile|satellite-ab-panel-desktop/.test(controls), false);
   assert.equal(/<input[^>]*apiKey/i.test(controls), false);
 });
 

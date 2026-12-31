@@ -127,7 +127,49 @@ function computeAirportFlattenAndRawTerrain(
     }
   }
 
+  // Major real-world coastal city land cores so procedural continent noise doesn't place inland downtowns in ocean
+  const cityLandPads: ReadonlyArray<[number, number, number, number, number]> = [
+    [25.00, 25.07, 121.48, 121.60, 12],     // Taipei Basin (Xinyi / Zhongzheng)
+    [40.695, 40.785, -74.022, -73.962, 11], // Manhattan (Lower & Midtown)
+    [37.775, 37.808, -122.425, -122.385, 14], // San Francisco Downtown
+    [51.495, 51.530, -0.115, 0.005, 10],    // London City & Canary Wharf
+    [-33.882, -33.854, 151.195, 151.222, 12], // Sydney CBD (south of harbour)
+  ];
+  for (let i = 0; i < cityLandPads.length; i++) {
+    const [minLat, maxLat, minLon, maxLon, baseElev] = cityLandPads[i];
+    if (latDeg >= minLat && latDeg <= maxLat && lonDeg >= minLon && lonDeg <= maxLon) {
+      elev = Math.max(elev * 0.6 + baseElev * 0.4, baseElev);
+      landFactor = Math.max(landFactor, 0.88);
+    }
+  }
+
   return { elev, landFactor };
+}
+
+/**
+ * Shared ocean / sea-level building placement guard:
+ * strictly rejects buildings on water, sea level (elevation <= 0), or low-landFactor coastal water.
+ */
+export function isLandElevationForBuilding(
+  elev: number,
+  landFactor: number,
+  minLandFactor: number = 0.32
+): boolean {
+  return (
+    Number.isFinite(elev) &&
+    Number.isFinite(landFactor) &&
+    elev > 0 &&
+    landFactor >= minLandFactor
+  );
+}
+
+/**
+ * Returns true if coordinates fall inside the Hong Kong Victoria Harbour deep shipping channel.
+ */
+export function isInVictoriaHarbourChannel(latDeg: number, lonDeg: number): boolean {
+  if (lonDeg < 114.105 || lonDeg > 114.235) return false;
+  const harbourCenterLat = 22.2902 + Math.sin((lonDeg - 114.155) * 28) * 0.0014;
+  return Math.abs(latDeg - harbourCenterLat) < 0.0056;
 }
 
 // Procedural mountain / ridgeline elevation with smooth flattening around global airport runways

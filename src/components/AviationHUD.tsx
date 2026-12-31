@@ -57,6 +57,7 @@ interface AviationHUDProps {
   miniMapSlot?: React.ReactNode;
   destinationGuidance?: DestinationGuidanceTelemetry | null;
   faultSnapshot?: FaultSystemSnapshot | null;
+  unlimitedLimits?: boolean;
 }
 
 type MfdPage = 'SYS' | 'PFD' | 'WPN' | 'NAV';
@@ -85,6 +86,7 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
   miniMapSlot,
   destinationGuidance = null,
   faultSnapshot = null,
+  unlimitedLimits = false,
 }) => {
   const [mfdPage, setMfdPage] = useState<MfdPage>('SYS');
   const [mfdExpanded, setMfdExpanded] = useState(true);
@@ -202,9 +204,11 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
 
   // Physiological G-LOC blackout (> 5.5G) & redout (< -1.5G) radial vignette
   const blackoutAlpha =
-    flight.gForce > 5.5 ? Math.min(0.86, (flight.gForce - 5.5) / 3.8) : 0;
+    !unlimitedLimits && flight.gForce > 5.5 ? Math.min(0.86, (flight.gForce - 5.5) / 3.8) : 0;
   const redoutAlpha =
-    flight.gForce < -1.5 ? Math.min(0.68, Math.abs(flight.gForce + 1.5) / 2.2) : 0;
+    !unlimitedLimits && flight.gForce < -1.5
+      ? Math.min(0.68, Math.abs(flight.gForce + 1.5) / 2.2)
+      : 0;
 
   // True Flight Path Marker (Velocity Vector) offsets in px around reticle
   const fpmOffsetX = Math.max(-92, Math.min(92, (flight.driftDeg ?? 0) * 3.5));
@@ -314,7 +318,7 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
           }}
         />
       )}
-      {flight.gForce > 7.0 && (
+      {!unlimitedLimits && flight.gForce > 7.0 && (
         <div className="absolute bottom-[28%] left-1/2 -translate-x-1/2 z-30 px-3 py-0.5 bg-red-950/90 border border-red-400 text-red-200 font-black text-[10px] sm:text-xs tracking-widest rounded animate-pulse">
           G-LOC CRITICAL ({flight.gForce.toFixed(1)}G)
         </div>
@@ -501,7 +505,6 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
           )}
 
           {(flight.supercruiseActive ||
-            flight.cobraMode ||
             flight.scramjetActive ||
             isRocketHypersonic ||
             flight.rcsActive ||
@@ -517,14 +520,6 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
                   className="whitespace-nowrap px-1.5 py-0.5 leading-none rounded bg-cyan-400/20 border border-cyan-300/70 text-cyan-200 text-[8.5px] font-black tracking-wider"
                 >
                   SUPERCRUISE
-                </span>
-              )}
-              {flight.cobraMode && (
-                <span
-                  data-testid="hud-cobra-badge"
-                  className="whitespace-nowrap px-1.5 py-0.5 leading-none rounded bg-fuchsia-500/25 border border-fuchsia-300/80 text-fuchsia-200 text-[8.5px] font-black tracking-wider animate-pulse"
-                >
-                  COBRA 110°
                 </span>
               )}
               {flight.scramjetActive && (
@@ -620,7 +615,7 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
       {/* Top Right: Camera Orbit Status & Toggleable Multi-Function Display (MFD) */}
       <div
         data-testid="hud-top-right"
-        className="absolute top-2 sm:top-3 [@media(max-height:520px)]:top-1.5 right-2 sm:right-3 max-w-[40vw] sm:max-w-none flex flex-col items-end gap-1.5 z-10"
+        className="absolute top-[max(2.75rem,calc(env(safe-area-inset-top,0px)+2.45rem))] sm:top-[max(3rem,calc(env(safe-area-inset-top,0px)+2.65rem))] right-[max(0.5rem,env(safe-area-inset-right,0px))] sm:right-[max(0.75rem,env(safe-area-inset-right,0px))] max-w-[40vw] sm:max-w-none flex flex-col items-end gap-1.5 z-10"
       >
         <div className="text-[9px] sm:text-xs [@media(max-height:520px)]:text-[10px] flex flex-col items-end gap-0.5 bg-black/65 p-1 sm:p-2 [@media(max-height:520px)]:p-1 border border-[var(--hud-border)] rounded">
           <div className="flex items-center gap-1.5 sm:gap-2">
@@ -641,9 +636,7 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
                     ? 'BALLISTIC RCS'
                     : 'XLR99 AERO'
                   : aircraftId === 'su57'
-                  ? flight.cobraMode
-                    ? 'COBRA 110°'
-                    : 'TVC 3D / 60°'
+                  ? 'TVC 3D / 60°'
                   : aircraftId === 'darkstar'
                   ? flight.scramjetActive
                     ? 'TBCC SCRAMJET'
@@ -701,9 +694,7 @@ export const AviationHUD: React.FC<AviationHUDProps> = ({
                             ? 'RCS BALLISTIC'
                             : 'X-15 AERO'
                           : aircraftId === 'su57'
-                          ? flight.cobraMode
-                            ? 'COBRA 110°'
-                            : 'TVC 3D 60°'
+                          ? 'TVC 3D 60°'
                           : aircraftId === 'darkstar'
                           ? flight.scramjetActive
                             ? 'SCRAMJET M6'

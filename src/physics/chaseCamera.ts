@@ -17,6 +17,181 @@ export interface CameraOrbitOffsets {
   distance: number;
 }
 
+export interface AircraftCameraBounds {
+  sizeX: number;
+  sizeY: number;
+  sizeZ: number;
+  /** Bounding sphere radius of the solid airframe (excluding transparent plumes/flames). */
+  radiusM: number;
+  /** Guaranteed skin-safe minimum orbit/chase distance (bounding radius / half-extent + safety padding). */
+  minDistanceM: number;
+  /** Tight, heroic default chase/orbit distance derived from bounding box. */
+  defaultDistanceM: number;
+  /** Maximum exterior zoom-out distance. */
+  maxDistanceM: number;
+}
+
+const FALLBACK_CAMERA_BOUNDS: AircraftCameraBounds = {
+  sizeX: 10.3,
+  sizeY: 5.7,
+  sizeZ: 15.8,
+  radiusM: 9.86,
+  minDistanceM: 9.5,
+  defaultDistanceM: 18.2,
+  maxDistanceM: 220,
+};
+
+/**
+ * Computes tight CHASE/ORBIT default distance, skin-safe minDistance, and maxDistance
+ * from an aircraft's solid airframe bounding box dimensions (in meters).
+ */
+export function computeAircraftCameraBounds(
+  sizeX: number,
+  sizeY: number,
+  sizeZ: number
+): AircraftCameraBounds {
+  const sx = Number.isFinite(sizeX) && sizeX > 0.5 ? sizeX : FALLBACK_CAMERA_BOUNDS.sizeX;
+  const sy = Number.isFinite(sizeY) && sizeY > 0.5 ? sizeY : FALLBACK_CAMERA_BOUNDS.sizeY;
+  const sz = Number.isFinite(sizeZ) && sizeZ > 0.5 ? sizeZ : FALLBACK_CAMERA_BOUNDS.sizeZ;
+
+  const halfX = sx * 0.5;
+  const halfY = sy * 0.5;
+  const halfZ = sz * 0.5;
+  const maxHalfExtent = Math.max(halfX, halfY, halfZ);
+  const radiusM = Math.hypot(halfX, halfY, halfZ);
+
+  // Skin-safe padding guarantees 360° zooming never clips through nose cone, tail nozzle, or wingtips
+  const safetyPadM = Math.max(1.6, Math.min(3.4, maxHalfExtent * 0.14));
+  const minDistanceM = Number(Math.max(5.5, maxHalfExtent + safetyPadM).toFixed(2));
+
+  // Heroic framing: fills ~35-55% of viewport width without cutting off wingtips
+  const framingSpan = Math.max(sx * 1.02, sz * 1.06, sy * 2.2);
+  const rawDefault = framingSpan * 1.08;
+  const defaultDistanceM = Number(Math.max(minDistanceM * 1.75, rawDefault).toFixed(2));
+  const maxDistanceM = Number(Math.max(220, defaultDistanceM * 9.5).toFixed(1));
+
+  return {
+    sizeX: Number(sx.toFixed(2)),
+    sizeY: Number(sy.toFixed(2)),
+    sizeZ: Number(sz.toFixed(2)),
+    radiusM: Number(radiusM.toFixed(2)),
+    minDistanceM,
+    defaultDistanceM,
+    maxDistanceM,
+  };
+}
+
+function isExcludedFxNode(obj: THREE.Object3D): boolean {
+  let p: THREE.Object3D | null = obj;
+  while (p) {
+    const n = (p.name || '').toLowerCase();
+    if (
+      n.includes('flame') ||
+      n.includes('plume') ||
+      n.includes('haze') ||
+      n.includes('plasma') ||
+      n.includes('thermal_glow') ||
+      n.includes('rcs_') ||
+      n.includes('shadow')
+    ) {
+      return true;
+    }
+    p = p.parent;
+  }
+  return false;
+}
+
+const _boundsBox = new THREE.Box3();
+const _boundsMeshBox = new THREE.Box3();
+const _boundsInvRoot = new THREE.Matrix4();
+const _boundsLocalMat = new THREE.Matrix4();
+const _boundsSize = new THREE.Vector3();
+
+/**
+ * Measures the solid airframe bounding box of an aircraft Three.js group (built-in or GLB),
+ * excluding transparent exhaust plumes, glow cones, and lights so camera framing stays tight.
+ */
+export function computeAircraftSolidBounds(group: THREE.Object3D | null): AircraftCameraBounds {
+  if (!group) return FALLBACK_CAMERA_BOUNDS;
+  group.updateMatrixWorld(true);
+  _boundsInvRoot.copy(group.matrixWorld).invert();
+  _boundsBox.makeEmpty();
+
+  group.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.visible || !obj.geometry) return;
+    if (isExcludedFxNode(obj)) return;
+    const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    if (mat && mat.transparent && mat.opacity < 0.45) return;
+    if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+    if (!obj.geometry.boundingBox) return;
+    _boundsLocalMat.multiplyMatrices(_boundsInvRoot, obj.matrixWorld);
+    _boundsMeshBox.copy(obj.geometry.boundingBox).applyMatrix4(_boundsLocalMat);
+    _boundsBox.union(_boundsMeshBox);
+  });
+
+  if (_boundsBox.isEmpty()) return FALLBACK_CAMERA_BOUNDS;
+  _boundsBox.getSize(_boundsSize);
+  return computeAircraftCameraBounds(_boundsSize.x, _boundsSize.y, _boundsSize.z);
+}
+
+/**
+ * Tightens the perspective near clipping plane smoothly when zooming close to the airframe
+ * so inspecting canopy glass, rivets, dents, or nozzles never clips into black holes.
+ */
+export function computeExteriorNearPlane(distanceM: number, minDistanceM: number): number {
+  const safeMin = Math.max(4.0, Number.isFinite(minDistanceM) ? minDistanceM : 9.0);
+  const safeDist = Number.isFinite(distanceM) ? distanceM : safeMin * 2;
+  const closeT = THREE.MathUtils.clamp((safeDist - safeMin) / Math.max(6.0, safeMin * 1.4), 0, 1);
+  return Number(THREE.MathUtils.lerp(0.14, 0.45, closeT).toFixed(3));
+}
+
+/**
+ * Ensures an aircraft-relative camera position strictly clears BOTH the sloped local terrain
+ * plane AND horizontal sea level / surface elevation so low-altitude orbiting never goes underground.
+ */
+export function clampCameraAboveSurface(
+  camPos: THREE.Vector3,
+  params: {
+    isOnGround: boolean;
+    altitudeMeters: number;
+    worldAltitudeMeters?: number;
+    slopeCos: number;
+    effectiveDrop: number;
+    earthUp: THREE.Vector3;
+    groundNormal: THREE.Vector3;
+    /** Optional sampled terrain elevation directly beneath the camera's world lat/lon (same datum as worldAltitudeMeters). */
+    cameraGroundAltM?: number;
+    clearanceM?: number;
+  }
+): void {
+  const clearance = Math.max(0.8, Number.isFinite(params.clearanceM) ? (params.clearanceM as number) : 1.35);
+  const aglSafe = params.isOnGround ? 0 : Math.max(0, Number.isFinite(params.altitudeMeters) ? params.altitudeMeters : 0);
+  const slopeCos = THREE.MathUtils.clamp(Number.isFinite(params.slopeCos) ? params.slopeCos : 1, 0.35, 1);
+  const drop = Math.max(0, Number.isFinite(params.effectiveDrop) ? params.effectiveDrop : 0);
+
+  // 1. Sloped terrain / runway plane guard (aircraft-centered tangent)
+  const minAboveSlope = -(aglSafe * slopeCos + drop) + clearance;
+  const slopeDot = camPos.dot(params.groundNormal);
+  if (slopeDot < minAboveSlope) {
+    camPos.addScaledVector(params.groundNormal, minAboveSlope - slopeDot);
+  }
+
+  // 2. Absolute sea-level + camera-local terrain elevation guard (worldAltitudeMeters = |origin| - EARTH_RADIUS)
+  const worldAlt =
+    params.worldAltitudeMeters !== undefined && Number.isFinite(params.worldAltitudeMeters)
+      ? params.worldAltitudeMeters
+      : aglSafe;
+  const camLocalGround =
+    params.cameraGroundAltM !== undefined && Number.isFinite(params.cameraGroundAltM)
+      ? Math.max(0, params.cameraGroundAltM)
+      : 0;
+  const minAboveSeaAndTerrain = camLocalGround - worldAlt + clearance;
+  const seaDot = camPos.dot(params.earthUp);
+  if (seaDot < minAboveSeaAndTerrain) {
+    camPos.addScaledVector(params.earthUp, minAboveSeaAndTerrain - seaDot);
+  }
+}
+
 export function createChaseCameraState(): ChaseCameraState {
   return {
     initialized: false,
@@ -35,6 +210,7 @@ export interface ChaseCameraInput {
   isOnGround: boolean;
   snap: boolean;
   distance: number;
+  minDistanceM?: number;
   yawOffset: number;
   pitchOffset: number;
   throttle: number;
@@ -43,6 +219,7 @@ export interface ChaseCameraInput {
   speedKmh: number;
   isOnPavedRunway: boolean;
   altitudeMeters: number;
+  worldAltitudeMeters?: number;
   slopeCos: number;
   effectiveDrop: number;
   vForward: THREE.Vector3;
@@ -54,10 +231,12 @@ export interface ChaseCameraInput {
 
 export interface FreeOrbitCameraInput {
   distance: number;
+  minDistanceM?: number;
   yawOffset: number;
   pitchOffset: number;
   isOnGround: boolean;
   altitudeMeters: number;
+  worldAltitudeMeters?: number;
   slopeCos: number;
   effectiveDrop: number;
   vForward: THREE.Vector3;
@@ -146,7 +325,11 @@ export function computeFreeOrbitCameraFrame(
     _horizRight.normalize();
   }
 
-  const effDist = input.isOnGround ? Math.max(16, input.distance * 0.92) : input.distance;
+  const minSafe = Math.max(5.5, Number.isFinite(input.minDistanceM) ? (input.minDistanceM as number) : 9.0);
+  const effDist = Math.max(
+    minSafe,
+    input.isOnGround ? input.distance * 0.96 : input.distance
+  );
   const cosP = Math.cos(input.pitchOffset);
   const sinP = Math.sin(input.pitchOffset);
   const sinY = Math.sin(input.yawOffset);
@@ -160,11 +343,16 @@ export function computeFreeOrbitCameraFrame(
     .multiplyScalar(-cosP * effDist)
     .addScaledVector(input.earthUp, sinP * effDist);
 
-  const minCamAboveSlope = -(input.altitudeMeters * input.slopeCos + input.effectiveDrop) + 0.7;
-  const camGroundDot = outPos.dot(input.groundNormal);
-  if (camGroundDot < minCamAboveSlope) {
-    outPos.addScaledVector(input.groundNormal, minCamAboveSlope - camGroundDot);
-  }
+  clampCameraAboveSurface(outPos, {
+    isOnGround: input.isOnGround,
+    altitudeMeters: input.altitudeMeters,
+    worldAltitudeMeters: input.worldAltitudeMeters,
+    slopeCos: input.slopeCos,
+    effectiveDrop: input.effectiveDrop,
+    earthUp: input.earthUp,
+    groundNormal: input.groundNormal,
+    clearanceM: 1.15,
+  });
 }
 
 /**
@@ -277,8 +465,9 @@ export function updateChaseCameraRig(state: ChaseCameraState, input: ChaseCamera
   _refUp.crossVectors(_refRight, _refFwd).normalize();
 
   // Keep chase camera framing distance continuous across ground roll, nose rotation, and liftoff
-  const groundDist = Math.max(16, input.distance * 0.92);
-  const effDist = THREE.MathUtils.lerp(groundDist, input.distance, blend);
+  const minSafe = Math.max(5.5, Number.isFinite(input.minDistanceM) ? (input.minDistanceM as number) : 9.0);
+  const groundDist = Math.max(minSafe, input.distance * 0.96);
+  const effDist = Math.max(minSafe, THREE.MathUtils.lerp(groundDist, input.distance, blend));
 
   const abExcess = Math.max(0, input.throttle - 0.85) / 0.15;
   const smoothAb = abExcess * abExcess * (3 - 2 * abExcess);
@@ -320,13 +509,21 @@ export function updateChaseCameraRig(state: ChaseCameraState, input: ChaseCamera
     .multiplyScalar(-cosP * chaseDistWithSurge)
     .addScaledVector(_refUp, sinP * chaseDistWithSurge - state.gSag);
 
-  // Keep chase camera strictly above the sloped ground plane
-  const aglSafe = input.isOnGround ? 0 : Math.max(0, input.altitudeMeters);
-  const minCamAboveSlope = -(aglSafe * input.slopeCos + input.effectiveDrop) + 1.05;
-  const camGroundDot = _desiredPos.dot(input.groundNormal);
-  if (camGroundDot < minCamAboveSlope) {
-    _desiredPos.addScaledVector(input.groundNormal, minCamAboveSlope - camGroundDot);
+  // Keep chase camera strictly outside the airframe skin radius & above terrain/sea level
+  const desiredLen = _desiredPos.length();
+  if (desiredLen > 1e-4 && desiredLen < minSafe) {
+    _desiredPos.multiplyScalar(minSafe / desiredLen);
   }
+  clampCameraAboveSurface(_desiredPos, {
+    isOnGround: input.isOnGround,
+    altitudeMeters: input.altitudeMeters,
+    worldAltitudeMeters: input.worldAltitudeMeters,
+    slopeCos: input.slopeCos,
+    effectiveDrop: input.effectiveDrop,
+    earthUp: input.earthUp,
+    groundNormal: input.groundNormal,
+    clearanceM: 1.4,
+  });
 
   // Forward look-ahead lead behind tail; smoothly centers on aircraft when orbiting side/overhead/nose
   const tailFollowWeight = THREE.MathUtils.clamp((cosP * cosY - 0.15) / 0.70, 0, 1);
@@ -359,10 +556,20 @@ export function updateChaseCameraRig(state: ChaseCameraState, input: ChaseCamera
     state.camTarget.lerp(_desiredTarget, targetAlpha);
   }
 
-  const finalGroundDot = state.camPos.dot(input.groundNormal);
-  if (finalGroundDot < minCamAboveSlope) {
-    state.camPos.addScaledVector(input.groundNormal, minCamAboveSlope - finalGroundDot);
+  const finalLen = state.camPos.length();
+  if (finalLen > 1e-4 && finalLen < minSafe) {
+    state.camPos.multiplyScalar(minSafe / finalLen);
   }
+  clampCameraAboveSurface(state.camPos, {
+    isOnGround: input.isOnGround,
+    altitudeMeters: input.altitudeMeters,
+    worldAltitudeMeters: input.worldAltitudeMeters,
+    slopeCos: input.slopeCos,
+    effectiveDrop: input.effectiveDrop,
+    earthUp: input.earthUp,
+    groundNormal: input.groundNormal,
+    clearanceM: 1.4,
+  });
 }
 
 export function computeSmoothChaseTargetFov(
@@ -375,10 +582,11 @@ export function computeSmoothChaseTargetFov(
   const smoothAb = abFrac * abFrac * (3 - 2 * abFrac);
   if (mode === 'cockpit') {
     const highGTunnel = Math.min(4.2, Math.max(0, gForce - 3.0) * 0.65);
-    return THREE.MathUtils.clamp(68 + Math.min(7.5, mach * 4.5) + smoothAb * 2.1 - highGTunnel, 62, 77);
+    return THREE.MathUtils.clamp(66 + Math.min(7.5, mach * 4.5) + smoothAb * 2.1 - highGTunnel, 62, 76);
   }
-  const abBoost = smoothAb * 3.8;
-  return THREE.MathUtils.clamp(62 + mach * 10.5 + abBoost, 62, 78);
+  // Tighter heroic exterior FOV (50°..66°) makes aircraft clearly fill the frame by default
+  const abBoost = smoothAb * 3.2;
+  return THREE.MathUtils.clamp(50 + mach * 8.2 + abBoost, 50, 66);
 }
 
 export interface CameraTransitionState {

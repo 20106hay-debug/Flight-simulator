@@ -232,14 +232,6 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
                 </div>
               </div>
 
-              {/* Global Region & Open-Source Map / 3D Building Source Switcher */}
-              <OpenMapSourceControl
-                effectiveConfig={activeConfig}
-                prefs={activePrefs}
-                fallbackNotice={mapFallbackNotice}
-                onChangePrefs={handlePrefsChange}
-                onResetToAuto={handleResetAuto}
-              />
 
               {hasMapsKey && activePrefs.mode === 'auto' && !mapsModalFailed ? (
                 <div className="w-full h-44 sm:h-52 rounded-xl overflow-hidden border border-emerald-500/40 bg-zinc-900">
@@ -295,44 +287,35 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
 
                   return (
                     <div className="relative w-full h-44 sm:h-52 rounded-xl overflow-hidden border border-emerald-500/40 bg-slate-950 select-none">
-                      {isProceduralOffline ? (
-                        <div
-                          className="absolute inset-0 opacity-90"
-                          style={{
-                            backgroundImage:
-                              'radial-gradient(circle at 50% 45%, rgba(16,185,129,0.22), rgba(6,24,38,0.96)), repeating-linear-gradient(0deg, rgba(52,211,153,0.08) 0 1px, transparent 1px 24px), repeating-linear-gradient(90deg, rgba(52,211,153,0.08) 0 1px, transparent 1px 24px)',
-                          }}
-                        />
-                      ) : (
-                        <div
-                          className="absolute left-1/2 top-1/2 grid grid-cols-5"
-                          style={{
-                            width: `${tilePx * 5}px`,
-                            height: `${tilePx * 3}px`,
-                            transform: `translate(${gridShiftX}px, ${gridShiftY}px)`,
-                          }}
-                        >
-                          {[-1, 0, 1].map((dy) =>
-                            [-2, -1, 0, 1, 2].map((dx) => {
-                              const cellKey = `${activeConfig.activeMapSource}-${baseTileX + dx}-${baseTileY + dy}`;
-                              const chainIdx = failedTileFallbackIdx[cellKey] ?? 0;
-                              const sourceForCell: OpenMapSourceId =
-                                activeConfig.mapFallbackChain[chainIdx] ?? 'procedural_terrain';
-                              const tileUrl = getMapSourceUrl(
-                                sourceForCell,
-                                zoom,
-                                baseTileX + dx,
-                                baseTileY + dy
+                      <div
+                        className="absolute left-1/2 top-1/2 grid grid-cols-5"
+                        style={{
+                          width: `${tilePx * 5}px`,
+                          height: `${tilePx * 3}px`,
+                          transform: `translate(${gridShiftX}px, ${gridShiftY}px)`,
+                        }}
+                      >
+                        {[-1, 0, 1].map((dy) =>
+                          [-2, -1, 0, 1, 2].map((dx) => {
+                            const cellKey = `${activeConfig.activeMapSource}-${baseTileX + dx}-${baseTileY + dy}`;
+                            const chainIdx = failedTileFallbackIdx[cellKey] ?? 0;
+                            const sourceForCell: OpenMapSourceId =
+                              activeConfig.mapFallbackChain[chainIdx] ?? 'arcgis_imagery';
+                            const tileUrl = getMapSourceUrl(
+                              sourceForCell,
+                              zoom,
+                              baseTileX + dx,
+                              baseTileY + dy
+                            );
+                            if (!tileUrl) {
+                              return (
+                                <div
+                                  key={cellKey}
+                                  style={{ width: `${tilePx}px`, height: `${tilePx}px` }}
+                                  className="bg-slate-950"
+                                />
                               );
-                              if (!tileUrl) {
-                                return (
-                                  <div
-                                    key={cellKey}
-                                    style={{ width: `${tilePx}px`, height: `${tilePx}px` }}
-                                    className="bg-slate-900/90 border border-emerald-500/10"
-                                  />
-                                );
-                              }
+                            }
                               return (
                                 <img
                                   key={cellKey}
@@ -352,8 +335,7 @@ export const GeoFSNavMapModal: React.FC<GeoFSNavMapModalProps> = ({
                               );
                             })
                           )}
-                        </div>
-                      )}
+                      </div>
 
                       {/* Subtle vignette & center runway vector */}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-black/25 pointer-events-none" />

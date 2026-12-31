@@ -13,6 +13,7 @@ import {
 import {
   FdrBufferSummary,
   FdrTelemetryPoint,
+  LandingDebriefReport,
   ReplaySpeedMultiplier,
 } from '../physics/flightDataRecorder';
 import { FdrTelemetryChart } from './FdrTelemetryChart';
@@ -42,6 +43,8 @@ interface FlightDataRecorderBarProps {
   onToggleLoop: () => void;
   onToggleCameraSource: () => void;
   onExitReplay: () => void;
+  debriefReport?: LandingDebriefReport | null;
+  onClearBuffer?: () => void;
 }
 
 const SPEED_OPTIONS: ReplaySpeedMultiplier[] = [0.5, 1, 2, 4];
@@ -63,6 +66,8 @@ export const FlightDataRecorderBar: React.FC<FlightDataRecorderBarProps> = ({
   onToggleLoop,
   onToggleCameraSource,
   onExitReplay,
+  debriefReport = null,
+  onClearBuffer,
 }) => {
   const safeDuration = Math.max(0.05, durationSec);
   const clampedOffset = Math.max(0, Math.min(safeDuration, cursorOffsetSec));
@@ -109,9 +114,23 @@ export const FlightDataRecorderBar: React.FC<FlightDataRecorderBarProps> = ({
           </div>
 
           <div className="flex items-center gap-2 text-[10px] text-zinc-300 tabular-nums shrink-0">
+            {debriefReport && (
+              <span
+                data-testid="fdr-debrief-grade-badge"
+                className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/60 text-emerald-300 font-black"
+              >
+                {debriefReport.grade} · {debriefReport.score}
+              </span>
+            )}
             <span>MAX M{summary.maxMach.toFixed(2)}</span>
             <span className="text-zinc-600">·</span>
             <span>{summary.maxG.toFixed(1)}G</span>
+            {debriefReport?.touchdownVsiFpm !== null && debriefReport?.touchdownVsiFpm !== undefined && (
+              <>
+                <span className="text-zinc-600">·</span>
+                <span>TD {debriefReport.touchdownVsiFpm}fpm</span>
+              </>
+            )}
             <span className="text-zinc-600">·</span>
             <span>{Math.round(summary.maxAltitudeM).toLocaleString()}m</span>
           </div>
@@ -244,6 +263,18 @@ export const FlightDataRecorderBar: React.FC<FlightDataRecorderBarProps> = ({
             )}
             <span>{cameraSource === 'recorded' ? '紀錄視角' : '自由軌道'}</span>
           </button>
+
+          {onClearBuffer && (
+            <button
+              type="button"
+              data-testid="fdr-clear-btn"
+              onClick={onClearBuffer}
+              title="清除暫存緩衝區並退出重播"
+              className="px-2 py-1.5 rounded-lg bg-zinc-900 hover:bg-red-950 border border-zinc-700 hover:border-red-400/70 text-zinc-300 hover:text-red-200 text-[10px] font-bold transition-colors"
+            >
+              釋放暫存
+            </button>
+          )}
 
           <button
             type="button"

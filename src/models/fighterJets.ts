@@ -1,6 +1,23 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  applyUnifiedAircraftPbrPass,
+  getAircraftGlbModelSpec,
+  loadExternalGlbAircraft,
+  type AircraftForwardAxis,
+} from './aircraftModelLoader';
+import {
+  buildLoftedBubbleCanopyGeometry,
+  buildCanopySillSealGeometry,
+  buildCanopyRearDetails,
+} from './loftedCanopy';
+import {
+  buildF16FuselageLatheSection,
+  buildAcesIIEjectionSeat,
+  buildF16NozzlePetalsAssembly,
+  buildF16IntakeSDuctAssembly,
+  buildF16WingtipRailAssembly,
+} from './f16FractureRig';
 import { AircraftConfig } from '../types/flight';
 import {
   AircraftMeshBundle,
@@ -337,7 +354,11 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
     roughness: isThunderbirds ? 0.68 : isHaveGlass ? 0.94 : 0.98,
     clearcoat: isThunderbirds ? 0.68 : isHaveGlass ? 0.3 : 0.2,
     clearcoatRoughness: isThunderbirds ? 0.16 : 0.3,
-    envMapIntensity: isHaveGlass ? 1.52 : 1.28,
+    envMapIntensity: isHaveGlass ? 1.62 : 1.32,
+    iridescence: isHaveGlass ? 0.24 : 0.06,
+    iridescenceIOR: 1.34,
+    iridescenceThicknessMinimum: 140,
+    iridescenceThicknessMaximum: 380,
   });
   const radomeMat = new THREE.MeshPhysicalMaterial({
     color: radomeColor,
@@ -373,16 +394,19 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
   });
   const canopyMat = new THREE.MeshPhysicalMaterial({
     color: isHaveGlass ? '#e0a938' : paint.canopyColor,
-    metalness: isHaveGlass ? 0.18 : 0.22,
-    roughness: 0.04,
+    metalness: isHaveGlass ? 0.22 : 0.16,
+    roughness: 0.035,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.03,
+    clearcoatRoughness: 0.025,
     reflectivity: 1.0,
-    iridescence: isHaveGlass ? 0.68 : 0.32,
-    iridescenceIOR: 1.38,
-    envMapIntensity: 2.35,
+    iridescence: isHaveGlass ? 0.88 : 0.56,
+    iridescenceIOR: 1.44,
+    iridescenceThicknessMinimum: 240,
+    iridescenceThicknessMaximum: 520,
+    envMapIntensity: 2.55,
     transparent: true,
-    opacity: isHaveGlass ? 0.46 : 0.54,
+    opacity: isHaveGlass ? 0.44 : 0.48,
+    side: THREE.DoubleSide,
   });
   const nozzleMat = new THREE.MeshStandardMaterial({
     map: heatTintTex,
@@ -415,25 +439,70 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
   muzzleFlash.position.set(-0.62, 0.26, -3.2);
   group.add(muzzleFlash);
 
-  // 1. Blended Wing-Body Lathe Fuselage (-7.53m nose tip to +6.9m tail bulkhead)
-  const lathePts: THREE.Vector2[] = [
-    new THREE.Vector2(0.0, 7.53),
-    new THREE.Vector2(0.18, 6.7),
-    new THREE.Vector2(0.42, 5.4),
-    new THREE.Vector2(0.64, 3.8),
-    new THREE.Vector2(0.76, 1.8),
-    new THREE.Vector2(0.80, -0.4),
-    new THREE.Vector2(0.78, -3.2),
-    new THREE.Vector2(0.70, -5.6),
-    new THREE.Vector2(0.58, -6.9),
-  ];
-  const fuseGeo = new THREE.LatheGeometry(lathePts, 24);
-  fuseGeo.rotateX(-Math.PI / 2);
-  fuseGeo.scale(1.14, 0.80, 1.0);
-  const fuselage = new THREE.Mesh(fuseGeo, hullMat);
-  group.add(fuselage);
+  // 1. Named Fracture Rig Fuselage Sections (closed end-caps prevent hollow interiors when detached)
+  const fuselageFront = new THREE.Group();
+  fuselageFront.name = 'fuselage_front';
+  const fuselageMid = new THREE.Group();
+  fuselageMid.name = 'fuselage_mid';
+  const fuselageRear = new THREE.Group();
+  fuselageRear.name = 'fuselage_rear';
 
-  // Blended Wing-Body (BWB) + Leading-Edge Extension (LEX) forward strake fillets
+  const frontTube = new THREE.Mesh(
+    buildF16FuselageLatheSection(
+      [
+        [0.0, 7.53],
+        [0.18, 6.7],
+        [0.42, 5.4],
+        [0.64, 3.8],
+        [0.75, 1.95],
+      ],
+      24,
+      1.14,
+      0.80,
+      false,
+      true
+    ),
+    hullMat
+  );
+  fuselageFront.add(frontTube);
+
+  const midTube = new THREE.Mesh(
+    buildF16FuselageLatheSection(
+      [
+        [0.75, 1.95],
+        [0.76, 1.8],
+        [0.80, -0.4],
+        [0.78, -2.65],
+      ],
+      24,
+      1.14,
+      0.80,
+      true,
+      true
+    ),
+    hullMat
+  );
+  fuselageMid.add(midTube);
+
+  const rearTube = new THREE.Mesh(
+    buildF16FuselageLatheSection(
+      [
+        [0.78, -2.65],
+        [0.78, -3.2],
+        [0.70, -5.6],
+        [0.58, -6.9],
+      ],
+      24,
+      1.14,
+      0.80,
+      true,
+      true
+    ),
+    hullMat
+  );
+  fuselageRear.add(rearTube);
+
+  // Blended Wing-Body (BWB) + Leading-Edge Extension (LEX) forward strake fillets (part of mid fuselage)
   const lexShape = new THREE.Shape();
   lexShape.moveTo(0.32, -4.65);
   lexShape.quadraticCurveTo(0.82, -3.2, 1.24, -0.65);
@@ -453,18 +522,19 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
   lexRight.position.set(0, 0.14, 0.2);
   const lexLeft = lexRight.clone();
   lexLeft.scale.set(-1, 1, 1);
-  group.add(lexRight, lexLeft);
+  fuselageMid.add(lexRight, lexLeft);
 
-  // 2. Radome Nose Cone + Merged Pitot / AoA Vanes / Static Probes / AIFF / Dorsal Spine Hardware
+  // 2. Radome Nose Cone + Nose Pitot Tube + AoA Vanes + Static Probes + AIFF Blades
   const noseGeo = new THREE.ConeGeometry(0.42, 2.15, 20);
   noseGeo.rotateX(-Math.PI / 2);
   noseGeo.scale(1.12, 0.80, 1.0);
   const noseCone = new THREE.Mesh(noseGeo, radomeMat);
   noseCone.position.set(0, 0, -6.48);
-  group.add(noseCone);
+  fuselageFront.add(noseCone);
 
-  const staticMetalGeos: THREE.BufferGeometry[] = [];
-  const staticHullGeos: THREE.BufferGeometry[] = [];
+  const staticMetalFront: THREE.BufferGeometry[] = [];
+  const staticMetalMid: THREE.BufferGeometry[] = [];
+  const staticHullRear: THREE.BufferGeometry[] = [];
   const pushWithTransform = (
     list: THREE.BufferGeometry[],
     g: THREE.BufferGeometry,
@@ -482,19 +552,18 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
     list.push(g);
   };
 
-  // Nose Pitot Tube
+  // Nose Pitot Tube + Dual AoA vanes + AIFF radar blades on front fuselage
   pushWithTransform(
-    staticMetalGeos,
-    new THREE.CylinderGeometry(0.013, 0.024, 0.78, 8),
+    staticMetalFront,
+    new THREE.CylinderGeometry(0.012, 0.024, 0.88, 8),
     0,
     0,
     -7.88,
     Math.PI / 2
   );
-  // Dual AoA vanes & pitot-static probes
   for (const side of [-1, 1]) {
     pushWithTransform(
-      staticMetalGeos,
+      staticMetalFront,
       new THREE.BoxGeometry(0.09, 0.015, 0.07),
       side * 0.43,
       0.03,
@@ -503,7 +572,7 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
       side * 0.25
     );
     pushWithTransform(
-      staticMetalGeos,
+      staticMetalFront,
       new THREE.CylinderGeometry(0.009, 0.012, 0.24, 6),
       side * 0.37,
       -0.08,
@@ -511,10 +580,9 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
       Math.PI / 2
     );
   }
-  // 4 AIFF "bird-slicer" radar blades (low-profile ahead of canopy)
   for (let b = 0; b < 4; b++) {
     pushWithTransform(
-      staticMetalGeos,
+      staticMetalFront,
       new THREE.BoxGeometry(0.014, 0.065, 0.17),
       -0.195 + b * 0.13,
       0.39,
@@ -522,19 +590,11 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
       -0.14
     );
   }
-  // Aerial refueling receptacle & ventral UHF antenna & tailhook
-  pushWithTransform(staticMetalGeos, new THREE.BoxGeometry(0.24, 0.02, 0.62), 0, 0.87, 0.45);
-  pushWithTransform(staticMetalGeos, new THREE.BoxGeometry(0.022, 0.18, 0.22), 0, -0.78, -2.9, -0.25);
-  pushWithTransform(
-    staticMetalGeos,
-    new THREE.CylinderGeometry(0.032, 0.028, 1.75, 8),
-    0,
-    -0.42,
-    6.2,
-    Math.PI / 2 - 0.08
-  );
+  // Ventral UHF blade on front fuselage
+  pushWithTransform(staticMetalFront, new THREE.BoxGeometry(0.022, 0.18, 0.22), 0, -0.78, -2.9, -0.25);
 
-  // Contoured tapered dorsal spine fairing + dorsal UHF blade + twin ventral fins + centerline pylon
+  // Refueling receptacle & dorsal antenna on mid fuselage
+  pushWithTransform(staticMetalMid, new THREE.BoxGeometry(0.24, 0.02, 0.62), 0, 0.87, 0.45);
   const f16SpineShape = new THREE.Shape();
   f16SpineShape.moveTo(0, -1.35);
   f16SpineShape.lineTo(0.32, -0.45);
@@ -555,12 +615,25 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
   normalizeExtrudeWingUvs(f16SpineGeo, 2.8);
   const f16SpineMesh = new THREE.Mesh(f16SpineGeo, hullMat);
   f16SpineMesh.position.set(0, 0.72, 0);
-  group.add(f16SpineMesh);
+  fuselageMid.add(f16SpineMesh);
 
-  pushWithTransform(staticHullGeos, new THREE.BoxGeometry(0.025, 0.24, 0.28), 0, 0.96, -0.45, 0.28);
+  const dorsalUhf = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.24, 0.28), hullMat);
+  dorsalUhf.position.set(0, 0.96, -0.45);
+  dorsalUhf.rotation.x = 0.28;
+  fuselageMid.add(dorsalUhf);
+
+  const centerlinePylon = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.24, 2.1), hullMat);
+  centerlinePylon.position.set(0, -0.62, 0.8);
+  fuselageMid.add(centerlinePylon);
+
+  // Tailhook & twin ventral strake fins on rear fuselage
+  const tailhook = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.028, 1.75, 8), hardwareMat);
+  tailhook.position.set(0, -0.42, 6.2);
+  tailhook.rotation.x = Math.PI / 2 - 0.08;
+  fuselageRear.add(tailhook);
   for (const side of [-1, 1]) {
     pushWithTransform(
-      staticHullGeos,
+      staticHullRear,
       new THREE.BoxGeometry(0.06, 0.66, 1.55),
       side * 0.42,
       -0.58,
@@ -569,98 +642,81 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
       0,
       side * 0.35
     );
-    pushWithTransform(staticHullGeos, new THREE.BoxGeometry(0.08, 0.34, 1.65), side * 2.45, -0.22, 1.55);
-  }
-  pushWithTransform(staticHullGeos, new THREE.BoxGeometry(0.1, 0.24, 2.1), 0, -0.62, 0.8);
-
-  const mergedMetalGeo = mergeStaticPartGeometries(staticMetalGeos);
-  if (mergedMetalGeo) {
-    const mergedMetal = new THREE.Mesh(mergedMetalGeo, hardwareMat);
-    mergedMetal.name = 'f16_probes_antennas_merged';
-    group.add(mergedMetal);
-  }
-  const mergedHullDetailsGeo = mergeStaticPartGeometries(staticHullGeos);
-  if (mergedHullDetailsGeo) {
-    const mergedHullDetails = new THREE.Mesh(mergedHullDetailsGeo, hullMat);
-    mergedHullDetails.name = 'f16_airframe_strakes_merged';
-    group.add(mergedHullDetails);
   }
 
-  // Collar band behind radome (accented for Thunderbirds, subtle RAM collar for Have Glass V)
+  const mergedMetalFront = mergeStaticPartGeometries(staticMetalFront);
+  if (mergedMetalFront) {
+    const m = new THREE.Mesh(mergedMetalFront, hardwareMat);
+    m.name = 'f16_front_probes_merged';
+    fuselageFront.add(m);
+  }
+  const mergedMetalMid = mergeStaticPartGeometries(staticMetalMid);
+  if (mergedMetalMid) {
+    const m = new THREE.Mesh(mergedMetalMid, hardwareMat);
+    m.name = 'f16_mid_hardware_merged';
+    fuselageMid.add(m);
+  }
+  const mergedRearFins = mergeStaticPartGeometries(staticHullRear);
+  if (mergedRearFins) {
+    const m = new THREE.Mesh(mergedRearFins, hullMat);
+    m.name = 'f16_ventral_fins_merged';
+    fuselageRear.add(m);
+  }
+
+  // Collar band behind radome (part of front fuselage)
   const noseBandGeo = new THREE.CylinderGeometry(0.56, 0.44, 0.95, 20, 1, true);
   noseBandGeo.rotateX(-Math.PI / 2);
   noseBandGeo.scale(1.14, 0.80, 1.0);
   const noseBand = new THREE.Mesh(noseBandGeo, navyMat);
   noseBand.position.set(0, -0.02, -4.95);
-  group.add(noseBand);
+  fuselageFront.add(noseBand);
 
-  // 3. Deep Elliptical Ventral Chin NSI Intake + Splitter Depth + 14-Blade Titanium Compressor Fan
-  const intakeGeo = new THREE.CylinderGeometry(0.49, 0.58, 4.5, 18);
-  intakeGeo.rotateX(Math.PI / 2);
-  intakeGeo.scale(1.22, 0.58, 1.0);
-  const intakeOuter = new THREE.Mesh(intakeGeo, hullMat);
-  intakeOuter.position.set(0, -0.49, -1.65);
+  // 3. Recessed Belly NSI S-Duct Intake (`f16_nsi_sduct_intake`) + Rotating 14-Blade `intake_fan`
+  const intakeRig = buildF16IntakeSDuctAssembly(hullMat, navyMat, hardwareMat, nozzleMat, intakeDarkMat);
+  fuselageMid.add(intakeRig.shellGroup);
+  const intakeFan = intakeRig.intakeFan;
+  const fanBlurMat = intakeRig.fanBlurMat;
+  group.add(fuselageFront, fuselageMid, fuselageRear, intakeFan);
 
-  const intakeTunnelGeo = new THREE.CylinderGeometry(0.43, 0.40, 2.85, 18, 1, true);
-  intakeTunnelGeo.rotateX(Math.PI / 2);
-  intakeTunnelGeo.scale(1.16, 0.52, 1.0);
-  const intakeTunnel = new THREE.Mesh(intakeTunnelGeo, intakeDarkMat);
-  intakeTunnel.position.set(0, -0.49, -2.42);
-
-  const intakeBackplate = new THREE.Mesh(
-    new THREE.CircleGeometry(0.42, 16),
-    intakeDarkMat
-  );
-  intakeBackplate.scale.set(1.16, 0.52, 1.0);
-  intakeBackplate.position.set(0, -0.49, -1.02);
-  intakeBackplate.rotation.y = Math.PI;
-
-  const intakeFan = new THREE.Group();
-  intakeFan.position.set(0, -0.49, -1.98);
-  const fanHub = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.26, 12), hardwareMat);
-  fanHub.rotation.x = -Math.PI / 2;
-  intakeFan.add(fanHub);
-  for (let b = 0; b < 14; b++) {
-    const ang = (b / 14) * Math.PI * 2;
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.015, 0.058), nozzleMat);
-    blade.position.set(Math.cos(ang) * 0.19, Math.sin(ang) * 0.105, 0);
-    blade.rotation.z = ang;
-    blade.rotation.y = 0.44;
-    intakeFan.add(blade);
-  }
-
-  const intakeLip = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.085, 0.30), navyMat);
-  intakeLip.position.set(0, -0.73, -3.76);
-  const intakeUpperLip = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.06, 0.34), navyMat);
-  intakeUpperLip.position.set(0, -0.24, -3.72);
-  // Boundary-layer diverter splitter vane separating intake upper lip from chin fuselage
-  const intakeSplitter = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.54), hardwareMat);
-  intakeSplitter.name = 'f16_intake_splitter';
-  intakeSplitter.position.set(0, -0.20, -3.48);
-  group.add(intakeOuter, intakeTunnel, intakeBackplate, intakeFan, intakeLip, intakeUpperLip, intakeSplitter);
-
-  // 4. Frameless Teardrop Bubble Canopy + ACES II Ejection Seat + Right Sidestick + Left Throttle + #00FF41 HUD
-  const canopyGeo = new THREE.SphereGeometry(0.57, 26, 18);
-  canopyGeo.scale(0.84, 0.92, 3.4);
+  // 4. Multi-Station Lofted Frameless Teardrop Bubble Canopy (`canopy_glass`) + Sill Seal + Rear Hydraulic Actuators
+  const f16CanopyOpts = {
+    length: 4.32,
+    halfWidth: 0.49,
+    maxHeight: 0.65,
+    stations: 32,
+    arcSegments: 22,
+    peakRatio: 0.29,
+  };
+  const canopyGeo = buildLoftedBubbleCanopyGeometry(f16CanopyOpts);
   const canopy = new THREE.Mesh(canopyGeo, canopyMat);
-  canopy.position.set(0, 0.68, -2.55);
+  canopy.name = 'canopy_glass';
+  canopy.position.set(0, 0.36, -2.32);
   group.add(canopy);
 
-  const canopyBow = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.045, 8, 18, Math.PI), navyMat);
-  canopyBow.position.set(0, 0.64, -1.55);
+  const canopyBow = new THREE.Mesh(buildCanopySillSealGeometry(f16CanopyOpts, 0.024), navyMat);
+  canopyBow.name = 'f16_canopy_sill_seal';
+  canopyBow.position.set(0, 0.36, -2.32);
   group.add(canopyBow);
 
-  // ACES II Seat Headbox + Pitot Horns (hidden in 1st-person cockpit view)
-  const seatGroup = new THREE.Group();
-  seatGroup.position.set(0, 0.60, -2.22);
-  const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.56, 0.14), hardwareMat);
-  const seatHeadbox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.22, 0.16), hardwareMat);
-  seatHeadbox.position.set(0, 0.30, 0.02);
-  const seatPitotHornL = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.14, 0.04), hardwareMat);
-  seatPitotHornL.position.set(-0.11, 0.42, 0.04);
-  const seatPitotHornR = seatPitotHornL.clone();
-  seatPitotHornR.position.x = 0.11;
-  seatGroup.add(seatBack, seatHeadbox, seatPitotHornL, seatPitotHornR);
+  const canopyRearFrame = buildCanopyRearDetails(f16CanopyOpts, navyMat, hardwareMat);
+  canopyRearFrame.position.set(0, 0.36, -2.32);
+  group.add(canopyRearFrame);
+
+  // Crisp ACES II Ejection Seat (`ejection_seat`) with headrest, armor bolsters, pitot horns & yellow-black pull loop
+  const seatCushionMat = new THREE.MeshStandardMaterial({
+    color: '#2f3b34',
+    roughness: 0.88,
+    metalness: 0.06,
+  });
+  const ejectPullMat = new THREE.MeshStandardMaterial({
+    color: '#facc15',
+    emissive: '#854d0e',
+    emissiveIntensity: 0.12,
+    roughness: 0.42,
+    metalness: 0.18,
+  });
+  const seatGroup = buildAcesIIEjectionSeat(hardwareMat, seatCushionMat, ejectPullMat);
+  seatGroup.position.set(0, 0.50, -2.22);
   group.add(seatGroup);
 
   const f16Cockpit = buildCockpitDetailGroup({
@@ -676,7 +732,7 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
   });
   group.add(f16Cockpit.detailGroup);
 
-  // 5. Cropped-Delta Main Wings + Articulated Leading Edge Flaps (LEF) + Flaperons + M61A1 Vulcan Soot
+  // 5. Named Fracture Rig Wings (`wing_l` / `wing_r`) owning hinged LEFs, `flap_l`/`flap_r`, `aileron_l`/`aileron_r`, pylons & LAU-129 rails
   const rightWingShape = new THREE.Shape();
   rightWingShape.moveTo(0.45, -2.5);
   rightWingShape.lineTo(1.25, -0.55);
@@ -694,32 +750,113 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
   wingGeoR.rotateX(Math.PI / 2);
   normalizeExtrudeWingUvs(wingGeoR, 3.2);
 
-  const rightWing = new THREE.Mesh(wingGeoR, hullMat);
-  rightWing.position.set(0, 0.04, 0.5);
-  group.add(rightWing);
+  // Shared ordnance materials (zero duplicate allocations per wing)
+  const sharedMissileBodyMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.44, roughness: 0.32 });
+  const sharedSeekerMat = new THREE.MeshPhysicalMaterial({ color: '#0f172a', metalness: 0.8, roughness: 0.08, clearcoat: 1.0 });
+  const sharedStripeMat = new THREE.MeshBasicMaterial({ color: '#facc15' });
 
+  const wingFlexRight = new THREE.Group();
+  wingFlexRight.name = 'wing_r';
+  wingFlexRight.position.set(0.65, 0.04, 0.5);
+  const rightWing = new THREE.Mesh(wingGeoR, hullMat);
+  rightWing.position.set(-0.65, 0, 0);
+  wingFlexRight.add(rightWing);
+
+  const wingFlexLeft = new THREE.Group();
+  wingFlexLeft.name = 'wing_l';
+  wingFlexLeft.position.set(-0.65, 0.04, 0.5);
   const leftWing = rightWing.clone();
   leftWing.scale.set(-1, 1, 1);
-  group.add(leftWing);
+  leftWing.position.set(0.65, 0, 0);
+  wingFlexLeft.add(leftWing);
 
-  // Articulated Leading Edge Flaps (LEF) along swept leading edge
   const lefPivots: THREE.Group[] = [];
-  for (const side of [-1, 1]) {
+  const aileronPivots: { side: number; pivot: THREE.Group }[] = [];
+  const flapPivots: { side: number; pivot: THREE.Group }[] = [];
+
+  for (const side of [-1, 1] as const) {
+    const wingNode = side < 0 ? wingFlexLeft : wingFlexRight;
+    const pivotX = side * 0.65;
+
+    // Underwing flap track fairings & static discharge wicks
+    for (const px of [1.55, 2.85]) {
+      const pod = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.62, 4, 8), hardwareMat);
+      pod.rotation.x = Math.PI / 2;
+      pod.position.set(side * px - pivotX, -0.075, 2.42);
+      wingNode.add(pod);
+    }
+    for (let w = 0; w < 3; w++) {
+      const wick = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.008, 0.24), hardwareMat);
+      wick.position.set(side * (3.55 - w * 0.58) - pivotX, 0.01, 2.85);
+      wingNode.add(wick);
+    }
+
+    // Articulated Leading Edge Flap (LEF) mounted directly on owning wing
     const lefPivot = new THREE.Group();
     lefPivot.name = side < 0 ? 'leading_edge_flap_left' : 'leading_edge_flap_right';
-    lefPivot.position.set(side * 2.95, 0.01, 1.02);
+    lefPivot.position.set(side * 2.95 - pivotX, -0.03, 0.52);
     const lefMesh = new THREE.Mesh(new THREE.BoxGeometry(3.55, 0.065, 0.34), hullMat);
     lefMesh.position.set(0, 0, -0.15);
     lefMesh.rotation.y = -side * 0.56;
     lefPivot.add(lefMesh);
-    group.add(lefPivot);
+    wingNode.add(lefPivot);
     lefPivots.push(lefPivot);
-  }
 
-  // M61A1 Vulcan rotary cannon fairing on port wing-root strake + carbon gun soot weathering patch
+    // Wingtip navy accent band
+    const tipBandNavy = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.14, 1.25), navyMat);
+    tipBandNavy.position.set(side * 4.35 - pivotX, -0.03, 2.15);
+    wingNode.add(tipBandNavy);
+
+    // Inboard trailing-edge Flap (`flap_l` / `flap_r`) hinged cleanly along z = 2.75
+    const flapPivot = new THREE.Group();
+    flapPivot.name = side < 0 ? 'flap_l' : 'flap_r';
+    flapPivot.position.set(side * 1.82 - pivotX, -0.05, 2.75);
+    const flapMesh = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.072, 0.42), accentMat);
+    flapMesh.position.set(0, 0, 0.21);
+    flapPivot.add(flapMesh);
+    wingNode.add(flapPivot);
+    flapPivots.push({ side, pivot: flapPivot });
+
+    // Outboard trailing-edge Aileron (`aileron_l` / `aileron_r`) hinged cleanly along z = 2.75
+    const aileronPivot = new THREE.Group();
+    aileronPivot.name = side < 0 ? 'aileron_l' : 'aileron_r';
+    aileronPivot.position.set(side * 3.12 - pivotX, -0.05, 2.75);
+    const aileronMesh = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.07, 0.40), accentMat);
+    aileronMesh.position.set(0, 0, 0.20);
+    aileronPivot.add(aileronMesh);
+    wingNode.add(aileronPivot);
+    aileronPivots.push({ side, pivot: aileronPivot });
+
+    // Underwing Station Pylon + AIM-120C
+    const ordnanceGroup = new THREE.Group();
+    ordnanceGroup.name = 'f16_underwing_ordnance';
+    const uPylon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 1.38), hullMat);
+    uPylon.position.set(side * 2.82 - pivotX, -0.18, 1.28);
+    const uRail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 1.55), hardwareMat);
+    uRail.position.set(side * 2.82 - pivotX, -0.32, 1.28);
+    const uBody = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.066, 2.85, 10), sharedMissileBodyMat);
+    uBody.rotation.x = Math.PI / 2;
+    uBody.position.set(side * 2.82 - pivotX, -0.41, 1.24);
+    const uNose = new THREE.Mesh(new THREE.ConeGeometry(0.066, 0.32, 10), radomeMat);
+    uNose.rotation.x = -Math.PI / 2;
+    uNose.position.set(side * 2.82 - pivotX, -0.41, -0.34);
+    ordnanceGroup.add(uPylon, uRail, uBody, uNose);
+    wingNode.add(ordnanceGroup);
+
+    // Wingtip LAU-129 Missile Launch Rail + AIM-9X
+    wingNode.add(
+      buildF16WingtipRailAssembly(accentMat, hardwareMat, sharedMissileBodyMat, sharedSeekerMat, sharedStripeMat, side, pivotX)
+    );
+  }
+  group.add(wingFlexLeft, wingFlexRight);
+
+  // M61A1 Vulcan rotary cannon fairing + recessed gun port slot on port wing-root strake
   const gunFairing = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 1.15, 10), hardwareMat);
   gunFairing.rotation.x = Math.PI / 2;
   gunFairing.position.set(-0.62, 0.25, -2.15);
+  const gunSlot = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.065, 0.42), intakeDarkMat);
+  gunSlot.name = 'f16_m61a1_gun_slot';
+  gunSlot.position.set(-0.64, 0.28, -2.62);
 
   const gunSootDecal = new THREE.Mesh(
     new THREE.PlaneGeometry(0.32, 1.45),
@@ -740,80 +877,9 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
   centerlineTank.position.set(0, -0.82, 0.8);
   const tankBrace = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.92), hardwareMat);
   tankBrace.position.set(0, -0.58, 0.8);
-  group.add(gunFairing, gunSootDecal, centerlineTank, tankBrace);
+  fuselageMid.add(gunFairing, gunSlot, gunSootDecal, centerlineTank, tankBrace);
 
-  // Underwing Stations 3 & 7 Pylons + AIM-120C Missiles
-  const f16Ordnance = new THREE.Group();
-  f16Ordnance.name = 'f16_underwing_ordnance';
-  for (const side of [-1, 1]) {
-    const uPylon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 1.38), hullMat);
-    uPylon.position.set(side * 2.82, -0.14, 1.78);
-    const uRail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 1.55), hardwareMat);
-    uRail.position.set(side * 2.82, -0.28, 1.78);
-    const uBody = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.066, 0.066, 2.85, 10),
-      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.4, roughness: 0.34 })
-    );
-    uBody.rotation.x = Math.PI / 2;
-    uBody.position.set(side * 2.82, -0.37, 1.74);
-    const uNose = new THREE.Mesh(new THREE.ConeGeometry(0.066, 0.32, 10), radomeMat);
-    uNose.rotation.x = -Math.PI / 2;
-    uNose.position.set(side * 2.82, -0.37, 0.16);
-    f16Ordnance.add(uPylon, uRail, uBody, uNose);
-  }
-  group.add(f16Ordnance);
-
-  // Articulated Flaperons + Wingtip AIM-9 Rails + Nav Lights
-  const flaperonPivots: { side: number; pivot: THREE.Group }[] = [];
-  for (const side of [-1, 1]) {
-    const tipBandNavy = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.14, 1.25), navyMat);
-    tipBandNavy.position.set(side * 4.35, 0.01, 2.65);
-    group.add(tipBandNavy);
-
-    const flaperonPivot = new THREE.Group();
-    flaperonPivot.position.set(side * 2.5, -0.01, 3.25);
-    const flaperonMesh = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.075, 0.42), accentMat);
-    flaperonMesh.position.set(0, 0, 0.2);
-    flaperonPivot.add(flaperonMesh);
-    group.add(flaperonPivot);
-    flaperonPivots.push({ side, pivot: flaperonPivot });
-
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 1.85), accentMat);
-    rail.position.set(side * 4.86, 0.0, 2.68);
-    group.add(rail);
-
-    const aim9Group = new THREE.Group();
-    aim9Group.position.set(side * 4.98, 0.0, 2.45);
-    const aim9Body = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.064, 0.064, 2.65, 10),
-      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.45, roughness: 0.32 })
-    );
-    aim9Body.rotation.x = Math.PI / 2;
-    const aim9Seeker = new THREE.Mesh(
-      new THREE.SphereGeometry(0.062, 10, 8),
-      new THREE.MeshPhysicalMaterial({ color: '#0f172a', metalness: 0.8, roughness: 0.08, clearcoat: 1.0 })
-    );
-    aim9Seeker.position.z = -1.34;
-    const aim9Stripe = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.066, 0.066, 0.14, 10),
-      new THREE.MeshBasicMaterial({ color: '#facc15' })
-    );
-    aim9Stripe.rotation.x = Math.PI / 2;
-    aim9Stripe.position.z = -0.85;
-    for (const fAng of [0, Math.PI / 2]) {
-      const canardFin = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.012, 0.18), hardwareMat);
-      canardFin.position.z = -1.02;
-      canardFin.rotation.z = fAng;
-      const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.014, 0.26), hardwareMat);
-      tailFin.position.z = 1.08;
-      tailFin.rotation.z = fAng;
-      aim9Group.add(canardFin, tailFin);
-    }
-    aim9Group.add(aim9Body, aim9Seeker, aim9Stripe);
-    group.add(aim9Group);
-  }
-
-  // 6. All-Moving Pivoted Horizontal Stabilators
+  // 6. All-Moving Pivoted Horizontal Stabilators (`stabilator_l` / `stabilator_r`)
   const stabShape = new THREE.Shape();
   stabShape.moveTo(0.0, -0.55);
   stabShape.lineTo(2.2, 0.8);
@@ -827,7 +893,7 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
   const stabPivots: THREE.Group[] = [];
   for (const side of [-1, 1]) {
     const sPivot = new THREE.Group();
-    sPivot.name = side < 0 ? 'horizontal_stabilator_left' : 'horizontal_stabilator_right';
+    sPivot.name = side < 0 ? 'stabilator_l' : 'stabilator_r';
     sPivot.position.set(side * 0.58, -0.04, 5.45);
     const sMesh = new THREE.Mesh(stabGeo, hullMat);
     if (side < 0) sMesh.scale.set(-1, 1, 1);
@@ -895,6 +961,7 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
   finLeadBar.rotation.x = Math.atan2(leadDx, leadDy);
 
   const rudderPivot = new THREE.Group();
+  rudderPivot.name = 'rudder';
   rudderPivot.position.set(0, yBot + finHeight * 0.45, zRootTrail * 0.55 + zTipTrail * 0.45);
   const rudderMesh = new THREE.Mesh(new THREE.BoxGeometry(0.08, finHeight * 0.72, 0.48), accentMat);
   rudderMesh.position.set(0, 0, 0.24);
@@ -918,9 +985,10 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
       { pos: new THREE.Vector3(0, -0.76, -3.72), length: 11, radius: 1.75, pitchDownRad: 0.14, scale: 1.15 },
     ],
   });
-  group.add(vFin, finLeadBar, rudderPivot);
+  fuselageRear.add(vFin, finLeadBar);
+  group.add(rudderPivot);
 
-  // 8. F110-GE-129 Heat-Tinted Convergent-Divergent Iris Nozzle (InstancedMesh 16+16 Overlapping Petals = 2 Draw Calls!)
+  // 8. F110-GE-129 Heat-Tinted Convergent-Divergent Iris Nozzle (`nozzle_petals` at hinge pivot z = 6.92)
   const nozzleOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.57, 0.50, 0.85, 22, 1, true), nozzleMat);
   nozzleOuter.rotation.x = Math.PI / 2;
   nozzleOuter.position.set(0, 0, 7.12);
@@ -930,54 +998,13 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
   const flameholderCone = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.45, 12), hardwareMat);
   flameholderCone.rotation.x = Math.PI / 2;
   flameholderCone.position.set(0, 0, 6.9);
-  group.add(nozzleOuter, burnerLiner, flameholderCone);
+  fuselageRear.add(nozzleOuter, burnerLiner, flameholderCone);
 
-  const primaryPetalCount = 16;
-  const primaryPetalGeo = new THREE.BoxGeometry(0.17, 0.028, 0.70);
-  primaryPetalGeo.translate(0, 0, 0.34); // Hinge exactly at z=0
-  const secondaryPetalGeo = new THREE.BoxGeometry(0.125, 0.022, 0.64);
-  secondaryPetalGeo.translate(0, 0, 0.31);
-
-  const primaryPetalsMesh = new THREE.InstancedMesh(primaryPetalGeo, nozzleMat, primaryPetalCount);
-  primaryPetalsMesh.name = 'f110_nozzle_primary_petals';
-  const secondaryPetalsMesh = new THREE.InstancedMesh(secondaryPetalGeo, hardwareMat, primaryPetalCount);
-  secondaryPetalsMesh.name = 'f110_nozzle_secondary_petals';
-  const actuatorRodGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.38, 6);
-  actuatorRodGeo.rotateX(Math.PI / 2);
-  actuatorRodGeo.translate(0, 0, 0.19);
-  const actuatorRodsMesh = new THREE.InstancedMesh(actuatorRodGeo, nozzleMat, primaryPetalCount);
-  actuatorRodsMesh.name = 'f110_nozzle_actuator_rods';
-  group.add(primaryPetalsMesh, secondaryPetalsMesh, actuatorRodsMesh);
-
-  const _petalDummy = new THREE.Object3D();
+  const nozzleRig = buildF16NozzlePetalsAssembly(nozzleMat, hardwareMat);
+  nozzleRig.group.position.set(0, 0, 6.92);
+  group.add(nozzleRig.group);
   let currentPetalPitch = -0.18;
-  const syncNozzlePetalMatrices = (pitchRad: number) => {
-    for (let p = 0; p < primaryPetalCount; p++) {
-      const ang = (p / primaryPetalCount) * Math.PI * 2;
-      _petalDummy.position.set(Math.cos(ang) * 0.505, Math.sin(ang) * 0.505, 6.92);
-      _petalDummy.rotation.set(0, 0, ang + Math.PI / 2);
-      _petalDummy.rotateX(pitchRad);
-      _petalDummy.updateMatrix();
-      primaryPetalsMesh.setMatrixAt(p, _petalDummy.matrix);
-
-      const secAng = ang + Math.PI / primaryPetalCount;
-      _petalDummy.position.set(Math.cos(secAng) * 0.468, Math.sin(secAng) * 0.468, 6.94);
-      _petalDummy.rotation.set(0, 0, secAng + Math.PI / 2);
-      _petalDummy.rotateX(pitchRad - 0.03);
-      _petalDummy.updateMatrix();
-      secondaryPetalsMesh.setMatrixAt(p, _petalDummy.matrix);
-
-      _petalDummy.position.set(Math.cos(ang) * 0.555, Math.sin(ang) * 0.555, 6.72);
-      _petalDummy.rotation.set(0, 0, ang + Math.PI / 2);
-      _petalDummy.rotateX(pitchRad * 0.65 - 0.06);
-      _petalDummy.updateMatrix();
-      actuatorRodsMesh.setMatrixAt(p, _petalDummy.matrix);
-    }
-    primaryPetalsMesh.instanceMatrix.needsUpdate = true;
-    secondaryPetalsMesh.instanceMatrix.needsUpdate = true;
-    actuatorRodsMesh.instanceMatrix.needsUpdate = true;
-  };
-  syncNozzlePetalMatrices(currentPetalPitch);
+  const syncNozzlePetalMatrices = nozzleRig.syncPitch;
 
   // Split Dorsal Airbrakes tucked flush against aft engine shroud
   const speedbrakePivots: { side: number; pivot: THREE.Group }[] = [];
@@ -991,12 +1018,18 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
     sbRod.rotation.z = Math.PI / 2;
     sbRod.position.set(-side * 0.14, 0, 0.42);
     sbPivot.add(sbMesh, sbRod);
-    group.add(sbPivot);
+    fuselageRear.add(sbPivot);
     speedbrakePivots.push({ side, pivot: sbPivot });
   }
 
-  // Slime Formation Strips
-  const slimeMat = new THREE.MeshBasicMaterial({ color: '#bef264' });
+  // Low-Visibility Formation Slime Lights (matte yellow-green at noon, auto-glowing at dusk/night)
+  const slimeMat = new THREE.MeshStandardMaterial({
+    color: '#a3b14f',
+    emissive: '#bef264',
+    emissiveIntensity: 0.14,
+    roughness: 0.52,
+    metalness: 0.08,
+  });
   for (const side of [-1, 1]) {
     const noseSlim = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.055, 0.72), slimeMat);
     noseSlim.position.set(side * 0.66, 0.06, -4.05);
@@ -1020,17 +1053,24 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
 
   group.traverse((obj) => {
     if (obj instanceof THREE.Mesh && obj.name !== 'cockpit_hud_combiner_glass' && obj.material !== tailMat) {
+      if (obj.userData.noShadow || obj.name.startsWith('aircraft_landing_light_cone')) {
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+        return;
+      }
       const mat = obj.material as THREE.Material;
       if (!(mat instanceof THREE.ShaderMaterial) && (!mat.transparent || mat === canopyMat)) {
         obj.castShadow = true;
-        obj.receiveShadow = true;
+        obj.receiveShadow = !obj.userData.disableSelfShadow && mat !== canopyMat;
       }
     }
   });
 
-  const cockpitOccludingMeshes: THREE.Object3D[] = [canopy, canopyBow, seatGroup, ...f16Cockpit.occludingMeshes];
+  const cockpitOccludingMeshes: THREE.Object3D[] = [canopy, canopyBow, canopyRearFrame, seatGroup, ...f16Cockpit.occludingMeshes];
   let lastDaylight = 1.0;
   let lastGearDown = true;
+  let currentWingFlex = 0;
+  let lastThrottle = 0.5;
 
   const updateSurfaces = (
     pitch: number,
@@ -1059,10 +1099,14 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
       sp.rotation.x = THREE.MathUtils.lerp(sp.rotation.x, stabTarget, surfAlpha);
     }
 
-    const flapBase = flapsLevel * 0.14;
-    for (const fp of flaperonPivots) {
-      const target = flapBase - fp.side * roll * 0.38 * blowback;
+    const flapBase = flapsLevel * 0.16;
+    for (const fp of flapPivots) {
+      const target = flapBase - fp.side * roll * 0.16 * blowback;
       fp.pivot.rotation.x = THREE.MathUtils.lerp(fp.pivot.rotation.x, target, surfAlpha);
+    }
+    for (const ap of aileronPivots) {
+      const target = -ap.side * roll * 0.42 * blowback;
+      ap.pivot.rotation.x = THREE.MathUtils.lerp(ap.pivot.rotation.x, target, surfAlpha);
     }
 
     const lefTarget = computeLeadingEdgeFlapAngle(aoaDeg, flapsLevel);
@@ -1082,6 +1126,16 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
     }
 
     f16TailLightsRef.update(lastDaylight, timeSec, lastGearDown);
+
+    // Rotate compressor fan blades & fade in radial motion-blur disc at high RPM
+    intakeFan.rotation.z += safeDt * (6.0 + lastThrottle * 46.0);
+    fanBlurMat.opacity = Math.max(0, Math.min(0.48, (lastThrottle - 0.25) * 0.65));
+
+    // Subtle aeroelastic wing flex driven by G-load + turbulence micro-vibration
+    const wingFlexAlpha = 1 - Math.exp(-safeDt * 11.0);
+    const flexTarget = currentWingFlex + Math.sin(timeSec * 22.0) * 0.0018 * Math.min(1, _mach);
+    wingFlexRight.rotation.z = THREE.MathUtils.lerp(wingFlexRight.rotation.z, flexTarget, wingFlexAlpha);
+    wingFlexLeft.rotation.z = THREE.MathUtils.lerp(wingFlexLeft.rotation.z, -flexTarget, wingFlexAlpha);
   };
 
   const updateExhaustWithPetals = (
@@ -1092,6 +1146,7 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
     altitudeMeters?: number,
     groundClearance?: ExhaustGroundClearanceContext
   ) => {
+    lastThrottle = Math.max(0, Math.min(1, throttle));
     exhaust.update(throttle, mach, timeSec, airDensityRatio, altitudeMeters, groundClearance);
     const targetPetalPitch = computeNozzlePetalPitch(throttle);
     if (Math.abs(targetPetalPitch - currentPetalPitch) > 0.0005) {
@@ -1113,6 +1168,10 @@ function buildF16ThunderbirdsMesh(paintSchemeIndex: number): AircraftMeshBundle 
       f16Cockpit.update(params);
       lastDaylight = params.daylightFactor ?? 1.0;
       lastGearDown = params.gearDown ?? true;
+      currentWingFlex = THREE.MathUtils.clamp((params.gForce - 1.0) * 0.0085, -0.025, 0.068);
+      // Auto-brighten low-vis yellow-green formation slime lights at sunset & night
+      const slimeGlow = THREE.MathUtils.clamp(1.25 - lastDaylight * 1.15, 0.08, 1.35);
+      slimeMat.emissiveIntensity = slimeGlow;
       f16TailLightsRef.update(lastDaylight, params.timeSec ?? 0, lastGearDown);
     },
     setCockpitMode: (inCockpit: boolean) => {
@@ -1152,9 +1211,11 @@ function buildF22RaptorMesh(paintSchemeIndex: number): AircraftMeshBundle {
     roughness: isMetallicRam ? 0.92 : 0.96,
     clearcoat: isMetallicRam ? 0.28 : 0.22,
     clearcoatRoughness: 0.3,
-    iridescence: isMetallicRam ? 0.14 : 0.06,
-    iridescenceIOR: 1.32,
-    envMapIntensity: isMetallicRam ? 1.48 : 1.28,
+    iridescence: isMetallicRam ? 0.26 : 0.12,
+    iridescenceIOR: 1.36,
+    iridescenceThicknessMinimum: 140,
+    iridescenceThicknessMaximum: 420,
+    envMapIntensity: isMetallicRam ? 1.58 : 1.36,
   });
 
   // Lighter-grey Sawtooth RAM tape & leading-edge dielectric trim (matte finish contrasting metallic RAM)
@@ -1416,17 +1477,28 @@ function buildF22RaptorMesh(paintSchemeIndex: number): AircraftMeshBundle {
     group.add(cowlGroup);
   }
 
-  // 3. Seamless Frameless Teardrop Gold-ITO Bubble Canopy + F-22 Wide-Angle HUD Cockpit
-  const canopyGeo = new THREE.SphereGeometry(0.60, 26, 18);
-  canopyGeo.scale(0.86, 0.86, 3.65);
+  // 3. Multi-Station Lofted Frameless Teardrop Gold-ITO Bubble Canopy + Sill Seal + Rear Hydraulic Struts
+  const f22CanopyOpts = {
+    length: 4.15,
+    halfWidth: 0.53,
+    maxHeight: 0.60,
+    stations: 30,
+    arcSegments: 22,
+    peakRatio: 0.36,
+  };
+  const canopyGeo = buildLoftedBubbleCanopyGeometry(f22CanopyOpts);
   const canopy = new THREE.Mesh(canopyGeo, canopyMat);
   canopy.name = 'f22_gold_ito_canopy';
-  canopy.position.set(0, 0.70, -4.55);
+  canopy.position.set(0, 0.44, -4.55);
   group.add(canopy);
 
-  const canopySeal = new THREE.Mesh(new THREE.TorusGeometry(0.50, 0.032, 8, 18, Math.PI), sawtoothMat);
-  canopySeal.position.set(0, 0.56, -3.15);
+  const canopySeal = new THREE.Mesh(buildCanopySillSealGeometry(f22CanopyOpts, 0.024), sawtoothMat);
+  canopySeal.position.set(0, 0.44, -4.55);
   group.add(canopySeal);
+
+  const canopyRear = buildCanopyRearDetails(f22CanopyOpts, sawtoothMat, hardwareMat);
+  canopyRear.position.set(0, 0.44, -4.55);
+  group.add(canopyRear);
 
   const seatGroup = new THREE.Group();
   seatGroup.position.set(0, 0.62, -4.22);
@@ -1450,7 +1522,7 @@ function buildF22RaptorMesh(paintSchemeIndex: number): AircraftMeshBundle {
   });
   group.add(f22Cockpit.detailGroup);
 
-  const cockpitOccludingMeshes: THREE.Object3D[] = [canopy, canopySeal, seatGroup, ...f22Cockpit.occludingMeshes];
+  const cockpitOccludingMeshes: THREE.Object3D[] = [canopy, canopySeal, canopyRear, seatGroup, ...f22Cockpit.occludingMeshes];
 
   // 4. Diamond Cropped-Delta Main Wings (span = 13.56m, zero external pylons) + Sawtooth RAM Edge Trim + LEF + Flaperons/Ailerons
   const rightWingShape = new THREE.Shape();
@@ -1757,10 +1829,15 @@ function buildF22RaptorMesh(paintSchemeIndex: number): AircraftMeshBundle {
 
   group.traverse((obj) => {
     if (obj instanceof THREE.Mesh && obj.name !== 'cockpit_hud_combiner_glass') {
+      if (obj.userData.noShadow || obj.name.startsWith('aircraft_landing_light_cone')) {
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+        return;
+      }
       const mat = obj.material as THREE.Material;
       if (!(mat instanceof THREE.ShaderMaterial) && (!mat.transparent || mat === canopyMat)) {
         obj.castShadow = true;
-        obj.receiveShadow = true;
+        obj.receiveShadow = !obj.userData.disableSelfShadow && mat !== canopyMat;
       }
     }
   });
@@ -1984,97 +2061,57 @@ export function buildAircraftMesh(
   aircraftId: string,
   paintSchemeIndex: number = 0
 ): AircraftMeshBundle {
+  let bundle: AircraftMeshBundle;
   if (aircraftId === 'f16') {
-    return buildF16ThunderbirdsMesh(paintSchemeIndex);
+    bundle = buildF16ThunderbirdsMesh(paintSchemeIndex);
+  } else if (aircraftId === 'f22') {
+    bundle = buildF22RaptorMesh(paintSchemeIndex);
+  } else {
+    const config = AIRCRAFT_REGISTRY.find((a) => a.id === aircraftId) || AIRCRAFT_REGISTRY[0];
+    if (aircraftId === 'su57') {
+      bundle = buildSu57FelonMesh(paintSchemeIndex, config);
+    } else if (aircraftId === 'a10') {
+      bundle = buildA10WarthogMesh(paintSchemeIndex, config);
+    } else if (aircraftId === 'f14') {
+      bundle = buildF14TomcatMesh(paintSchemeIndex, config);
+    } else if (aircraftId === 'a350') {
+      bundle = buildA350AirlinerMesh(paintSchemeIndex, config);
+    } else if (aircraftId === 'x15') {
+      bundle = buildX15RocketPlaneMesh(paintSchemeIndex, config);
+    } else {
+      bundle = buildSr72DarkstarMesh(paintSchemeIndex, config);
+    }
   }
-  if (aircraftId === 'f22') {
-    return buildF22RaptorMesh(paintSchemeIndex);
-  }
-  const config = AIRCRAFT_REGISTRY.find((a) => a.id === aircraftId) || AIRCRAFT_REGISTRY[0];
-  if (aircraftId === 'su57') {
-    return buildSu57FelonMesh(paintSchemeIndex, config);
-  }
-  if (aircraftId === 'a10') {
-    return buildA10WarthogMesh(paintSchemeIndex, config);
-  }
-  if (aircraftId === 'f14') {
-    return buildF14TomcatMesh(paintSchemeIndex, config);
-  }
-  if (aircraftId === 'a350') {
-    return buildA350AirlinerMesh(paintSchemeIndex, config);
-  }
-  if (aircraftId === 'x15') {
-    return buildX15RocketPlaneMesh(paintSchemeIndex, config);
-  }
-  return buildSr72DarkstarMesh(paintSchemeIndex, config);
+
+  // Unified anti-seam smooth-normal & PBR material layering pass across all built-in aircraft
+  const spec = getAircraftGlbModelSpec(aircraftId);
+  applyUnifiedAircraftPbrPass(bundle.group, {
+    archetype: spec.surfaceArchetype,
+    isExternalGlb: false,
+  });
+  bundle.modelSource = 'builtin';
+  return bundle;
 }
 
-// Optional user-supplied GLB Loader (e.g. locally exported Meshy GLB) normalized cleanly to target aircraft meters facing -Z
+// Optional user-supplied GLB Loader normalized cleanly to target aircraft meters facing -Z
 export async function loadCustomGlbAircraft(
   url: string,
-  options?: { targetLengthMeters?: number; dualExhaust?: boolean }
+  options?: {
+    aircraftId?: string;
+    targetLengthMeters?: number;
+    dualExhaust?: boolean;
+    forwardAxis?: AircraftForwardAxis;
+    dracoDecoderPath?: string;
+    ktx2TranscoderPath?: string;
+    renderer?: THREE.WebGLRenderer;
+  }
 ): Promise<AircraftMeshBundle> {
-  const targetLengthMeters = options?.targetLengthMeters ?? 15.06;
-  const dualExhaust = options?.dualExhaust ?? false;
-  const loader = new GLTFLoader();
-  const gltf = await loader.loadAsync(url);
-
-  const root = gltf.scene;
-  const box = new THREE.Box3().setFromObject(root);
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
-
-  const maxDim = Math.max(size.x, size.y, size.z, 0.001);
-  const scaleFactor = targetLengthMeters / maxDim;
-
-  root.position.sub(center);
-  const wrapper = new THREE.Group();
-  wrapper.name = 'custom_glb_aircraft';
-
-  const modelPivot = new THREE.Group();
-  modelPivot.scale.setScalar(scaleFactor);
-  modelPivot.add(root);
-  wrapper.add(modelPivot);
-
-  const tailZ = targetLengthMeters * 0.48;
-  const exhaustSpecs: ExhaustNozzleSpec[] = dualExhaust
-    ? [
-        { position: new THREE.Vector3(1.55, -0.05, tailZ), radius: 0.56, length: 6.2 },
-        { position: new THREE.Vector3(-1.55, -0.05, tailZ), radius: 0.56, length: 6.2 },
-      ]
-    : [{ position: new THREE.Vector3(0, 0, tailZ), radius: 0.46, length: 4.6 }];
-
-  const exhaust = createRealisticExhaustSystem(
-    wrapper,
-    exhaustSpecs,
-    dualExhaust ? '#38bdf8' : '#fb923c',
-    '#e0f2fe'
-  );
-
-  const muzzleFlash = new THREE.PointLight('#ffaa22', 0, 28);
-  muzzleFlash.position.set(0, 0.2, -targetLengthMeters * 0.52);
-  wrapper.add(muzzleFlash);
-
-  const gearSystem = dualExhaust
-    ? createAnimatedLandingGear(-2.0, -6.4, 2.0, 2.15, -0.38)
-    : createAnimatedLandingGear(-2.0, -3.9, 1.25, 1.35, -0.34);
-  wrapper.add(gearSystem.gearGroup);
-
-  return {
-    group: wrapper,
-    afterburnerFlames: exhaust.flames,
-    heatHazeMeshes: exhaust.heatHazeMeshes,
-    muzzleFlash,
-    gearGroup: gearSystem.gearGroup,
-    updateGear: gearSystem.update,
-    updateExhaust: exhaust.update,
-    updateSurfaces: () => {
-      // Custom GLB does not have rigged procedural control surfaces
-    },
-    setCockpitMode: () => {
-      // External custom GLB preserves cockpit framing as authored
-    },
-  };
+  return loadExternalGlbAircraft(url, options?.aircraftId ?? (options?.dualExhaust ? 'darkstar' : 'f16'), {
+    targetLengthMeters: options?.targetLengthMeters,
+    dualExhaust: options?.dualExhaust,
+    forwardAxis: options?.forwardAxis,
+    dracoDecoderPath: options?.dracoDecoderPath,
+    ktx2TranscoderPath: options?.ktx2TranscoderPath,
+    renderer: options?.renderer,
+  });
 }

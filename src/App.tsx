@@ -5,8 +5,11 @@
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { DynamicSkyEnvController } from './models/dynamicSkyEnv';
 import { APIProvider } from '@vis.gl/react-google-maps';
+import { Settings, Wrench } from 'lucide-react';
+import { SettingsPanel } from './components/SettingsPanel';
+import { AirframeDamageHud } from './components/AirframeDamageHud';
 import {
   AIRCRAFT_REGISTRY,
   buildAircraftMesh,
@@ -16,6 +19,23 @@ import {
   setMaxAircraftTextureAnisotropy,
   AircraftMeshBundle,
 } from './models/fighterJets';
+import {
+  applyAircraftBundleQuality,
+  disposeAircraftBundle,
+  disposeAircraftLoaders,
+  getAircraftGlbModelSpec,
+  loadAircraftModelWithFallback,
+} from './models/aircraftModelLoader';
+import {
+  SoftbodyBreakupController,
+  type SoftbodyStatusSnapshot,
+} from './models/softbodyBreakupController';
+import {
+  buildPaperDollSnapshot,
+  createInitialSoftbodyDamageState,
+  loadSoftbodyBreakupEnabled,
+  saveSoftbodyBreakupEnabled,
+} from './physics/softbodyBreakup';
 import { getAircraftProfile, computeGearTireDropProfile } from './data/aircraftConfigs';
 import {
   createProceduralEarthTexture,
@@ -71,7 +91,25 @@ import {
   createCameraTransitionState,
   triggerCameraTransition,
   blendCameraPoseTransition,
+  computeAircraftCameraBounds,
+  computeAircraftSolidBounds,
+  computeExteriorNearPlane,
+  clampCameraAboveSurface,
+  type AircraftCameraBounds,
 } from './physics/chaseCamera';
+import {
+  generateRandomProceduralSeed,
+  loadProceduralSeed,
+  loadWorldMapMode,
+  sanitizeProceduralSeed,
+  saveProceduralSeed,
+  saveWorldMapMode,
+  type WorldMapMode,
+} from './world/proceduralTerrain';
+import {
+  ProceduralTerrainChunkManager,
+  type ProceduralWorldDiagnostics,
+} from './world/proceduralTerrainChunks';
 import {
   AircraftUpgradeLevel,
   CameraViewMode,
@@ -177,15 +215,18 @@ import {
   createInitialStructuralThermalState,
   stepStructuralThermalState,
 } from './physics/faultSystem';
+import { loadUnlimitedLimits, saveUnlimitedLimits } from './utils/flightLimits';
 import {
   FdrBufferSummary,
   FdrTelemetryPoint,
   FlightDataRecorder,
+  LandingDebriefReport,
   ReplaySpeedMultiplier,
   advanceReplayCursor,
   createEmptyFdrFrame,
 } from './physics/flightDataRecorder';
 import { FlightDataRecorderBar, ReplayCameraSource } from './components/FlightDataRecorderBar';
+import { LandingDebriefCard } from './components/LandingDebriefCard';
 import {
   createPilotHeadState,
   computePilotHeadDynamics,
@@ -318,7 +359,8 @@ export default function App() {
   });
 
   const [customGlbName, setCustomGlbName] = useState<string | null>(null);
-  const [cobraMode, setCobraMode] = useState<boolean>(false);
+  const [isBootComplete, setIsBootComplete] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHangarOpen, setIsHangarOpen] = useState(false);
   const [isLauncherOpen, setIsLauncherOpen] = useState<boolean>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -393,7 +435,11 @@ export default function App() {
   const lastResolvedRegionIdRef = useRef<string>(effectiveMapConfig.region.id);
   const [mapFallbackNotice, setMapFallbackNotice] = useState<string | null>(null);
   const openBuildingsFetchInFlightRef = useRef<boolean>(false);
-  const osmBuildingsClientRef = useRef<OpenOsmBuildingsClient>(new OpenOsmBuildingsClient());
+  const osmBuildingsClientLazyRef = useRef<OpenOsmBuildingsClient | null>(null);
+  if (osmBuildingsClientLazyRef.current === null) {
+    osmBuildingsClientLazyRef.current = new OpenOsmBuildingsClient();
+  }
+  const osmBuildingsClientRef = osmBuildingsClientLazyRef as React.MutableRefObject<OpenOsmBuildingsClient>;
 
   const [timeOfDay, setTimeOfDay] = useState<'noon' | 'sunset' | 'night'>('noon');
   const [isMuted, setIsMuted] = useState(false);
@@ -433,6 +479,15 @@ export default function App() {
   const effectiveQualityLevelRef = useRef<EffectiveQualityLevel>(effectiveQualityLevel);
   const qualityControllerRef = useRef<AdaptiveQualityController | null>(null);
   const [mapDiagnostics, setMapDiagnostics] = useState<MapPerformanceDiagnostics | null>(null);
+  const [worldMapMode, setWorldMapMode] = useState<WorldMapMode>(() => loadWorldMapMode());
+  const worldMapModeRef = useRef<WorldMapMode>(worldMapMode);
+  worldMapModeRef.current = worldMapMode;
+  const [proceduralSeed, setProceduralSeed] = useState<string>(() => loadProceduralSeed());
+  const proceduralSeedRef = useRef<string>(proceduralSeed);
+  proceduralSeedRef.current = proceduralSeed;
+  const [proceduralStats, setProceduralStats] = useState<ProceduralWorldDiagnostics | null>(null);
+  const proceduralWorldRef = useRef<ProceduralTerrainChunkManager | null>(null);
+  const lastProceduralStatsSyncMsRef = useRef<number>(0);
   const [cockpitOptics, setCockpitOptics] = useState<CollimatedHudOpticsState | null>(null);
   const pilotHeadStateRef = useRef(createPilotHeadState());
   const [isTutorialOpen, setIsTutorialOpen] = useState<boolean>(() =>
@@ -460,6 +515,43 @@ export default function App() {
   const faultSnapshotRef = useRef<FaultSystemSnapshot>(faultSnapshot);
   faultSnapshotRef.current = faultSnapshot;
   const lastFaultSigRef = useRef<string>('');
+  // Unlimited Flight Limits (預設開啟 = 解除限制，寫入 localStorage)
+  const [unlimitedLimits, setUnlimitedLimits] = useState<boolean>(() => loadUnlimitedLimits());
+  const unlimitedLimitsRef = useRef<boolean>(unlimitedLimits);
+  unlimitedLimitsRef.current = unlimitedLimits;
+  // Soft-body Denting & Component Breakup Mode (persisted via localStorage)
+  const [softbodyBreakupEnabled, setSoftbodyBreakupEnabled] = useState<boolean>(() =>
+    loadSoftbodyBreakupEnabled()
+  );
+  const softbodyBreakupEnabledRef = useRef<boolean>(softbodyBreakupEnabled);
+  softbodyBreakupEnabledRef.current = softbodyBreakupEnabled;
+  const [softbodyStatus, setSoftbodyStatus] = useState<SoftbodyStatusSnapshot>(() => ({
+    enabled: false,
+    dentCount: 0,
+    detachedCount: 0,
+    airframeHealthPct: 100,
+    detachedLabels: [],
+    hasDamage: false,
+    lastHitLabel: null,
+    lastSeverity: 'none',
+    paperDoll: buildPaperDollSnapshot(createInitialSoftbodyDamageState()),
+    tornPanelsCount: 0,
+    groundMarksCount: 0,
+    rapier: {
+      engine: 'fallback',
+      initialized: false,
+      worldActive: false,
+      bodyCount: 0,
+      jointCount: 0,
+      debrisCount: 0,
+      panelJointCount: 0,
+      maxSubsteps: 3,
+      fixedDt: 1 / 60,
+      lastStepMs: 0,
+      groundAltitudeM: 0,
+    },
+  }));
+  const lastSoftbodySigRef = useRef<string>('');
 
   useEffect(() => {
     const unlockAudio = () => {
@@ -475,8 +567,12 @@ export default function App() {
     };
   }, []);
 
-  // 60-Second Black-Box Flight Data Recorder (FDR) & Replay Controls
-  const fdrRecorderRef = useRef<FlightDataRecorder>(new FlightDataRecorder(60, 0.05));
+  // 60-Second Black-Box Flight Data Recorder (FDR) & Replay Controls (lazy-init avoids per-render GC churn)
+  const fdrRecorderLazyRef = useRef<FlightDataRecorder | null>(null);
+  if (fdrRecorderLazyRef.current === null) {
+    fdrRecorderLazyRef.current = new FlightDataRecorder(60, 0.05);
+  }
+  const fdrRecorderRef = fdrRecorderLazyRef as React.MutableRefObject<FlightDataRecorder>;
   const simClockSecRef = useRef<number>(0);
   const [fdrBufferSec, setFdrBufferSec] = useState<number>(0);
   const [isReplayActive, setIsReplayActive] = useState<boolean>(false);
@@ -498,6 +594,7 @@ export default function App() {
     fdrRecorderRef.current.getSummary()
   );
   const [fdrTelemetrySeries, setFdrTelemetrySeries] = useState<FdrTelemetryPoint[]>([]);
+  const [landingDebrief, setLandingDebrief] = useState<LandingDebriefReport | null>(null);
 
   const achievementTrackerRef = useRef(createAchievementTrackerState(loadUnlockedAchievements()));
   const [achievementProgress, setAchievementProgress] = useState<AchievementProgressSnapshot>(() => ({
@@ -622,16 +719,18 @@ export default function App() {
     sasEnabled: true,
     sensitivity: 'soft',
     difficulty: 'realistic',
-    cobraMode: false,
     reverseThrust: false,
     antiIce: false,
   });
   const preferredTargetIdRef = useRef<number | null>(null);
 
+  const aircraftCamBoundsRef = useRef<AircraftCameraBounds>(
+    computeAircraftCameraBounds(10.3, 5.7, 15.8)
+  );
   const camOrbitRef = useRef({
     yawOffset: 0,
     pitchOffset: 0.22,
-    distance: getAircraftProfile(currentAircraftId).chaseDistanceM ?? 34,
+    distance: aircraftCamBoundsRef.current.defaultDistanceM,
   });
   const flybyLookRef = useRef({
     yawOffset: 0,
@@ -707,6 +806,9 @@ export default function App() {
   } | null>(null);
   const elevTrackerRef = useRef<GoogleElevationTerrainTracker | null>(null);
   const jetBundleRef = useRef<AircraftMeshBundle | null>(null);
+  const aircraftLoadTokenRef = useRef<number>(0);
+  const aircraftMaxAnisotropyRef = useRef<number>(8);
+  const aircraftAnimFrameCounterRef = useRef<number>(0);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const sunLightRef = useRef<THREE.DirectionalLight | null>(null);
   const hemiLightRef = useRef<THREE.HemisphereLight | null>(null);
@@ -714,6 +816,8 @@ export default function App() {
   const airportBundlesRef = useRef<AirportRunwayBundle[]>([]);
   const flybyStationWorldRef = useRef<THREE.Vector3 | null>(null);
   const vfxPoolRef = useRef<VfxObjectPool | null>(null);
+  const softbodyRef = useRef<SoftbodyBreakupController | null>(null);
+  const softbodyShakeRef = useRef<number>(0);
   const wingtipVortexRef = useRef<WingtipVortexRibbonSystem | null>(null);
   const dronesRef = useRef<DroneTarget[]>([]);
   const ringsRef = useRef<WaypointRing[]>([]);
@@ -1038,17 +1142,16 @@ export default function App() {
 
   const switchAircraftInScene = useCallback((jetId: string, paintIdx: number) => {
     if (!sceneRef.current || !physicsRef.current) return;
+    const loadToken = ++aircraftLoadTokenRef.current;
     const currentJet = AIRCRAFT_REGISTRY.find((a) => a.id === jetId) || AIRCRAFT_REGISTRY[0];
     const upgrades = upgradesMap[jetId] || { engine: 0, aerodynamics: 0, durability: 0, weapons: 0 };
 
     physicsRef.current.setAircraft(currentJet, upgrades);
 
     if (jetBundleRef.current) {
-      for (const mesh of jetBundleRef.current.heatHazeMeshes) {
-        if (mesh.material instanceof THREE.Material) mesh.material.dispose();
-        mesh.geometry.dispose();
-      }
       sceneRef.current.remove(jetBundleRef.current.group);
+      disposeAircraftBundle(jetBundleRef.current);
+      jetBundleRef.current = null;
     }
 
     const newBundle = buildAircraftMesh(jetId, paintIdx);
@@ -1059,22 +1162,71 @@ export default function App() {
       physicsRef.current.noseWheelSteerRad
     );
     newBundle.setCockpitMode(cameraModeRef.current === 'cockpit');
+    applyAircraftBundleQuality(
+      newBundle,
+      effectiveQualityLevelRef.current,
+      aircraftMaxAnisotropyRef.current
+    );
     sceneRef.current.add(newBundle.group);
     jetBundleRef.current = newBundle;
+    softbodyRef.current?.attachAircraft(newBundle.group);
     setCustomGlbName(null);
+
+    // Optional external GLB hot-swap (only triggers when a modelUrl is configured for this aircraft)
+    const glbSpec = getAircraftGlbModelSpec(jetId);
+    if (glbSpec.modelUrl) {
+      void loadAircraftModelWithFallback(jetId, () => newBundle, {
+        explicitModelUrl: glbSpec.modelUrl,
+      }).then(({ bundle: loadedBundle, usedFallback, resolvedUrl }) => {
+        if (usedFallback) return;
+        if (
+          loadToken !== aircraftLoadTokenRef.current ||
+          !sceneRef.current ||
+          !physicsRef.current
+        ) {
+          disposeAircraftBundle(loadedBundle);
+          return;
+        }
+        if (jetBundleRef.current) {
+          sceneRef.current.remove(jetBundleRef.current.group);
+          disposeAircraftBundle(jetBundleRef.current);
+        }
+        loadedBundle.updateGear(
+          physicsRef.current.gearDeployProgress,
+          0,
+          physicsRef.current.gearCompression,
+          physicsRef.current.noseWheelSteerRad
+        );
+        loadedBundle.setCockpitMode(cameraModeRef.current === 'cockpit');
+        applyAircraftBundleQuality(
+          loadedBundle,
+          effectiveQualityLevelRef.current,
+          aircraftMaxAnisotropyRef.current
+        );
+        sceneRef.current.add(loadedBundle.group);
+        jetBundleRef.current = loadedBundle;
+        softbodyRef.current?.attachAircraft(loadedBundle.group);
+        const loadedBounds = computeAircraftSolidBounds(loadedBundle.group);
+        aircraftCamBoundsRef.current = loadedBounds;
+        camOrbitRef.current.distance = loadedBounds.defaultDistanceM;
+        snapCameraRef.current = true;
+        if (resolvedUrl) {
+          setCustomGlbName(resolvedUrl.split('/').pop() || `${jetId}.glb`);
+        }
+      });
+    }
+
     const jetProfile = getAircraftProfile(jetId);
+    const nextBounds = computeAircraftSolidBounds(newBundle.group);
+    aircraftCamBoundsRef.current = nextBounds;
     inputsRef.current.reverseThrust = false;
-    camOrbitRef.current.distance = jetProfile.chaseDistanceM ?? 34;
+    camOrbitRef.current.distance = nextBounds.defaultDistanceM;
     snapCameraRef.current = true;
     wingtipVortexRef.current?.clear();
     if (jetProfile.isCivilian || (jetProfile.baseStats.cannonRate <= 0 && jetProfile.baseStats.missileCount <= 0)) {
       inputsRef.current.firingCannon = false;
       preferredTargetIdRef.current = null;
       activeTargetRef.current = null;
-    }
-    if (jetId !== 'su57') {
-      setCobraMode(false);
-      inputsRef.current.cobraMode = false;
     }
     const nextEnv = getAutopilotEnvelope(jetId);
     setAutopilotState((prev) => {
@@ -1100,8 +1252,9 @@ export default function App() {
   const handleUploadCustomGlb = useCallback(
     async (url: string, fileName: string, targetJetId?: string) => {
       if (!sceneRef.current || !physicsRef.current) return;
+      const loadToken = ++aircraftLoadTokenRef.current;
       const effectiveJetId = targetJetId || currentAircraftId;
-      const isDarkstar = effectiveJetId === 'darkstar';
+      const spec = getAircraftGlbModelSpec(effectiveJetId);
       if (targetJetId && targetJetId !== currentAircraftId) {
         const nextJet = AIRCRAFT_REGISTRY.find((a) => a.id === targetJetId);
         if (nextJet) {
@@ -1112,15 +1265,21 @@ export default function App() {
       }
       try {
         const customBundle = await loadCustomGlbAircraft(url, {
-          targetLengthMeters: isDarkstar ? 24.0 : 15.06,
-          dualExhaust: isDarkstar,
+          aircraftId: effectiveJetId,
+          targetLengthMeters: spec.targetLengthMeters,
+          dualExhaust: spec.dualExhaust,
         });
+        if (
+          loadToken !== aircraftLoadTokenRef.current ||
+          !sceneRef.current ||
+          !physicsRef.current
+        ) {
+          disposeAircraftBundle(customBundle);
+          return;
+        }
         if (jetBundleRef.current) {
-          for (const mesh of jetBundleRef.current.heatHazeMeshes) {
-            if (mesh.material instanceof THREE.Material) mesh.material.dispose();
-            mesh.geometry.dispose();
-          }
           sceneRef.current.remove(jetBundleRef.current.group);
+          disposeAircraftBundle(jetBundleRef.current);
         }
         customBundle.updateGear(
           physicsRef.current.gearDeployProgress,
@@ -1129,8 +1288,18 @@ export default function App() {
           physicsRef.current.noseWheelSteerRad
         );
         customBundle.setCockpitMode(cameraModeRef.current === 'cockpit');
+        applyAircraftBundleQuality(
+          customBundle,
+          effectiveQualityLevelRef.current,
+          aircraftMaxAnisotropyRef.current
+        );
         sceneRef.current.add(customBundle.group);
         jetBundleRef.current = customBundle;
+        softbodyRef.current?.attachAircraft(customBundle.group);
+        const customBounds = computeAircraftSolidBounds(customBundle.group);
+        aircraftCamBoundsRef.current = customBounds;
+        camOrbitRef.current.distance = customBounds.defaultDistanceM;
+        snapCameraRef.current = true;
         setCustomGlbName(fileName);
       } catch {
         // Invalid GLB ignored safely
@@ -1141,7 +1310,7 @@ export default function App() {
 
   const handleResetCamera = useCallback(() => {
     const isCockpit = cameraModeRef.current === 'cockpit';
-    const defaultDist = getAircraftProfile(currentAircraftIdRef.current).chaseDistanceM ?? 34;
+    const defaultDist = aircraftCamBoundsRef.current.defaultDistanceM;
     camOrbitRef.current = {
       yawOffset: 0,
       pitchOffset: isCockpit ? 0 : 0.22,
@@ -1285,7 +1454,9 @@ export default function App() {
         renderer.toneMappingExposure = 1.15;
         renderer.shadowMap.enabled = !isSoftwareGl;
         renderer.shadowMap.type = THREE.PCFShadowMap ?? THREE.BasicShadowMap;
-        setMaxAircraftTextureAnisotropy(renderer.capabilities.getMaxAnisotropy());
+        const gpuMaxAniso = renderer.capabilities.getMaxAnisotropy();
+        aircraftMaxAnisotropyRef.current = gpuMaxAniso;
+        setMaxAircraftTextureAnisotropy(gpuMaxAniso);
         renderer.setPixelRatio(
           isSoftwareGl ? 1.0 : Math.min(window.devicePixelRatio || 1, isMobileViewport ? 1.25 : 1.5)
         );
@@ -1295,23 +1466,22 @@ export default function App() {
         mountEl.innerHTML = '';
         mountEl.appendChild(renderer.domElement);
 
-        // High Dynamic Range (HDR) RoomEnvironment + Outdoor PBR Reflections (active on both GPU & Software WebGL)
-        let envRT: THREE.WebGLRenderTarget | null = null;
-        try {
-          const pmremGenerator = new THREE.PMREMGenerator(renderer);
-          const roomEnv = new RoomEnvironment();
-          envRT = pmremGenerator.fromScene(roomEnv, 0.04);
-          scene.environment = envRT.texture;
-          scene.environmentIntensity = 0.72;
-          roomEnv.dispose();
-          pmremGenerator.dispose();
-        } catch {
-          envRT = null;
-        }
-        if (envRT) {
-          const createdEnvRT = envRT;
-          cleanups.push(() => createdEnvRT.dispose());
-        }
+        // Dynamic atmospheric HDR PMREM environment (sky zenith + horizon + sun disc + cloud band + ocean/land bounce)
+        const skyEnvCtrl = new DynamicSkyEnvController(renderer, scene);
+        skyEnvCtrl.update(
+          {
+            sunDir: { x: 0.45, y: 0.65, z: 0.35 },
+            daylightFactor: timeOfDayRef.current === 'night' ? 0.08 : timeOfDayRef.current === 'sunset' ? 0.42 : 1.0,
+            altitudeMeters: 1500,
+            cloudCoverage: 0.25,
+            isOverOcean: false,
+            qualityLevel: isSoftwareGl ? 'LOW' : 'HIGH',
+            isSoftwareGl,
+          },
+          true
+        );
+        scene.environmentIntensity = 0.85;
+        cleanups.push(() => skyEnvCtrl.dispose());
 
         reportBootMilestone(36, 'WebGL 渲染器、相機與反射環境建立完成');
 
@@ -1322,15 +1492,15 @@ export default function App() {
         sunLight.castShadow = !isSoftwareGl;
         const shadowSize = isMobileViewport ? 1024 : 2048;
         sunLight.shadow.mapSize.set(shadowSize, shadowSize);
-        sunLight.shadow.camera.near = 5;
-        sunLight.shadow.camera.far = 220;
-        const d = 48;
+        sunLight.shadow.camera.near = 25;
+        sunLight.shadow.camera.far = 145;
+        const d = 16;
         sunLight.shadow.camera.left = -d;
         sunLight.shadow.camera.right = d;
         sunLight.shadow.camera.top = d;
         sunLight.shadow.camera.bottom = -d;
-        sunLight.shadow.bias = -0.0004;
-        sunLight.shadow.normalBias = 0.03;
+        sunLight.shadow.bias = -0.00018;
+        sunLight.shadow.normalBias = 0.032;
         sunLight.shadow.radius = 2.0;
         sunLightRef.current = sunLight;
         scene.add(sunLight);
@@ -1368,7 +1538,14 @@ export default function App() {
         physics.setTerrainBiomeSampler((lat, lon, airports) =>
           demManager.sampleBiomeAt(lat, lon, airports)
         );
-        physics.setExternalSurfaceProvider((lat, lon) => elevTracker.sampleAt(lat, lon));
+        physics.setExternalSurfaceProvider((lat, lon) => {
+          const proc = proceduralWorldRef.current;
+          if (worldMapModeRef.current === 'procedural' && proc && proc.isEnabled()) {
+            return proc.sampleAtLatLon(lat, lon);
+          }
+          return elevTracker.sampleAt(lat, lon);
+        });
+        physics.setUnlimitedLimits(unlimitedLimitsRef.current);
         physicsRef.current = physics;
 
         reportBootMilestone(50, '飛行物理引擎與高程採樣模組就緒');
@@ -1378,6 +1555,24 @@ export default function App() {
         jetBundle.setCockpitMode(cameraModeRef.current === 'cockpit');
         jetBundleRef.current = jetBundle;
         scene.add(jetBundle.group);
+        const initCamBounds = computeAircraftSolidBounds(jetBundle.group);
+        aircraftCamBoundsRef.current = initCamBounds;
+        camOrbitRef.current.distance = initCamBounds.defaultDistanceM;
+        camera.fov = 50;
+        camera.near = computeExteriorNearPlane(
+          initCamBounds.defaultDistanceM,
+          initCamBounds.minDistanceM
+        );
+        camera.updateProjectionMatrix();
+        cleanups.push(() => {
+          aircraftLoadTokenRef.current += 1;
+          if (jetBundleRef.current) {
+            scene.remove(jetBundleRef.current.group);
+            disposeAircraftBundle(jetBundleRef.current);
+            jetBundleRef.current = null;
+          }
+          disposeAircraftLoaders();
+        });
 
         // Soft Ground Contact Shadow projected flush onto runway / terrain beneath aircraft
         const groundShadow = createAircraftGroundShadow();
@@ -1387,6 +1582,14 @@ export default function App() {
         const vfxPool = new VfxObjectPool(scene);
         vfxPoolRef.current = vfxPool;
         cleanups.push(() => vfxPool.dispose());
+        const softbodyCtrl = new SoftbodyBreakupController(scene);
+        softbodyCtrl.setEnabled(softbodyBreakupEnabledRef.current);
+        softbodyCtrl.attachAircraft(jetBundle.group);
+        softbodyRef.current = softbodyCtrl;
+        cleanups.push(() => {
+          softbodyRef.current = null;
+          softbodyCtrl.dispose();
+        });
         const lowAltWakeSystem = new LowAltWakeInstancedSystem(scene);
         cleanups.push(() => lowAltWakeSystem.dispose());
         const wingtipVortexRibbons = new WingtipVortexRibbonSystem(scene);
@@ -1434,6 +1637,12 @@ export default function App() {
         earthMesh.renderOrder = -3;
         earthMesh.frustumCulled = false;
         scene.add(earthMesh);
+        cleanups.push(() => {
+          earthMesh.geometry.dispose();
+          earthMat.dispose();
+          earthTexture.dispose();
+          earthBumpTexture.dispose();
+        });
 
         reportBootMilestone(64, '3D 地球球體與全球雲層材質建立完成');
         await yieldBootFrame();
@@ -1452,11 +1661,45 @@ export default function App() {
           geoTerrain.dispose();
         });
 
+        const proceduralWorld = new ProceduralTerrainChunkManager(
+          proceduralSeedRef.current,
+          effectiveQualityLevelRef.current
+        );
+        proceduralWorld.setAnchorFromSurfacePoint(physics.position);
+        scene.add(proceduralWorld.group);
+        proceduralWorldRef.current = proceduralWorld;
+        if (worldMapModeRef.current === 'procedural') {
+          proceduralWorld.setEnabled(true);
+          physics.setProceduralTerrainEnabled(false);
+          const spawnPos = new THREE.Vector3();
+          const spawnFwd = new THREE.Vector3();
+          const { elevationM } = proceduralWorld.getRunwaySpawnWorld(140, spawnPos, spawnFwd);
+          physics.respawnAtWorldPose(spawnPos, spawnFwd, 145, elevationM);
+          elevTracker.setBaseReferenceMsl(elevationM);
+          proceduralWorld.ensureImmediateChunksAround(spawnPos, 2, spawnPos);
+          proceduralWorld.update(spawnPos, spawnPos);
+          snapCameraRef.current = true;
+          const bootSnap = physics.update(0.001, inputsRef.current, autopilotRef.current);
+          setFlightState(bootSnap);
+          setFlightSurfaces({ gearDown: true, flapsLevel: 1, wheelBrakes: false });
+          const diag = proceduralWorld.getDiagnostics();
+          (window as unknown as { __proceduralWorldDiag?: ProceduralWorldDiagnostics }).__proceduralWorldDiag =
+            diag;
+          setProceduralStats(diag);
+        }
+        cleanups.push(() => {
+          proceduralWorldRef.current = null;
+          scene.remove(proceduralWorld.group);
+          proceduralWorld.dispose();
+        });
+
         let activeQualityPreset!: QualityPresetConfig;
         const applyQualityPreset = (preset: QualityPresetConfig) => {
           activeQualityPreset = preset;
           geoTerrain.setQualityConfig(preset);
+          proceduralWorld.setQualityLevel(preset.effectiveLevel);
           vfxPool.setParticleBudgetScale(preset.particleCapScale);
+          softbodyCtrl.setQualityLevel(preset.effectiveLevel);
           wingtipVortexRibbons.setQualityScale(preset.particleCapScale);
           lowAltWakeSystem.setParticleBudgetScale(preset.particleCapScale);
           const shadowEnabled = !isSoftwareGl && preset.enableShadows;
@@ -1465,6 +1708,11 @@ export default function App() {
             renderer.shadowMap.needsUpdate = true;
           }
           sunLight.castShadow = shadowEnabled;
+          applyAircraftBundleQuality(
+            jetBundleRef.current,
+            preset.effectiveLevel,
+            aircraftMaxAnisotropyRef.current
+          );
           if (effectiveQualityLevelRef.current !== preset.effectiveLevel) {
             effectiveQualityLevelRef.current = preset.effectiveLevel;
             setEffectiveQualityLevel(preset.effectiveLevel);
@@ -1515,6 +1763,24 @@ export default function App() {
         // Distant Cosmic Starfield
         const starfield = createStarfield();
         scene.add(starfield);
+        cleanups.push(() => {
+          atmosphereMesh.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+              child.geometry.dispose();
+              if (Array.isArray(child.material)) {
+                for (const m of child.material) m.dispose();
+              } else {
+                child.material.dispose();
+              }
+            }
+          });
+          starfield.geometry.dispose();
+          if (Array.isArray(starfield.material)) {
+            for (const m of starfield.material) m.dispose();
+          } else {
+            starfield.material.dispose();
+          }
+        });
 
         reportBootMilestone(70, '地形網格、跑道與天氣系統初始化完成');
         await yieldBootFrame();
@@ -1679,15 +1945,19 @@ export default function App() {
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      camOrbitRef.current.distance = Math.max(
-        18,
-        Math.min(240, camOrbitRef.current.distance + e.deltaY * 0.05)
+      const b = aircraftCamBoundsRef.current;
+      const cur = camOrbitRef.current.distance;
+      const stepScale = Math.max(0.015, cur * 0.0018);
+      camOrbitRef.current.distance = THREE.MathUtils.clamp(
+        cur + e.deltaY * stepScale,
+        b.minDistanceM,
+        b.maxDistanceM
       );
     };
 
     const onDblClick = () => {
       const isCockpit = cameraModeRef.current === 'cockpit';
-      const defaultDist = getAircraftProfile(currentAircraftIdRef.current).chaseDistanceM ?? 34;
+      const defaultDist = aircraftCamBoundsRef.current.defaultDistanceM;
       camOrbitRef.current = { yawOffset: 0, pitchOffset: isCockpit ? 0 : 0.22, distance: defaultDist };
       flybyLookRef.current = { yawOffset: 0, pitchOffset: 0 };
       setCameraOrbitDeg({ azimuth: 0, elevation: isCockpit ? 0 : 13 });
@@ -1728,7 +1998,12 @@ export default function App() {
         const dy = e.targetTouches[0].clientY - e.targetTouches[1].clientY;
         const curDist = Math.hypot(dx, dy);
         const ratio = pinchStartDist / Math.max(curDist, 10);
-        camOrbitRef.current.distance = Math.max(18, Math.min(240, pinchStartZoom * ratio));
+        const b = aircraftCamBoundsRef.current;
+        camOrbitRef.current.distance = THREE.MathUtils.clamp(
+          pinchStartZoom * ratio,
+          b.minDistanceM,
+          b.maxDistanceM
+        );
       }
     };
 
@@ -1805,6 +2080,7 @@ export default function App() {
     // Scratch vectors inside animation loop
     const _camTarget = new THREE.Vector3();
     const _camPos = new THREE.Vector3();
+    const _sbCamOffset = new THREE.Vector3();
     const _orbitCamUp = new THREE.Vector3(0, 1, 0);
     const _flybyRelPos = new THREE.Vector3();
     const _vForward = new THREE.Vector3();
@@ -1907,7 +2183,6 @@ export default function App() {
       tasKnots: 0,
       gearCompression: 0,
       noseWheelSteerRad: 0,
-      cobraMode: false,
       scramjetActive: false,
       plasmaHeatIntensity: 0,
       turbulenceIntensity: 0,
@@ -1923,8 +2198,9 @@ export default function App() {
       const elapsedSec = now * 0.001;
 
       const isReplaying = replayActiveRef.current;
-      const isMapBg = mapBgActiveRef.current;
-      const isMap3d = isMapBg && mapLayerRef.current !== '2d_hybrid';
+      const isProceduralWorld = worldMapModeRef.current === 'procedural';
+      const isMapBg = !isProceduralWorld && mapBgActiveRef.current;
+      const isMap3d = !isProceduralWorld && isMapBg && mapLayerRef.current !== '2d_hybrid';
       const wx = weatherStateRef.current;
 
       let state: FlightState;
@@ -2087,7 +2363,7 @@ export default function App() {
       } else {
         // 1. Update 6-DoF Spherical Flight Physics (match visible terrain system & real-time weather)
         simClockSecRef.current += dt;
-        physics.setProceduralTerrainEnabled(!isMap3d);
+        physics.setProceduralTerrainEnabled(!isMap3d && !isProceduralWorld);
 
         // Bump-free manual pilot stick takeover when AP is engaged
         if (autopilotRef.current.enabled) {
@@ -2187,6 +2463,7 @@ export default function App() {
             plan,
             {
               aircraftId: currentAircraftIdRef.current,
+              unlimitedLimits: unlimitedLimitsRef.current,
             }
           );
           plan.activeWaypointIndex = cmd.nextWaypointIndex;
@@ -2312,6 +2589,7 @@ export default function App() {
           state.wheelBrakes
         );
         const maxSafeG = liveAudioProfile.isCivilian ? 2.5 : 9.0;
+        const isUnlimited = unlimitedLimitsRef.current;
         const flightAlerts = computeFlightAlertState({
           isOnGround: state.isOnGround,
           isStalled: state.isStalled,
@@ -2322,12 +2600,13 @@ export default function App() {
           maxSpeedKmh: liveAudioProfile.baseStats.maxSpeed,
           gForce: state.gForce,
           maxSafeG,
+          unlimitedLimits: isUnlimited,
         });
         soundEngine.setStallAlarm(flightAlerts.stallActive, flightAlerts.stallProximity);
         soundEngine.setOverspeedAlarm(flightAlerts.overspeedActive);
         soundEngine.setThermalWarning(
-          Boolean(state.thermalWarn) && !state.isOnGround,
-          state.thermalLoadRatio ?? 0
+          !isUnlimited && Boolean(state.thermalWarn) && !state.isOnGround,
+          isUnlimited ? 0 : state.thermalLoadRatio ?? 0
         );
         soundEngine.setIcingCaution(
           (state.icingLevel ?? 0) >= 0.25 && !antiIceRef.current && !state.isOnGround
@@ -2342,18 +2621,41 @@ export default function App() {
           dynamicPressureKpa: state.dynamicPressureKpa ?? 0,
           thermalLoadRatio: state.thermalLoadRatio ?? 0,
           isCivilian: Boolean(liveAudioProfile.isCivilian),
+          unlimitedLimits: isUnlimited,
         });
         const nextFaultSnap = computeFaultSnapshot(
           faultTogglesRef.current,
           structuralThermalRef.current,
-          state.thermalLoadRatio ?? 0
+          state.thermalLoadRatio ?? 0,
+          isUnlimited
         );
+        const sbBias = softbodyRef.current?.getAeroBias();
         physics.setFaultConstraints({
-          thrustMult: nextFaultSnap.thrustMult,
-          controlMult: nextFaultSnap.controlMult,
+          thrustMult: nextFaultSnap.thrustMult * (sbBias ? sbBias.thrustScale : 1),
+          controlMult: nextFaultSnap.controlMult * (sbBias ? sbBias.controlScale : 1),
           flapsLocked: nextFaultSnap.flapsLocked,
-          gearLocked: nextFaultSnap.gearLocked,
+          gearLocked: nextFaultSnap.gearLocked || Boolean(sbBias?.gearDisabled),
         });
+        if (sbBias) {
+          physics.setStructuralDamageState({
+            liftScale: sbBias.liftScale,
+            extraDragDelta: sbBias.extraDragDelta,
+            pitchStabilityScale: sbBias.pitchStabilityScale,
+            yawStabilityScale: sbBias.yawStabilityScale,
+            rollBias: sbBias.rollBias,
+            yawBias: sbBias.yawBias,
+            pitchBias: sbBias.pitchBias,
+            forcedStallTumble: sbBias.forcedStallTumble,
+          });
+        }
+        if (sbBias && !state.isOnGround && (sbBias.rollBias !== 0 || sbBias.yawBias !== 0 || sbBias.pitchBias !== 0)) {
+          physics.applyStructuralDamageBias(
+            sbBias.rollBias,
+            sbBias.yawBias,
+            sbBias.pitchBias,
+            dt
+          );
+        }
         soundEngine.setSystemFaultAlarm(
           state.isOnGround ? 'nominal' : nextFaultSnap.alertLevel
         );
@@ -2374,7 +2676,22 @@ export default function App() {
           faultSnapshotRef.current = nextFaultSnap;
           setFaultSnapshot(nextFaultSnap);
         }
-        soundEngine.setGForceFeedback(state.gForce, maxSafeG);
+        soundEngine.setGForceFeedback(state.gForce, maxSafeG, isUnlimited);
+        (window as unknown as { __flightLimitsDiag?: Record<string, unknown> }).__flightLimitsDiag = {
+          unlimitedLimits: isUnlimited,
+          blackoutAlpha:
+            !isUnlimited && state.gForce > 5.5 ? Math.min(0.86, (state.gForce - 5.5) / 3.8) : 0,
+          redoutAlpha:
+            !isUnlimited && state.gForce < -1.5
+              ? Math.min(0.68, Math.abs(state.gForce + 1.5) / 2.2)
+              : 0,
+          gForce: state.gForce,
+          aoaDeg: state.aoaDeg,
+          mach: state.mach,
+          speedKnots: state.speedKnots,
+          overspeedActive: flightAlerts.overspeedActive,
+          highGActive: flightAlerts.highGActive,
+        };
         const lowAltCue = evaluateLowAltitudeSafetyCue({
           isOnGround: state.isOnGround,
           gearDown: state.gearDown,
@@ -2418,6 +2735,44 @@ export default function App() {
               soundEngine.playBellyScrape(scrapeInt);
             }
             bellyScrapeCooldown = onWaterNow ? 0.065 : 0.085;
+            if (activeScrape && softbodyRef.current?.isEnabled()) {
+              const scrapeSpeedMs = Math.max(4.0, (state.speedKmh / 3.6) * 0.16 * scrapeInt);
+              softbodyRef.current.applyImpact({
+                origin: _activeOrigin,
+                aircraftQuat: _activeJetQuat,
+                aircraftVel: _activeVel,
+                localPoint: new THREE.Vector3(
+                  activeScrape.localX,
+                  activeScrape.localY,
+                  activeScrape.localZ
+                ),
+                localNormal: new THREE.Vector3(0, 1, 0),
+                impactSpeedMs: scrapeSpeedMs,
+                groundAltitudeM: physics.lastGroundElevation,
+                partHint:
+                  activeScrape.kind === 'engine'
+                    ? 'engine'
+                    : activeScrape.kind === 'tail'
+                    ? 'tail'
+                    : activeScrape.kind === 'wingtip'
+                    ? 'wing'
+                    : activeScrape.kind === 'nose'
+                    ? 'nose'
+                    : scrapeSpeedMs >= 14
+                    ? 'fuselage'
+                    : 'belly',
+                isWater: onWaterNow,
+                callbacks: {
+                  spawnParticle: vfxPool.spawnSmokePuff.bind(vfxPool),
+                  onCameraShake: (amp) => {
+                    softbodyShakeRef.current = Math.max(softbodyShakeRef.current, amp);
+                  },
+                  onImpactSfx: (intensity, isBreakup) => {
+                    soundEngine.playStructuralImpact(intensity, isBreakup);
+                  },
+                },
+              });
+            }
             if (activeScrape) {
               _vForward.set(0, 0, -1).applyQuaternion(_activeJetQuat);
               _vUp.set(0, 1, 0).applyQuaternion(_activeJetQuat);
@@ -2447,6 +2802,16 @@ export default function App() {
                 onWaterNow ? 0.78 : 0.55,
                 onWaterNow ? '#f0f9ff' : physics.isOnPavedRunway ? '#94a3b8' : '#a8a29e'
               );
+              if (!onWaterNow && softbodyRef.current?.isEnabled()) {
+                softbodyRef.current.recordGroundMark(
+                  _activeOrigin,
+                  _tmpTipPos,
+                  _vForward,
+                  physics.lastGroundElevation,
+                  'scrape',
+                  scrapeInt
+                );
+              }
             } else {
               const localSlopeCos = Math.max(0.45, _groundNormal.dot(_earthUp));
               const scrapeProfile = getAircraftProfile(currentAircraftIdRef.current);
@@ -2466,6 +2831,16 @@ export default function App() {
                 onWaterNow ? 0.72 : 0.65,
                 onWaterNow ? '#e0f2fe' : physics.isOnPavedRunway ? '#94a3b8' : '#a8a29e'
               );
+              if (!onWaterNow && softbodyRef.current?.isEnabled()) {
+                softbodyRef.current.recordGroundMark(
+                  _activeOrigin,
+                  _tmpTipPos,
+                  _vForward,
+                  physics.lastGroundElevation,
+                  'scrape',
+                  scrapeInt
+                );
+              }
             }
           }
         }
@@ -2485,6 +2860,48 @@ export default function App() {
             const sinkIntensity = THREE.MathUtils.clamp(0.32 + absSinkFpm / 900, 0.35, 1.0);
             soundEngine.playTouchdown(sinkIntensity, physics.isOnPavedRunway);
             touchdownCameraJolt = THREE.MathUtils.clamp(0.16 + absSinkFpm / 950, 0.16, 0.56);
+            const sinkSpeedMs = absSinkFpm / 196.85;
+            if (softbodyRef.current?.isEnabled() && sinkSpeedMs >= 4.2) {
+              const sbRes = softbodyRef.current.applyImpact({
+                origin: _activeOrigin,
+                aircraftQuat: _activeJetQuat,
+                aircraftVel: _activeVel,
+                localPoint: new THREE.Vector3(0, -1.2, 0.3),
+                localNormal: new THREE.Vector3(0, 1, 0),
+                impactSpeedMs: sinkSpeedMs,
+                groundAltitudeM: physics.lastGroundElevation,
+                partHint: 'gear',
+                isWater: false,
+                force: true,
+                callbacks: {
+                  spawnParticle: vfxPool.spawnSmokePuff.bind(vfxPool),
+                  onCameraShake: (amp) => {
+                    softbodyShakeRef.current = Math.max(softbodyShakeRef.current, amp);
+                  },
+                  onImpactSfx: (intensity, isBreakup) => {
+                    soundEngine.playStructuralImpact(intensity, isBreakup);
+                  },
+                },
+              });
+              if (sbRes?.severity === 'breakup') {
+                showHudNotice(
+                  `💥 結構斷裂：${sbRes.newlyDetached.length} 個部位脫落！可點擊「一鍵修復」還原`,
+                  'amber',
+                  3600
+                );
+              }
+            }
+            if (softbodyRef.current?.isEnabled()) {
+              _vForward.set(0, 0, -1).applyQuaternion(_activeJetQuat);
+              softbodyRef.current.recordGroundMark(
+                _activeOrigin,
+                _activeOrigin,
+                _vForward,
+                physics.lastGroundElevation,
+                'tire',
+                sinkIntensity
+              );
+            }
             tireSkidBurstTimer = Math.max(
               tireSkidBurstTimer,
               THREE.MathUtils.clamp(0.85 + absSinkFpm / 780, 0.85, 1.75)
@@ -2499,10 +2916,80 @@ export default function App() {
             } else {
               showHudNotice(`⚠️ HARD LANDING! (${td.vsiFpm} fpm)`, 'amber', 3600);
             }
+            fdrRecorderRef.current.recordTouchdown(td.vsiFpm);
+            const liveProfileForDebrief = getAircraftProfile(currentAircraftIdRef.current);
+            setLandingDebrief(
+              fdrRecorderRef.current.buildDebriefReport({
+                touchdownVsiFpm: td.vsiFpm,
+                maxSafeG: liveProfileForDebrief.isCivilian ? 2.5 : 9.0,
+                hasActiveFault: faultSnapshotRef.current.hasActiveIssue,
+              })
+            );
           }
         }
       }
       const origin = _activeOrigin;
+      if (softbodyRef.current) {
+        const sbCtrl = softbodyRef.current;
+        sbCtrl.update(
+          dt,
+          origin,
+          _activeJetQuat,
+          _activeVel,
+          physics.lastGroundElevation,
+          Boolean(state.isOnWater),
+          vfxPool.spawnSmokePuff.bind(vfxPool)
+        );
+        const sbSnap = sbCtrl.getStatusSnapshot();
+        const sbSig = `${sbSnap.enabled ? 1 : 0}|${sbSnap.dentCount}|${sbSnap.detachedCount}|${sbSnap.airframeHealthPct}|${sbSnap.tornPanelsCount}|${sbSnap.groundMarksCount}|${sbSnap.paperDoll.liftPct}|${sbSnap.paperDoll.thrustPct}|${sbSnap.paperDoll.rollDir ?? ''}|${sbSnap.lastSeverity}|${sbSnap.detachedLabels.join(',')}`;
+        if (sbSig !== lastSoftbodySigRef.current) {
+          lastSoftbodySigRef.current = sbSig;
+          setSoftbodyStatus(sbSnap);
+        }
+        const winSb = window as unknown as {
+          __softbodyDiag?: Record<string, unknown>;
+          __softbodyTestImpact?: (opts?: {
+            speedMs?: number;
+            localX?: number;
+            localY?: number;
+            localZ?: number;
+            partHint?: 'nose' | 'wing' | 'tail' | 'engine' | 'gear' | 'belly' | 'left_wing' | 'right_wing' | 'fuselage' | 'fuselage_aft';
+          }) => unknown;
+        };
+        winSb.__softbodyDiag = {
+          ...sbSnap,
+          availableParts: sbCtrl.getAvailablePartIds(),
+          aeroBias: sbCtrl.getAeroBias(),
+        };
+        winSb.__softbodyTestImpact = (opts = {}) => {
+          const res = sbCtrl.applyImpact({
+            origin: _activeOrigin,
+            aircraftQuat: _activeJetQuat,
+            aircraftVel: _activeVel,
+            localPoint: new THREE.Vector3(
+              opts.localX ?? 3.4,
+              opts.localY ?? 0,
+              opts.localZ ?? 0.3
+            ),
+            localNormal: new THREE.Vector3(0, 1, 0),
+            impactSpeedMs: opts.speedMs ?? 19,
+            groundAltitudeM: physics.lastGroundElevation,
+            partHint: opts.partHint ?? 'right_wing',
+            isWater: Boolean(state.isOnWater),
+            force: true,
+            callbacks: {
+              spawnParticle: vfxPool.spawnSmokePuff.bind(vfxPool),
+              onCameraShake: (amp) => {
+                softbodyShakeRef.current = Math.max(softbodyShakeRef.current, amp);
+              },
+              onImpactSfx: (intensity, isBreakup) => {
+                soundEngine.playStructuralImpact(intensity, isBreakup);
+              },
+            },
+          });
+          return res;
+        };
+      }
 
       // 2. Altitude Volumetric Wind UV Advection, Weather Shaders, Lighting & Precipitation
       const altWind = resolveDynamicWeatherWind(
@@ -2554,12 +3041,35 @@ export default function App() {
       hemiLight.groundColor.set(atmo.hemiGroundColorHex);
       hemiLight.intensity = atmo.hemiIntensity;
       ambientFill.intensity = atmo.ambientIntensity + smoothWxVisual.ambientScatterBoost;
+      const envDayFactor =
+        timeOfDayRef.current === 'night' ? 0.06 : timeOfDayRef.current === 'sunset' ? 0.42 : 1.0;
+      skyEnvCtrl.update({
+        sunDir: { x: _sunDir.x, y: _sunDir.y, z: _sunDir.z },
+        daylightFactor: envDayFactor,
+        altitudeMeters: state.altitudeMeters,
+        cloudCoverage: postWx.cloudCoverage,
+        isOverOcean: physics.lastGroundElevation <= 2 && state.altitudeMeters > 20,
+        qualityLevel: activeQualityPreset.effectiveLevel,
+        isSoftwareGl,
+      });
       scene.environmentIntensity =
         activeQualityPreset.effectiveLevel === 'LOW'
-          ? 0.22
+          ? 0.34
           : !activeQualityPreset.enableHeavyPost
-            ? atmo.environmentIntensity * 0.72
-            : atmo.environmentIntensity;
+            ? Math.max(0.55, atmo.environmentIntensity * 0.85)
+            : Math.max(0.75, atmo.environmentIntensity * 1.12);
+      // Dynamically tighten sun self-shadow frustum snugly around the active aircraft bounding radius
+      const activeBoundsRadius = aircraftCamBoundsRef.current?.radiusM || 9.0;
+      const tightShadowHalf = Math.max(10, Math.min(48, activeBoundsRadius * 1.65));
+      if (Math.abs(sunLight.shadow.camera.right - tightShadowHalf) > 0.75) {
+        sunLight.shadow.camera.left = -tightShadowHalf;
+        sunLight.shadow.camera.right = tightShadowHalf;
+        sunLight.shadow.camera.top = tightShadowHalf;
+        sunLight.shadow.camera.bottom = -tightShadowHalf;
+        sunLight.shadow.camera.near = Math.max(15, 85 - tightShadowHalf * 2.6);
+        sunLight.shadow.camera.far = 85 + tightShadowHalf * 2.6;
+        sunLight.shadow.camera.updateProjectionMatrix();
+      }
       sunLight.castShadow =
         !isSoftwareGl && activeQualityPreset.enableShadows && timeOfDayRef.current !== 'night';
 
@@ -2593,7 +3103,14 @@ export default function App() {
       let terrainVisible = false;
       let earthOpacity = 1.0;
 
-      if (isMap3d) {
+      if (isProceduralWorld) {
+        earthMesh.visible = false;
+        earthOpacity = 0;
+        atmosphereMesh.visible = false;
+        cloudsMesh.visible = postWx.cloudCoverage > 0.03;
+        effectiveCloudOpacity = Math.min(0.95, cloudDayOpacity * wxCloudScale * globalCloudPresetScale);
+        terrainVisible = false;
+      } else if (isMap3d) {
         earthMesh.visible = false;
         earthOpacity = 0;
         atmosphereMesh.visible = false;
@@ -2672,6 +3189,15 @@ export default function App() {
         lightingState: atmo,
         sunElevationCos: atmo.sunElevationCos,
       });
+
+      proceduralWorld.update(origin, origin);
+      if (isProceduralWorld && now - lastProceduralStatsSyncMsRef.current >= 350) {
+        lastProceduralStatsSyncMsRef.current = now;
+        const procDiag = proceduralWorld.getDiagnostics();
+        (window as unknown as { __proceduralWorldDiag?: ProceduralWorldDiagnostics }).__proceduralWorldDiag =
+          procDiag;
+        setProceduralStats(procDiag);
+      }
 
       const cloudWeatherArg = {
         cloudDensity: wx.cloudDensity,
@@ -2791,7 +3317,7 @@ export default function App() {
       });
 
       const horizonDistSq = (isMap3d ? 28000 : 260000) * (isMap3d ? 28000 : 260000);
-      const showRunwaysIn3d = !isMap3d || state.altitudeMeters < 2800;
+      const showRunwaysIn3d = !isProceduralWorld && (!isMap3d || state.altitudeMeters < 2800);
       const baseRefMsl = elevTracker.getBaseReferenceMsl();
       for (const aptBundle of airportBundlesRef.current) {
         const dSq = aptBundle.worldCenter.distanceToSquared(origin);
@@ -2938,27 +3464,31 @@ export default function App() {
             jetBundleRef.current.heatHazeMeshes[i].visible = false;
           }
         }
-        updateSurfaces(
-          ctrlPitch,
-          ctrlRoll,
-          ctrlYaw,
-          state.flapsLevel,
-          ctrlAirbrake,
-          now * 0.001,
-          state.aoaDeg,
-          weaponModeRef.current === 'bvr',
-          !isReplaying &&
-            !liveProfile.isCivilian &&
-            liveProfile.baseStats.cannonRate > 0 &&
-            inputsRef.current.firingCannon &&
-            physics.cannonAmmo > 0,
-          state.mach,
-          Boolean(state.cobraMode),
-          dt,
-          Boolean(state.reverseThrustActive),
-          state.isOnGround,
-          liveAirDensity
-        );
+        aircraftAnimFrameCounterRef.current = (aircraftAnimFrameCounterRef.current + 1) & 0x3fffffff;
+        const surfaceStride = Math.max(1, Number(group.userData.dynamicPartUpdateStride) || 1);
+        if (aircraftAnimFrameCounterRef.current % surfaceStride === 0) {
+          updateSurfaces(
+            ctrlPitch,
+            ctrlRoll,
+            ctrlYaw,
+            state.flapsLevel,
+            ctrlAirbrake,
+            now * 0.001,
+            state.aoaDeg,
+            weaponModeRef.current === 'bvr',
+            !isReplaying &&
+              !liveProfile.isCivilian &&
+              liveProfile.baseStats.cannonRate > 0 &&
+              inputsRef.current.firingCannon &&
+              physics.cannonAmmo > 0,
+            state.mach,
+            false,
+            dt,
+            Boolean(state.reverseThrustActive),
+            state.isOnGround,
+            liveAirDensity
+          );
+        }
         updateHypersonicState?.({
           rcsActive: Boolean(state.rcsActive),
           rcsPitch: state.rcsCommand?.pitch ?? 0,
@@ -3165,13 +3695,13 @@ export default function App() {
       });
       const vfxThresholds = getAircraftProfile(currentAircraftIdRef.current).vfxThresholds;
       const wingtipTriggerDeg = vfxThresholds.wingtipVortexAoaDeg;
-      const isSu57Cobra =
-        currentAircraftIdRef.current === 'su57' && (Boolean(state.cobraMode) || Math.abs(state.aoaDeg) > wingtipTriggerDeg);
+      const isSu57HighAoa =
+        currentAircraftIdRef.current === 'su57' && Math.abs(state.aoaDeg) > wingtipTriggerDeg;
 
       const emitWingtip =
         activeQualityPreset.enableWingtipVortex &&
         (vaporState.emitWingtipVortex ||
-          (!state.isOnGround && Math.abs(state.aoaDeg) > wingtipTriggerDeg && (state.iasKnots > 110 || Boolean(state.cobraMode))));
+          (!state.isOnGround && Math.abs(state.aoaDeg) > wingtipTriggerDeg && state.iasKnots > 110));
       const contrailStepModulo = Math.max(2, activeQualityPreset.contrailStepModulo);
       if (emitWingtip) {
         const effVortexInt = Math.max(vaporState.vortexIntensity, Math.min(1, (Math.abs(state.aoaDeg) - wingtipTriggerDeg) / 10));
@@ -3187,7 +3717,7 @@ export default function App() {
           .addScaledVector(_vForward, -aeroGeo.tipZOffsetM);
         wingtipVortexRibbons.emit(_tmpTipLeftPos, _tmpTipRightPos, _vRight, Math.max(0.25, effVortexInt), vortexAge, vortexHalfWidth);
 
-        if (contrailCounter % contrailStepModulo === 0 && aeroGeo.lexOffsets && (Math.abs(state.aoaDeg) > 12 || state.cobraMode)) {
+        if (contrailCounter % contrailStepModulo === 0 && aeroGeo.lexOffsets && Math.abs(state.aoaDeg) > 12) {
           const vortexScale = 0.24 + effVortexInt * 0.28;
           for (let i = 0; i < aeroGeo.lexOffsets.length; i++) {
             const lex = aeroGeo.lexOffsets[i];
@@ -3200,8 +3730,8 @@ export default function App() {
               _tmpTipPos,
               origin,
               _tmpZeroVel,
-              vortexScale * (isSu57Cobra ? 1.15 : 0.76),
-              vortexAge * (isSu57Cobra ? 1.05 : 0.72),
+              vortexScale * (isSu57HighAoa ? 1.15 : 0.76),
+              vortexAge * (isSu57HighAoa ? 1.05 : 0.72),
               '#ffffff'
             );
           }
@@ -3382,6 +3912,16 @@ export default function App() {
             isBurst,
             surfaceType
           );
+          if (isBurst && !state.isOnWater && softbodyRef.current?.isEnabled()) {
+            softbodyRef.current.recordGroundMark(
+              origin,
+              _skidWheelPos,
+              _horizFwd,
+              physics.lastGroundElevation,
+              'tire',
+              skidDecision.intensity
+            );
+          }
         }
 
         // Nosewheel tire aligned to aircraft gearGeometry (-noseZ forward) during braking, cornering, or off-runway dust
@@ -3508,6 +4048,10 @@ export default function App() {
           }
           prevCamModeForTransition = mode;
         }
+        const camBounds = aircraftCamBoundsRef.current;
+        const worldAltM = origin.length() - EARTH_RADIUS;
+        _sbCamOffset.set(0, 0, 0);
+        softbodyRef.current?.getCameraTrackOffset(_sbCamOffset);
         if (mode === 'chase') {
           const shouldSnap = snapCameraRef.current;
           if (shouldSnap) {
@@ -3518,6 +4062,7 @@ export default function App() {
             isOnGround: state.isOnGround,
             snap: shouldSnap,
             distance,
+            minDistanceM: camBounds.minDistanceM,
             yawOffset,
             pitchOffset,
             throttle: state.throttle,
@@ -3526,6 +4071,7 @@ export default function App() {
             speedKmh: state.speedKmh,
             isOnPavedRunway: isReplaying ? true : physics.isOnPavedRunway,
             altitudeMeters: state.altitudeMeters,
+            worldAltitudeMeters: worldAltM,
             slopeCos,
             effectiveDrop,
             vForward: _vForward,
@@ -3534,19 +4080,25 @@ export default function App() {
             earthUp: _earthUp,
             groundNormal: _groundNormal,
           });
-          camera.position.copy(chaseCamState.camPos);
+          camera.position.copy(chaseCamState.camPos).add(_sbCamOffset);
           camera.up.copy(chaseCamState.camUp);
-          camera.lookAt(chaseCamState.camTarget);
+          camera.lookAt(
+            chaseCamState.camTarget.x + _sbCamOffset.x,
+            chaseCamState.camTarget.y + _sbCamOffset.y,
+            chaseCamState.camTarget.z + _sbCamOffset.z
+          );
         } else if (mode === 'orbit') {
           chaseCamState.initialized = false;
           // Horizon-level unrestricted 360° spherical orbit (continuous pitch & yaw without pole flip)
           computeFreeOrbitCameraFrame(
             {
               distance,
+              minDistanceM: camBounds.minDistanceM,
               yawOffset,
               pitchOffset,
               isOnGround: state.isOnGround,
               altitudeMeters: state.altitudeMeters,
+              worldAltitudeMeters: worldAltM,
               slopeCos,
               effectiveDrop,
               vForward: _vForward,
@@ -3556,9 +4108,9 @@ export default function App() {
             _camPos,
             _orbitCamUp
           );
-          camera.position.copy(_camPos);
+          camera.position.copy(_camPos).add(_sbCamOffset);
           camera.up.copy(_orbitCamUp);
-          camera.lookAt(0, 0, 0);
+          camera.lookAt(_sbCamOffset.x, _sbCamOffset.y, _sbCamOffset.z);
         } else if (mode === 'cockpit') {
           chaseCamState.initialized = false;
           // Pilot eye inside bubble canopy or widebody flight deck with DCS/MSFS-inspired neck inertia & look-into-turn physics
@@ -3659,8 +4211,11 @@ export default function App() {
 
         blendCameraPoseTransition(camTransitionState, camera, dt);
 
-        // Dynamic FOV & near-plane scaling (tighter 0.08m near clip in cockpit prevents slicing close gauges/sills)
-        const targetNear = mode === 'cockpit' ? 0.08 : 0.5;
+        // Dynamic FOV & near-plane scaling (tighter near plane when zoomed close prevents skin clipping)
+        const targetNear =
+          mode === 'cockpit'
+            ? 0.08
+            : computeExteriorNearPlane(distance, camBounds.minDistanceM);
         const targetFov = computeSmoothChaseTargetFov(mode, state.throttle, state.mach, state.gForce);
         const nextFov = THREE.MathUtils.damp(camera.fov, targetFov, 3.2, dt);
         if (Math.abs(nextFov - camera.fov) > 0.05 || Math.abs(camera.near - targetNear) > 0.01) {
@@ -3684,6 +4239,10 @@ export default function App() {
         if (cannonShakeTimer > 0) {
           cannonShakeTimer = Math.max(0, cannonShakeTimer - dt);
         }
+        if (softbodyShakeRef.current > 0) {
+          softbodyShakeRef.current = Math.max(0, softbodyShakeRef.current - dt * 1.9);
+        }
+        const softbodyJolt = softbodyShakeRef.current;
         const gauRecoilShake = cannonShakeTimer > 0 ? 0.052 * (cannonShakeTimer / 0.08) : 0;
         if (mode === 'cockpit') {
           if (!isReplaying && cockpitVibAmp > 0.0005) {
@@ -3699,6 +4258,7 @@ export default function App() {
             turbShake > 0.003 ||
             groundRollVib > 0.002 ||
             touchdownCameraJolt > 0.005 ||
+            softbodyJolt > 0.005 ||
             gauRecoilShake > 0.002)
         ) {
           const amp =
@@ -3708,10 +4268,66 @@ export default function App() {
             turbShake +
             groundRollVib +
             touchdownCameraJolt +
+            softbodyJolt +
             gauRecoilShake;
           camera.position.addScaledVector(_vUp, Math.sin(now * 0.09) * amp);
           camera.position.addScaledVector(_vRight, Math.cos(now * 0.11) * amp * 0.7);
         }
+
+        // Final safety anti-clipping clamp (after transition & shake) against fuselage, local terrain elevation, and sea level
+        let camLocalGroundAltM: number | undefined;
+        if (mode === 'chase' || mode === 'orbit') {
+          const camDist = camera.position.length();
+          if (camDist > 1e-4 && camDist < camBounds.minDistanceM) {
+            camera.position.multiplyScalar(camBounds.minDistanceM / camDist);
+          }
+          if (worldAltM < 1500) {
+            _camWorldPos.copy(origin).add(camera.position);
+            if (isProceduralWorld && proceduralWorld.isEnabled()) {
+              const pElev = proceduralWorld.getHeightAtWorldPos(_camWorldPos);
+              if (Number.isFinite(pElev)) {
+                camLocalGroundAltM = pElev;
+              }
+            } else {
+              const cLen = _camWorldPos.length() || 1;
+              const cLat = Math.asin(Math.max(-1, Math.min(1, _camWorldPos.y / cLen))) * THREE.MathUtils.RAD2DEG;
+              const cLng = Math.atan2(-_camWorldPos.z, _camWorldPos.x) * THREE.MathUtils.RAD2DEG;
+              const camSurf = elevTracker.sampleAt(cLat, cLng);
+              if (camSurf && Number.isFinite(camSurf.elevationMeters)) {
+                camLocalGroundAltM = camSurf.elevationMeters;
+              }
+            }
+          }
+          clampCameraAboveSurface(camera.position, {
+            isOnGround: state.isOnGround,
+            altitudeMeters: state.altitudeMeters,
+            worldAltitudeMeters: worldAltM,
+            slopeCos,
+            effectiveDrop,
+            earthUp: _earthUp,
+            groundNormal: _groundNormal,
+            cameraGroundAltM: camLocalGroundAltM,
+            clearanceM: mode === 'chase' ? 1.4 : 1.15,
+          });
+        }
+        (window as unknown as { __cameraDiag?: Record<string, unknown> }).__cameraDiag = {
+          mode,
+          aircraftId: currentAircraftIdRef.current,
+          distance: Number(camOrbitRef.current.distance.toFixed(2)),
+          actualCamDist: Number(camera.position.length().toFixed(2)),
+          defaultDistanceM: camBounds.defaultDistanceM,
+          minDistanceM: camBounds.minDistanceM,
+          maxDistanceM: camBounds.maxDistanceM,
+          fov: Number(camera.fov.toFixed(2)),
+          near: Number(camera.near.toFixed(3)),
+          camAboveSeaM: Number((worldAltM + camera.position.dot(_earthUp)).toFixed(2)),
+          camAboveGroundM: Number(
+            (state.altitudeMeters * slopeCos + effectiveDrop + camera.position.dot(_groundNormal)).toFixed(2)
+          ),
+          ...(camLocalGroundAltM !== undefined
+            ? { camLocalGroundAltM: Number(camLocalGroundAltM.toFixed(2)) }
+            : {}),
+        };
       }
 
       // Collimated HUD Combiner Glass Screen-Space Projection & Infinity Parallax
@@ -4075,6 +4691,19 @@ export default function App() {
             setAchievementProgress(latestAchievementSnapshotRef.current);
             setActiveMetar((prev) => (prev === latestMetarRef.current ? prev : latestMetarRef.current));
             setFdrBufferSec(fdrRecorderRef.current.getDurationSec());
+            const fdrPeaks = fdrRecorderRef.current.getSessionPeaks();
+            (window as unknown as { __fdrDiag?: Record<string, unknown> }).__fdrDiag = {
+              frameCount: fdrRecorderRef.current.getFrameCount(),
+              capacity: fdrRecorderRef.current.capacity,
+              durationSec: Number(fdrRecorderRef.current.getDurationSec().toFixed(2)),
+              estimatedBytes: fdrRecorderRef.current.getEstimatedMemoryBytes(),
+              peakMach: Number(fdrPeaks.peakMach.toFixed(2)),
+              peakSpeedKnots: Math.round(fdrPeaks.peakSpeedKnots),
+              peakG: Number(fdrPeaks.peakG.toFixed(2)),
+              lastTouchdownVsiFpm: fdrPeaks.lastTouchdownVsiFpm,
+              isReplayActive: replayActiveRef.current,
+              telemetrySeriesLength: replayActiveRef.current ? undefined : 0,
+            };
           }
           setFlightState(state);
           setActiveTarget(nearestDrone);
@@ -4201,10 +4830,25 @@ export default function App() {
       renderer.render(scene, camera);
       if (!firstFrameBootReported) {
         firstFrameBootReported = true;
-        reportBootMilestone(98, '確認畫面幀率穩定中...');
+        const bootReadyWaitStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        reportBootMilestone(96, '載入真實衛星圖磚中...');
         cancelSmoothBootFinish = scheduleSmoothBootFinish(
           () => {
-            if (!disposed) finishBootSplash();
+            if (disposed) return;
+            const checkSatelliteAndReveal = () => {
+              if (disposed) return;
+              const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+              const satReady =
+                worldMapModeRef.current === 'procedural' || geoTerrain.hasInitialSatelliteTiles(1);
+              // Bound wait to 6s so offline/blocked networks still recover cleanly instead of hanging at 98%
+              if (satReady || nowMs - bootReadyWaitStartMs >= 6000) {
+                setIsBootComplete(true);
+                finishBootSplash();
+                return;
+              }
+              bootSatTimerId = window.setTimeout(checkSatelliteAndReveal, 160);
+            };
+            checkSatelliteAndReveal();
           },
           { isSoftwareGl }
         );
@@ -4223,7 +4867,11 @@ export default function App() {
 
     let firstFrameBootReported = false;
     let cancelSmoothBootFinish: (() => void) | null = null;
-    cleanups.push(() => cancelSmoothBootFinish?.());
+    let bootSatTimerId: number | null = null;
+    cleanups.push(() => {
+      cancelSmoothBootFinish?.();
+      if (bootSatTimerId !== null) window.clearTimeout(bootSatTimerId);
+    });
     const handleResize = () => {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
@@ -4254,6 +4902,15 @@ export default function App() {
       disposed = true;
       cancelAnimationFrame(rafId);
       clearTimeout(softwareTimerId);
+      if (hudNoticeTimerRef.current !== null) {
+        window.clearTimeout(hudNoticeTimerRef.current);
+        hudNoticeTimerRef.current = null;
+      }
+      if (achievementTimerRef.current !== null) {
+        window.clearTimeout(achievementTimerRef.current);
+        achievementTimerRef.current = null;
+      }
+      fdrRecorderRef.current.clear();
       for (let i = cleanups.length - 1; i >= 0; i--) {
         try {
           cleanups[i]();
@@ -4343,20 +5000,6 @@ export default function App() {
       return next;
     });
   }, []);
-
-  const handleToggleCobra = useCallback(() => {
-    if (currentAircraftIdRef.current !== 'su57') return;
-    setCobraMode((prev) => {
-      const next = !prev;
-      inputsRef.current.cobraMode = next;
-      showHudNotice(
-        next ? '🐍 Su-57 眼鏡蛇 110° 過失速機動模式啟動！' : '✈️ 恢復常規 60° 飛控',
-        next ? 'amber' : 'emerald',
-        2200
-      );
-      return next;
-    });
-  }, [showHudNotice]);
 
   const handleToggleReverseThrust = useCallback(() => {
     const profile = getAircraftProfile(currentAircraftIdRef.current);
@@ -4721,7 +5364,7 @@ export default function App() {
             ? physicsRef.current.update(0.001, inputsRef.current)
             : flightState,
           data,
-          { aircraftId: currentAircraftId }
+          { aircraftId: currentAircraftId, unlimitedLimits: unlimitedLimitsRef.current }
         );
         const nextAp: AutopilotState = {
           enabled: true,
@@ -4939,7 +5582,8 @@ export default function App() {
     const nextSnap = computeFaultSnapshot(
       faultTogglesRef.current,
       structuralThermalRef.current,
-      heatRatio
+      heatRatio,
+      unlimitedLimitsRef.current
     );
     physicsRef.current?.setFaultConstraints({
       thrustMult: nextSnap.thrustMult,
@@ -4995,12 +5639,182 @@ export default function App() {
   const handleRepairAll = useCallback(() => {
     faultTogglesRef.current = createDefaultFaultToggles();
     structuralThermalRef.current = createInitialStructuralThermalState();
-    physicsRef.current?.resetFaultConstraints();
+    physicsRef.current?.resetFaultConstraints(true);
+    softbodyRef.current?.repairAll();
+    softbodyShakeRef.current = 0;
+    lastSoftbodySigRef.current = '';
+    if (softbodyRef.current) {
+      setSoftbodyStatus(softbodyRef.current.getStatusSnapshot());
+    }
     soundEngine.setSystemFaultAlarm('nominal');
     soundEngine.setThermalWarning(false, 0);
     syncFaultSnapshotNow(0);
-    showHudNotice('🛠️ 已完成全面維修與熱負荷重置，所有系統恢復正常', 'emerald', 3000);
+    showHudNotice('🛠️ 已完成全面維修、結構還原與熱負荷重置，所有部位恢復正常', 'emerald', 3000);
   }, [showHudNotice, syncFaultSnapshotNow]);
+
+  const handleRespawnProceduralRunway = useCallback(() => {
+    const proc = proceduralWorldRef.current;
+    const phys = physicsRef.current;
+    if (!proc || !phys) return;
+    if (!proc.hasAnchor()) {
+      proc.setAnchorFromSurfacePoint(phys.position);
+    }
+    const spawnPos = new THREE.Vector3();
+    const spawnFwd = new THREE.Vector3();
+    const { elevationM } = proc.getRunwaySpawnWorld(140, spawnPos, spawnFwd);
+    phys.setProceduralTerrainEnabled(false);
+    phys.respawnAtWorldPose(spawnPos, spawnFwd, 145, elevationM);
+    elevTrackerRef.current?.setBaseReferenceMsl(elevationM);
+    softbodyRef.current?.repairAll();
+    softbodyShakeRef.current = 0;
+    lastSoftbodySigRef.current = '';
+    if (softbodyRef.current) {
+      setSoftbodyStatus(softbodyRef.current.getStatusSnapshot());
+    }
+    snapCameraRef.current = true;
+    flybyStationWorldRef.current = null;
+    wingtipVortexRef.current?.clear();
+    // Synchronously fill core & surrounding chunks so frame 1 has complete runway + terrain
+    proc.ensureImmediateChunksAround(spawnPos, 2, spawnPos);
+    proc.update(spawnPos, spawnPos);
+    const snap = phys.update(0.001, inputsRef.current, autopilotRef.current);
+    setFlightState(snap);
+    setFlightSurfaces({ gearDown: true, flapsLevel: 1, wheelBrakes: false });
+    const diag = proc.getDiagnostics();
+    (window as unknown as { __proceduralWorldDiag?: ProceduralWorldDiagnostics }).__proceduralWorldDiag =
+      diag;
+    setProceduralStats(diag);
+    showHudNotice(
+      `🛫 已重生於程序跑道上方（Seed: ${proc.getSeed()} · 跑道 ${elevationM}m）並修復機體`,
+      'emerald',
+      3000
+    );
+  }, [showHudNotice]);
+
+  const handleQuickRefly = useCallback(() => {
+    handleRepairAll();
+    if (worldMapModeRef.current === 'procedural') {
+      handleRespawnProceduralRunway();
+    } else {
+      handleReturnToBaseRef.current?.();
+    }
+  }, [handleRepairAll, handleRespawnProceduralRunway]);
+
+  const handleSelectWorldMapMode = useCallback(
+    (nextMode: WorldMapMode) => {
+      worldMapModeRef.current = nextMode;
+      setWorldMapMode(nextMode);
+      saveWorldMapMode(nextMode);
+      const proc = proceduralWorldRef.current;
+      const phys = physicsRef.current;
+      if (nextMode === 'procedural') {
+        if (proc && phys) {
+          proc.setAnchorFromSurfacePoint(phys.position);
+          proc.setSeed(proceduralSeedRef.current);
+          proc.setEnabled(true);
+          phys.setProceduralTerrainEnabled(false);
+          handleRespawnProceduralRunway();
+        }
+        showHudNotice('🏔️ 已切換至無限真實程序世界（可自訂 Seed 與跑道重生）', 'emerald', 3200);
+      } else {
+        if (proc) {
+          proc.setEnabled(false);
+          setProceduralStats(proc.getDiagnostics());
+        }
+        if (phys) {
+          const isBg = mapBgActiveRef.current;
+          const is3d = isBg && mapLayerRef.current !== '2d_hybrid';
+          phys.setProceduralTerrainEnabled(!is3d);
+          phys.resetPositionAboveEquator();
+        }
+        showHudNotice('🛰️ 已切回衛星地圖管線，程序區塊已卸載釋放', 'sky', 3000);
+      }
+    },
+    [handleRespawnProceduralRunway, showHudNotice]
+  );
+
+  const handleApplyProceduralSeed = useCallback(
+    (rawSeed: string) => {
+      const clean = saveProceduralSeed(sanitizeProceduralSeed(rawSeed));
+      proceduralSeedRef.current = clean;
+      setProceduralSeed(clean);
+      const proc = proceduralWorldRef.current;
+      if (proc) {
+        proc.setSeed(clean);
+        if (worldMapModeRef.current === 'procedural') {
+          handleRespawnProceduralRunway();
+        } else {
+          setProceduralStats(proc.getDiagnostics());
+        }
+      }
+    },
+    [handleRespawnProceduralRunway]
+  );
+
+  const handleRegenerateProceduralSeed = useCallback(() => {
+    handleApplyProceduralSeed(generateRandomProceduralSeed());
+  }, [handleApplyProceduralSeed]);
+
+  const handleToggleSoftbodyBreakup = useCallback(() => {
+    const next = !softbodyBreakupEnabledRef.current;
+    softbodyBreakupEnabledRef.current = next;
+    setSoftbodyBreakupEnabled(next);
+    saveSoftbodyBreakupEnabled(next);
+    if (softbodyRef.current) {
+      softbodyRef.current.setEnabled(next);
+      if (!next) {
+        softbodyRef.current.repairAll();
+        softbodyShakeRef.current = 0;
+      }
+      lastSoftbodySigRef.current = '';
+      setSoftbodyStatus(softbodyRef.current.getStatusSnapshot());
+    }
+    showHudNotice(
+      next
+        ? '💥 已開啟柔體撞擊與斷裂模式（輕撞凹陷、重撞斷裂，右上可一鍵修復）'
+        : '🛡️ 已關閉柔體撞擊與斷裂模式，機體已自動復原',
+      next ? 'amber' : 'emerald',
+      2800
+    );
+  }, [showHudNotice]);
+
+  const handleToggleUnlimitedLimits = useCallback(() => {
+    const next = !unlimitedLimitsRef.current;
+    unlimitedLimitsRef.current = next;
+    setUnlimitedLimits(next);
+    saveUnlimitedLimits(next);
+    physicsRef.current?.setUnlimitedLimits(next);
+    if (next) {
+      // Immediately clear residual blackout/redout, overload alarms, and fatigue accumulation
+      structuralThermalRef.current = createInitialStructuralThermalState();
+      soundEngine.setOverspeedAlarm(false);
+      soundEngine.setThermalWarning(false, 0);
+      soundEngine.setGForceFeedback(1.0, 9.0, true);
+    }
+    syncFaultSnapshotNow(next ? 0 : flightState.thermalLoadRatio ?? 0);
+    (window as unknown as { __flightLimitsDiag?: Record<string, unknown> }).__flightLimitsDiag = {
+      unlimitedLimits: next,
+      blackoutAlpha:
+        !next && flightState.gForce > 5.5 ? Math.min(0.86, (flightState.gForce - 5.5) / 3.8) : 0,
+      redoutAlpha:
+        !next && flightState.gForce < -1.5
+          ? Math.min(0.68, Math.abs(flightState.gForce + 1.5) / 2.2)
+          : 0,
+      gForce: flightState.gForce,
+      aoaDeg: flightState.aoaDeg,
+      mach: flightState.mach,
+      speedKnots: flightState.speedKnots,
+      overspeedActive: false,
+      highGActive: false,
+    };
+    showHudNotice(
+      next
+        ? '🛡️ 已開啟無限制模式（解除 G 力、紅黑視、攻角與速度上限）'
+        : '⚖️ 已恢復擬真飛行限制（啟用 G 力、紅黑視、攻角與速度上限）',
+      next ? 'emerald' : 'amber',
+      2800
+    );
+  }, [flightState.aoaDeg, flightState.gForce, flightState.mach, flightState.speedKnots, flightState.thermalLoadRatio, showHudNotice, syncFaultSnapshotNow]);
 
   const handleToggleWheelBrakes = useCallback(() => {
     if (!physicsRef.current) return;
@@ -5140,23 +5954,93 @@ export default function App() {
     setReplayDurationSec(range.durationSec);
     setReplayCursorOffsetSec(0);
     setFdrSummary(fdr.getSummary());
-    setFdrTelemetrySeries(fdr.exportTelemetrySeries(160));
+    const exported = fdr.exportTelemetrySeries(160);
+    setFdrTelemetrySeries(exported);
+    const liveProfile = getAircraftProfile(currentAircraftIdRef.current);
+    setLandingDebrief((prev) =>
+      prev ??
+      fdr.buildDebriefReport({
+        maxSafeG: liveProfile.isCivilian ? 2.5 : 9.0,
+        hasActiveFault: faultSnapshotRef.current.hasActiveIssue,
+      })
+    );
     setReplayCameraSource('recorded');
     setReplayPlaying(true);
     setIsReplayActive(true);
     setIsWeatherPanelOpen(false);
     flybyStationWorldRef.current = null;
+    const peaks = fdr.getSessionPeaks();
+    (window as unknown as { __fdrDiag?: Record<string, unknown> }).__fdrDiag = {
+      frameCount: fdr.getFrameCount(),
+      capacity: fdr.capacity,
+      durationSec: Number(range.durationSec.toFixed(2)),
+      estimatedBytes: fdr.getEstimatedMemoryBytes(),
+      peakMach: Number(peaks.peakMach.toFixed(2)),
+      peakSpeedKnots: Math.round(peaks.peakSpeedKnots),
+      peakG: Number(peaks.peakG.toFixed(2)),
+      lastTouchdownVsiFpm: peaks.lastTouchdownVsiFpm,
+      isReplayActive: true,
+      telemetrySeriesLength: exported.length,
+    };
     showHudNotice(`⏺ 進入黑盒子重播 (${range.durationSec.toFixed(1)}s 飛行資料)`, 'amber', 2600);
   }, [showHudNotice]);
 
   const handleExitReplay = useCallback(() => {
     replayActiveRef.current = false;
     replayPlayingRef.current = false;
+    replayCursorSecRef.current = 0;
     setIsReplayActive(false);
     setReplayPlaying(false);
+    setReplayCursorOffsetSec(0);
+    setFdrTelemetrySeries([]);
+    setLandingDebrief((prev) => (prev && prev.touchdownVsiFpm !== null ? prev : null));
     jetBundleRef.current?.setCockpitMode(cameraModeRef.current === 'cockpit');
     flybyStationWorldRef.current = null;
-    showHudNotice('✈️ 返回即時飛行駕駛艙', 'emerald', 2200);
+    const fdr = fdrRecorderRef.current;
+    const peaks = fdr.getSessionPeaks();
+    (window as unknown as { __fdrDiag?: Record<string, unknown> }).__fdrDiag = {
+      frameCount: fdr.getFrameCount(),
+      capacity: fdr.capacity,
+      durationSec: Number(fdr.getDurationSec().toFixed(2)),
+      estimatedBytes: fdr.getEstimatedMemoryBytes(),
+      peakMach: Number(peaks.peakMach.toFixed(2)),
+      peakSpeedKnots: Math.round(peaks.peakSpeedKnots),
+      peakG: Number(peaks.peakG.toFixed(2)),
+      lastTouchdownVsiFpm: peaks.lastTouchdownVsiFpm,
+      isReplayActive: false,
+      telemetrySeriesLength: 0,
+    };
+    showHudNotice('✈️ 返回即時飛行駕駛艙（已釋放重播暫存圖表）', 'emerald', 2200);
+  }, [showHudNotice]);
+
+  const handleClearFdrBuffer = useCallback(() => {
+    replayActiveRef.current = false;
+    replayPlayingRef.current = false;
+    replayCursorSecRef.current = 0;
+    fdrRecorderRef.current.clear();
+    setIsReplayActive(false);
+    setReplayPlaying(false);
+    setReplayCursorOffsetSec(0);
+    setReplayDurationSec(0);
+    setFdrBufferSec(0);
+    setFdrTelemetrySeries([]);
+    setFdrSummary(fdrRecorderRef.current.getSummary());
+    setLandingDebrief(null);
+    jetBundleRef.current?.setCockpitMode(cameraModeRef.current === 'cockpit');
+    flybyStationWorldRef.current = null;
+    (window as unknown as { __fdrDiag?: Record<string, unknown> }).__fdrDiag = {
+      frameCount: 0,
+      capacity: fdrRecorderRef.current.capacity,
+      durationSec: 0,
+      estimatedBytes: fdrRecorderRef.current.getEstimatedMemoryBytes(),
+      peakMach: 0,
+      peakSpeedKnots: 0,
+      peakG: 1,
+      lastTouchdownVsiFpm: null,
+      isReplayActive: false,
+      telemetrySeriesLength: 0,
+    };
+    showHudNotice('🧹 已清除航跡環形緩衝區與評分暫存', 'sky', 2400);
   }, [showHudNotice]);
 
   const handleSeekReplayOffset = useCallback((offsetSec: number) => {
@@ -5194,8 +6078,6 @@ export default function App() {
         setIsNavMapOpen((prev) => !prev);
       } else if (e.key === 'p' || e.key === 'P') {
         setIsAutopilotPanelOpen((prev) => !prev);
-      } else if ((e.key === 'k' || e.key === 'K') && currentAircraftIdRef.current === 'su57') {
-        handleToggleCobra();
       } else if (e.key === 'y' || e.key === 'Y') {
         handleToggleReverseThrust();
       } else if (e.key === 'i' || e.key === 'I') {
@@ -5209,13 +6091,12 @@ export default function App() {
     handleStepFlaps,
     handleToggleWheelBrakes,
     handleExitReplay,
-    handleToggleCobra,
     handleToggleReverseThrust,
     handleToggleAntiIce,
   ]);
 
   const hasActiveMaps = Boolean(GOOGLE_MAPS_API_KEY) && !quotaExceeded;
-  const showGoogleMapsBg = bgMode === 'google_maps' && hasActiveMaps;
+  const showGoogleMapsBg = worldMapMode !== 'procedural' && bgMode === 'google_maps' && hasActiveMaps;
   const bgLabel = !hasActiveMaps
     ? '3D地球'
     : bgMode === 'globe_3d'
@@ -5377,6 +6258,88 @@ export default function App() {
       {/* 3D WebGL Canvas Container */}
       <div ref={canvasMountRef} className="absolute inset-0 z-10 w-full h-full" />
 
+      {/* Hide HUD, menus, Settings, diagnostics, and modals until boot completes AND satellite tiles are ready */}
+      {isBootComplete && (
+      <>
+      {/* Standalone Top-Right Settings Button (safe-area aware, non-overlapping with hud-top-right) */}
+      {softbodyBreakupEnabled && (
+        <button
+          type="button"
+          data-testid="softbody-repair-btn"
+          aria-label="一鍵修復機體"
+          onClick={handleRepairAll}
+          className={`fixed top-[max(0.5rem,env(safe-area-inset-top,0px))] right-[calc(max(0.5rem,env(safe-area-inset-right,0px))+4.75rem)] z-50 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-black shadow-lg backdrop-blur-sm active:scale-95 transition-all ${
+            softbodyStatus.detachedCount > 0
+              ? 'bg-red-950/92 hover:bg-red-900 border-red-400 text-red-100 animate-pulse'
+              : softbodyStatus.hasDamage
+              ? 'bg-amber-950/92 hover:bg-amber-900 border-amber-400 text-amber-100'
+              : 'bg-slate-950/90 hover:bg-orange-950/90 border-orange-500/60 text-orange-200'
+          }`}
+        >
+          <Wrench className="w-3.5 h-3.5" />
+          <span>
+            {softbodyStatus.hasDamage
+              ? `Repair ${softbodyStatus.airframeHealthPct}%`
+              : 'Repair / 一鍵修復'}
+          </span>
+        </button>
+      )}
+
+      <AirframeDamageHud
+        status={softbodyStatus}
+        onRepairAll={handleRepairAll}
+        onQuickRefly={handleQuickRefly}
+      />
+
+      <button
+        type="button"
+        data-testid="settings-btn-top-right"
+        aria-label="開啟設定"
+        onClick={() => setIsSettingsOpen((v) => !v)}
+        className="fixed top-[max(0.5rem,env(safe-area-inset-top,0px))] right-[max(0.5rem,env(safe-area-inset-right,0px))] z-50 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-950/90 hover:bg-emerald-950/90 border border-emerald-500/60 text-emerald-300 text-xs font-black shadow-lg backdrop-blur-sm active:scale-95 transition-all"
+      >
+        <Settings className="w-3.5 h-3.5" />
+        <span>設定</span>
+      </button>
+
+      <SettingsPanel
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        qualityMode={qualityMode}
+        effectiveQualityLevel={effectiveQualityLevel}
+        onSelectQualityMode={handleSelectQualityMode}
+        isMuted={isMuted}
+        onToggleMute={handleToggleMute}
+        audioVolume={audioVolume}
+        onChangeVolume={handleChangeVolume}
+        antiIceEnabled={antiIceEnabled}
+        onToggleAntiIce={handleToggleAntiIce}
+        icingLevel={flightState.icingLevel ?? 0}
+        unlimitedLimits={unlimitedLimits}
+        onToggleUnlimitedLimits={handleToggleUnlimitedLimits}
+        softbodyBreakupEnabled={softbodyBreakupEnabled}
+        onToggleSoftbodyBreakup={handleToggleSoftbodyBreakup}
+        mapDiagnostics={mapDiagnostics}
+        onSelectSatelliteAbMode={handleSelectSatelliteAbMode}
+        onResetSatelliteAb={handleResetSatelliteAb}
+        onReopenTutorial={handleReopenTutorial}
+        worldMapMode={worldMapMode}
+        proceduralSeed={proceduralSeed}
+        proceduralStats={proceduralStats}
+        onSelectWorldMapMode={handleSelectWorldMapMode}
+        onApplyProceduralSeed={handleApplyProceduralSeed}
+        onRegenerateProceduralSeed={handleRegenerateProceduralSeed}
+        onRespawnProceduralRunway={handleRespawnProceduralRunway}
+        onResetAllSettings={() => {
+          handleSelectQualityMode('auto');
+          if (!unlimitedLimits) handleToggleUnlimitedLimits();
+          if (softbodyBreakupEnabled) handleToggleSoftbodyBreakup();
+          handleResetSatelliteAb();
+          if (antiIceEnabled) handleToggleAntiIce();
+          showHudNotice('🔄 已重設系統設定為預設值', 'emerald', 2200);
+        }}
+      />
+
       {/* Fighter Jet Aviation HUD & MFD (includes embedded Tactical MiniMapRadar in unified top-left stack) */}
       <div className="absolute inset-0 z-20 pointer-events-none">
         <AviationHUD
@@ -5400,6 +6363,7 @@ export default function App() {
           cockpitOptics={cockpitOptics}
           destinationGuidance={destinationGuidance}
           faultSnapshot={faultSnapshot}
+          unlimitedLimits={unlimitedLimits}
           onReturnToBase={handleReturnToBase}
           miniMapSlot={
             <MiniMapRadar
@@ -5523,8 +6487,6 @@ export default function App() {
           isReplayActive={isReplayActive}
           onOpenReplay={handleEnterReplay}
           aircraftId={currentAircraftId}
-          cobraMode={cobraMode}
-          onToggleCobra={handleToggleCobra}
           reverseThrustActive={Boolean(flightState.reverseThrustActive)}
           onToggleReverseThrust={handleToggleReverseThrust}
           isMinimapOpen={isMinimapOpen}
@@ -5543,6 +6505,8 @@ export default function App() {
           faultSnapshot={faultSnapshot}
           onToggleFault={handleToggleFault}
           onRepairAll={handleRepairAll}
+          unlimitedLimits={unlimitedLimits}
+          onToggleUnlimitedLimits={handleToggleUnlimitedLimits}
           thermalTelemetry={{
             mach: flightState.mach,
             skinTempCelsius: flightState.skinTempCelsius ?? flightState.oatCelsius ?? 15,
@@ -5676,7 +6640,20 @@ export default function App() {
             setReplayCameraSource(next);
           }}
           onExitReplay={handleExitReplay}
+          debriefReport={landingDebrief}
+          onClearBuffer={handleClearFdrBuffer}
         />
+      )}
+
+      {/* Landing Grade & Flight Debrief Card (appears after touchdown, non-blocking, clear of throttle & toolbar) */}
+      {!isReplayActive && landingDebrief && (
+        <div className="fixed left-1/2 -translate-x-1/2 bottom-[max(8.5rem,calc(env(safe-area-inset-bottom,0px)+8rem))] sm:bottom-[152px] z-40 pointer-events-none">
+          <LandingDebriefCard
+            report={landingDebrief}
+            onOpenReplay={handleEnterReplay}
+            onDismiss={() => setLandingDebrief(null)}
+          />
+        </div>
       )}
 
       {/* Real-Time Weather & Atmospheric Shader Control Panel */}
@@ -5790,6 +6767,11 @@ export default function App() {
             setIsLauncherOpen(false);
             soundEngine.init();
             soundEngine.resume();
+            if (worldMapModeRef.current === 'procedural') {
+              // Preserve highest priority for procedural runway coordinates so launcher never reverts to 3,801 m
+              handleRespawnProceduralRunway();
+              return;
+            }
             if (mode === 'dogfight' && physicsRef.current && dronesRef.current.length > 0) {
               const target = dronesRef.current.find((d) => d.active) || dronesRef.current[0];
               const dPos = new THREE.Vector3(target.position.x, target.position.y, target.position.z);
@@ -5846,6 +6828,8 @@ export default function App() {
           onSelectPaint={handleSelectPaint}
           onClose={() => setIsHangarOpen(false)}
         />
+      )}
+      </>
       )}
     </div>
   );
